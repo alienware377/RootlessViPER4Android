@@ -112,6 +112,8 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
     // Capture backend. A run uses exactly one of the two: screen capture
     // (MediaProjection) or Shizuku. Never both, that would be doubled audio.
     private var shizukuCapture = false
+    // Read by the capture thread, dropped by the main thread
+    @Volatile
     private var shizukuClient: ShizukuCaptureClient? = null
     /** Set once the Shizuku capture delivered its pipe; before that a failure counts as a failed start. */
     private var shizukuCaptureStarted = false
@@ -559,10 +561,10 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
     private interface CaptureSource {
         /**
          * The Shizuku helper takes the route down when the pipe stays full
-         * (that is how it notices a frozen app), so that source has to keep
-         * being read even while nothing plays.
+         * (that is how it notices a frozen app), and the route carries all the
+         * audio of the matched apps, so that source is never paused.
          */
-        val drainWhileIdle: Boolean
+        val keepsReadingWhileIdle: Boolean
         fun read(buffer: FloatArray)
         fun read(buffer: ShortArray)
         fun pause()
@@ -571,7 +573,7 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
     }
 
     private class PlaybackCaptureSource(private val recorder: AudioRecord) : CaptureSource {
-        override val drainWhileIdle = false
+        override val keepsReadingWhileIdle = false
         override fun read(buffer: FloatArray) {
             recorder.read(buffer, 0, buffer.size, AudioRecord.READ_BLOCKING)
         }
@@ -596,7 +598,7 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
 
     private class ShizukuPipeSource(pipe: ParcelFileDescriptor) : CaptureSource {
         private val reader = PcmPipeReader(ParcelFileDescriptor.AutoCloseInputStream(pipe))
-        override val drainWhileIdle = true
+        override val keepsReadingWhileIdle = true
         override fun read(buffer: FloatArray) { reader.read(buffer) }
         override fun read(buffer: ShortArray) { reader.read(buffer) }
         override fun pause() {}
@@ -741,22 +743,16 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
                     }
                     val src = source!!
 
-                    // Suspend core while idle
-                    if(isProcessorIdle && suspendOnIdle)
+                    // Suspend core while idle. Not with the Shizuku capture: there
+                    // every matched app is already routed here and nothing else
+                    // plays it, so "no known session" (a player the session list
+                    // has not caught up with, or one it ignores) would swallow
+                    // real audio. The silence gate below saves the work instead.
+                    if(isProcessorIdle && suspendOnIdle && !src.keepsReadingWhileIdle)
                     {
                         if(track.state == AudioTrack.STATE_INITIALIZED &&
                             track.playState != AudioTrack.PLAYSTATE_STOPPED)
                             track.stop()
-
-                        if (src.drainWhileIdle) {
-                            // Read and drop: no effects, no output, but the
-                            // helper sees the app is alive. The submix hands
-                            // out silence at its normal pace while nothing
-                            // plays, so this does not spin.
-                            if(encoding == AudioEncoding.PcmShort) src.read(shortBuffer)
-                            else src.read(floatBuffer)
-                            continue
-                        }
 
                         src.pause()
                         try {
