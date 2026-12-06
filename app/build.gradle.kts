@@ -268,7 +268,6 @@ dependencies {
 
     // Firebase
     "fullImplementation"(platform("com.google.firebase:firebase-bom:33.7.0"))
-    "fullImplementation"("com.google.firebase:firebase-analytics-ktx")
     "fullImplementation"("com.google.firebase:firebase-crashlytics-ktx")
     "fullImplementation"("com.google.firebase:firebase-crashlytics-ndk")
 
