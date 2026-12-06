@@ -37,6 +37,7 @@ abstract class JamesDspBasePlugin : KoinComponent, AutoCloseable {
             when (intent.action) {
                 Constants.ACTION_SAMPLE_RATE_UPDATED -> engine.syncWithPreferences(arrayOf(Constants.PREF_CONVOLVER))
                 Constants.ACTION_PREFERENCES_UPDATED -> engine.syncWithPreferences()
+                Constants.ACTION_ASSETS_INSTALLED -> engine.syncWithPreferences(Constants.LIBRARY_NAMESPACES)
                 Constants.ACTION_SERVICE_RELOAD_LIVEPROG -> engine.reloadLiveprog(intent.getStringExtra(Constants.EXTRA_LIVEPROG_FILE))
             }
         }
@@ -48,6 +49,7 @@ abstract class JamesDspBasePlugin : KoinComponent, AutoCloseable {
         context.registerLocalReceiver(broadcastReceiver, IntentFilter().apply {
             addAction(Constants.ACTION_PREFERENCES_UPDATED)
             addAction(Constants.ACTION_SAMPLE_RATE_UPDATED)
+            addAction(Constants.ACTION_ASSETS_INSTALLED)
             addAction(Constants.ACTION_SERVICE_RELOAD_LIVEPROG)
             addAction(Constants.ACTION_SERVICE_HARD_REBOOT_CORE)
             addAction(Constants.ACTION_SERVICE_SOFT_REBOOT_CORE)
