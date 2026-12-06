@@ -175,11 +175,16 @@ open class MainApplication : Application(), SharedPreferences.OnSharedPreference
         // Download sources an older version kept among the effect settings,
         // where a reset or a profile change deletes them. Move them to their
         // own file now rather than the first time "Download more..." opens.
-        try {
-            me.timschneeberger.rootlessjamesdsp.utils.github.LibrarySources.absorbLegacy(this)
-        } catch (t: Throwable) {
-            Timber.e(t)
-        }
+        // Off the main thread: it opens two preference files just to look.
+        // Every path that can bring such a list back (presets, backups,
+        // profile changes, the source list itself) absorbs it on its own.
+        Thread {
+            try {
+                me.timschneeberger.rootlessjamesdsp.utils.github.LibrarySources.absorbLegacy(this)
+            } catch (t: Throwable) {
+                Timber.e(t)
+            }
+        }.apply { name = "SourcesMigration" }.start()
 
         val dumpFile = File(filesDir, "dump.txt")
         if(dumpFile.exists()) {
