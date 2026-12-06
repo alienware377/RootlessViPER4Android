@@ -132,10 +132,23 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
 
     // Saves the processed audio to a file while the user has a recording going
     private val recording by lazy {
-        ProcessedRecording(this) {
-            if (!isServiceDisposing)
-                ServiceNotificationHelper.pushServiceNotification(this, notificationSessions)
-        }
+        ProcessedRecording(this) { scheduleStatusNotification() }
+    }
+
+    // The status notification follows the session list, which changes in bursts
+    // (one callback per added or removed session, and again on each recorder
+    // rebuild). Each post costs a package lookup per app, a binder call and a
+    // redraw in SystemUI, and the system drops posts that come faster than
+    // about five a second, possibly the last one. One post after the burst
+    // shows the end state.
+    private val statusNotificationPush = Runnable {
+        if (!isServiceDisposing)
+            ServiceNotificationHelper.pushServiceNotification(this, notificationSessions)
+    }
+
+    private fun scheduleStatusNotification() {
+        mainHandler.removeCallbacks(statusNotificationPush)
+        mainHandler.postDelayed(statusNotificationPush, STATUS_NOTIFICATION_DELAY_MS)
     }
 
     // Capture backend. A run uses exactly one of the two: screen capture
@@ -361,6 +374,7 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
 
     override fun onDestroy() {
         isServiceDisposing = true
+        mainHandler.removeCallbacks(statusNotificationPush)
         shizukuCaptureActive = false
 
         // Shizuku capture: drop the route FIRST, for the same reason as the
@@ -500,11 +514,7 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
             Timber.d("onSessionChanged: isProcessorIdle=$isProcessorIdle")
 
             notificationSessions = sessionList.values.toTypedArray()
-
-            ServiceNotificationHelper.pushServiceNotification(
-                this@RootlessAudioProcessorService,
-                notificationSessions
-            )
+            scheduleStatusNotification()
         }
     }
 
@@ -817,10 +827,7 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
 
                 // Rebuilding the processing pipeline must not overwrite the current
                 // session-aware notification with a false "idle" state.
-                ServiceNotificationHelper.pushServiceNotification(
-                    applicationContext,
-                    notificationSessions,
-                )
+                scheduleStatusNotification()
 
                 val floatBuffer = FloatArray(bufferSize)
                 val floatOutBuffer = FloatArray(bufferSize)
@@ -1416,6 +1423,8 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
         /** How long the app may leave the pipe full before the helper drops the route. */
         private const val SHIZUKU_STALL_TIMEOUT_MS = 1500L
         private const val SKIP_LOG_INTERVAL_MS = 10_000L
+        /** Quiet time after the last session change before the status notification is rebuilt. */
+        private const val STATUS_NOTIFICATION_DELAY_MS = 200L
         /** How long onDestroy waits for the processing thread before the engine is closed later. */
         private const val DESTROY_WAIT_MS = 500L
         /** Wake-ups (a quarter of a second apart) before the recorder and track are released from outside. */
