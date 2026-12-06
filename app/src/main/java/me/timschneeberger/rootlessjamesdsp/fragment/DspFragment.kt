@@ -111,7 +111,12 @@ class DspFragment : Fragment(), SharedPreferences.OnSharedPreferenceChangeListen
         // Cards still slide to their new positions; only the fade-out of a
         // card being hidden is given up.
         transition.disableTransitionType(LayoutTransition.DISAPPEARING)
-        binding.cardContainer.layoutTransition = transition
+        // Attached once every card exists (onAllCardsInstalled). With CHANGING
+        // on, each layout pass of the container sets up an animator and
+        // listener for every one of its ~55 children, and the start-up
+        // installs cause dozens of passes for growth nobody can see. It also
+        // keeps frames running, which holds back the idle installer.
+        cardTransition = transition
         // Inflating every effect card at once blocks the first frame for
         // seconds. Commit the first few immediately, then let the rest fill
         // in on the next frame so the app opens instantly.
@@ -385,6 +390,9 @@ class DspFragment : Fragment(), SharedPreferences.OnSharedPreferenceChangeListen
 
     private var cardsFinalised = false
 
+    /** Slide animation for cards moving, held back until the list is built. */
+    private var cardTransition: LayoutTransition? = null
+
     /**
      * Runs once, after the last card is installed. Both the scroll-driven and
      * idle-driven installers can drain the queue, and re-applying the layout is
@@ -395,6 +403,9 @@ class DspFragment : Fragment(), SharedPreferences.OnSharedPreferenceChangeListen
         cardsFinalised = true
         layoutManager?.applyLayout()
         applyLiveprogSlotVisibility()
+        // After the first arrangement, so cards snap into place instead of
+        // sliding there on start-up.
+        binding.cardContainer.layoutTransition = cardTransition
     }
 
     /**
