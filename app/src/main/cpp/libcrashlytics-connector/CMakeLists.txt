@@ -3,8 +3,9 @@ project(crashlytics-connector LANGUAGES CXX)
 add_library( # Sets the name of the library.
         crashlytics-connector
 
-        # Sets the library as a shared library.
-        SHARED
+        # Linked into the wrapper, its only user. As a library of its own it
+        # carried a second copy of the C++ runtime and the wrapper bound to it.
+        STATIC
 
         # Provides a relative path to your source file(s).
         ${CMAKE_CURRENT_LIST_DIR}/crashlytics.h
@@ -19,6 +20,8 @@ find_library( # Sets the name of the path variable.
         # Specifies the name of the NDK library that
         # you want CMake to locate.
         log)
+
+set_target_properties(crashlytics-connector PROPERTIES POSITION_INDEPENDENT_CODE ON)
 
 # The F-Droid build passes NO_CRASHLYTICS to CMake. The sources test it as a
 # macro, so it has to reach the compiler.
