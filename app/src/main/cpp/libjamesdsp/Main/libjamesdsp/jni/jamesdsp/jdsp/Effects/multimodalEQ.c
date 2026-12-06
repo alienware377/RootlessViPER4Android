@@ -304,32 +304,93 @@ void MultimodalEqualizerDisable(JamesDSPLib *jdsp)
 {
 	jdsp->equalizerEnabled = 0;
 }
+/* One section of the cascade for one channel. Written once so that every
+   path below runs exactly the same arithmetic as the others. */
+#define EQ_STEP(x, c1, c2, d0, d1, z1, z2) \
+	do { \
+		float y = x - z1 - z2; \
+		x = d0 * y + d1 * z1 + z2; \
+		z2 = z2 + c2 * z1; \
+		z1 = z1 + c1 * y; \
+	} while (0)
+/* Four consecutive sections run in step: sample t goes through all four before
+   sample t+1 starts, which is the order the cascade always had, so the result
+   is the same. The point is that the four recurrences are independent of one
+   another and overlap in the CPU, and the state sits in registers. */
+static void eqRunSections(MultimodalEQ *e, const int *k, int count, float *left, float *right, size_t n)
+{
+	if (count == 4)
+	{
+		const float c1a = e->c1[k[0]], c2a = e->c2[k[0]], d0a = e->d0[k[0]], d1a = e->d1[k[0]];
+		const float c1b = e->c1[k[1]], c2b = e->c2[k[1]], d0b = e->d0[k[1]], d1b = e->d1[k[1]];
+		const float c1c = e->c1[k[2]], c2c = e->c2[k[2]], d0c = e->d0[k[2]], d1c = e->d1[k[2]];
+		const float c1d = e->c1[k[3]], c2d = e->c2[k[3]], d0d = e->d0[k[3]], d1d = e->d1[k[3]];
+		float z1La = e->z1_AL[k[0]], z2La = e->z2_AL[k[0]], z1Ra = e->z1_AR[k[0]], z2Ra = e->z2_AR[k[0]];
+		float z1Lb = e->z1_AL[k[1]], z2Lb = e->z2_AL[k[1]], z1Rb = e->z1_AR[k[1]], z2Rb = e->z2_AR[k[1]];
+		float z1Lc = e->z1_AL[k[2]], z2Lc = e->z2_AL[k[2]], z1Rc = e->z1_AR[k[2]], z2Rc = e->z2_AR[k[2]];
+		float z1Ld = e->z1_AL[k[3]], z2Ld = e->z2_AL[k[3]], z1Rd = e->z1_AR[k[3]], z2Rd = e->z2_AR[k[3]];
+		for (size_t smp = 0; smp < n; smp++)
+		{
+			float x1 = left[smp];
+			float x2 = right[smp];
+			EQ_STEP(x1, c1a, c2a, d0a, d1a, z1La, z2La);
+			EQ_STEP(x2, c1a, c2a, d0a, d1a, z1Ra, z2Ra);
+			EQ_STEP(x1, c1b, c2b, d0b, d1b, z1Lb, z2Lb);
+			EQ_STEP(x2, c1b, c2b, d0b, d1b, z1Rb, z2Rb);
+			EQ_STEP(x1, c1c, c2c, d0c, d1c, z1Lc, z2Lc);
+			EQ_STEP(x2, c1c, c2c, d0c, d1c, z1Rc, z2Rc);
+			EQ_STEP(x1, c1d, c2d, d0d, d1d, z1Ld, z2Ld);
+			EQ_STEP(x2, c1d, c2d, d0d, d1d, z1Rd, z2Rd);
+			left[smp] = x1;
+			right[smp] = x2;
+		}
+		e->z1_AL[k[0]] = z1La; e->z2_AL[k[0]] = z2La; e->z1_AR[k[0]] = z1Ra; e->z2_AR[k[0]] = z2Ra;
+		e->z1_AL[k[1]] = z1Lb; e->z2_AL[k[1]] = z2Lb; e->z1_AR[k[1]] = z1Rb; e->z2_AR[k[1]] = z2Rb;
+		e->z1_AL[k[2]] = z1Lc; e->z2_AL[k[2]] = z2Lc; e->z1_AR[k[2]] = z1Rc; e->z2_AR[k[2]] = z2Rc;
+		e->z1_AL[k[3]] = z1Ld; e->z2_AL[k[3]] = z2Ld; e->z1_AR[k[3]] = z1Rd; e->z2_AR[k[3]] = z2Rd;
+		return;
+	}
+	for (int q = 0; q < count; q++)
+	{
+		const int s = k[q];
+		const float c1 = e->c1[s], c2 = e->c2[s], d0 = e->d0[s], d1 = e->d1[s];
+		float z1L = e->z1_AL[s], z2L = e->z2_AL[s], z1R = e->z1_AR[s], z2R = e->z2_AR[s];
+		for (size_t smp = 0; smp < n; smp++)
+		{
+			float x1 = left[smp];
+			float x2 = right[smp];
+			EQ_STEP(x1, c1, c2, d0, d1, z1L, z2L);
+			EQ_STEP(x2, c1, c2, d0, d1, z1R, z2R);
+			left[smp] = x1;
+			right[smp] = x2;
+		}
+		e->z1_AL[s] = z1L; e->z2_AL[s] = z2L; e->z1_AR[s] = z1R; e->z2_AR[s] = z2R;
+	}
+}
 void MultimodalEqualizerProcess(JamesDSPLib *jdsp, size_t n)
 {
 	if (!jdsp->mEQ.operatingMode)
 		FFTConvolver2x2Process(&jdsp->mEQ.conv, jdsp->tmpBuffer[0], jdsp->tmpBuffer[1], jdsp->tmpBuffer[0], jdsp->tmpBuffer[1], (unsigned int)n);
 	else
 	{
+		float *left = jdsp->tmpBuffer[0];
+		float *right = jdsp->tmpBuffer[1];
+		/* The sections that are in use, in cascade order. */
+		int active[(NUMPTS - 1) * MAXSECTIONS];
+		int count = 0;
+		for (int i = 0; i < NUMPTS - 1; i++)
+			for (char j = 0; j < jdsp->mEQ.sec[i]; j++)
+				active[count++] = i * jdsp->mEQ.nSec + j;
+		int done = 0;
+		for (; count - done >= 4; done += 4)
+			eqRunSections(&jdsp->mEQ, active + done, 4, left, right, n);
+		if (done < count)
+			eqRunSections(&jdsp->mEQ, active + done, count - done, left, right, n);
+		const float overallGain = jdsp->mEQ.overallGain;
 		for (size_t smp = 0; smp < n; smp++)
 		{
-			float x1 = jdsp->tmpBuffer[0][smp];
-			float x2 = jdsp->tmpBuffer[1][smp];
-			for (int i = 0; i < NUMPTS - 1; i++)
-			{
-				for (char j = 0; j < jdsp->mEQ.sec[i]; j++)
-				{
-					float y1 = x1 - jdsp->mEQ.z1_AL[i * jdsp->mEQ.nSec + j] - jdsp->mEQ.z2_AL[i * jdsp->mEQ.nSec + j];
-					x1 = jdsp->mEQ.d0[i * jdsp->mEQ.nSec + j] * y1 + jdsp->mEQ.d1[i * jdsp->mEQ.nSec + j] * jdsp->mEQ.z1_AL[i * jdsp->mEQ.nSec + j] + jdsp->mEQ.z2_AL[i * jdsp->mEQ.nSec + j];
-					jdsp->mEQ.z2_AL[i * jdsp->mEQ.nSec + j] = jdsp->mEQ.z2_AL[i * jdsp->mEQ.nSec + j] + jdsp->mEQ.c2[i * jdsp->mEQ.nSec + j] * jdsp->mEQ.z1_AL[i * jdsp->mEQ.nSec + j];
-					jdsp->mEQ.z1_AL[i * jdsp->mEQ.nSec + j] = jdsp->mEQ.z1_AL[i * jdsp->mEQ.nSec + j] + jdsp->mEQ.c1[i * jdsp->mEQ.nSec + j] * y1;
-					float y2 = x2 - jdsp->mEQ.z1_AR[i * jdsp->mEQ.nSec + j] - jdsp->mEQ.z2_AR[i * jdsp->mEQ.nSec + j];
-					x2 = jdsp->mEQ.d0[i * jdsp->mEQ.nSec + j] * y2 + jdsp->mEQ.d1[i * jdsp->mEQ.nSec + j] * jdsp->mEQ.z1_AR[i * jdsp->mEQ.nSec + j] + jdsp->mEQ.z2_AR[i * jdsp->mEQ.nSec + j];
-					jdsp->mEQ.z2_AR[i * jdsp->mEQ.nSec + j] = jdsp->mEQ.z2_AR[i * jdsp->mEQ.nSec + j] + jdsp->mEQ.c2[i * jdsp->mEQ.nSec + j] * jdsp->mEQ.z1_AR[i * jdsp->mEQ.nSec + j];
-					jdsp->mEQ.z1_AR[i * jdsp->mEQ.nSec + j] = jdsp->mEQ.z1_AR[i * jdsp->mEQ.nSec + j] + jdsp->mEQ.c1[i * jdsp->mEQ.nSec + j] * y2;
-				}
-			}
-			jdsp->tmpBuffer[0][smp] = x1 * jdsp->mEQ.overallGain;
-			jdsp->tmpBuffer[1][smp] = x2 * jdsp->mEQ.overallGain;
+			left[smp] = left[smp] * overallGain;
+			right[smp] = right[smp] * overallGain;
 		}
 	}
 }
