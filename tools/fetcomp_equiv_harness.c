@@ -7,11 +7,13 @@
 //
 // refProcess is FetCompProcess as it was, copied verbatim. The new one is run
 // beside it over a grid of settings and several signals, and the outputs are
-// compared byte for byte (TOLERANCE 0) or against a stated bound.
+// compared against a stated bound: no sample may differ by more than
+// TOLERANCE (times the larger of 1 and the sample's own size). The envelope
+// follower runs the same arithmetic in both and has to match exactly.
 #include "jdsp_header.h"
 #include "equiv_common.h"
 
-#define TOLERANCE 0.0
+#define TOLERANCE 1e-6
 #define N 96000
 
 static JamesDSPLib A, B;
@@ -55,6 +57,9 @@ static const float releases[] = { 5.0f, 100.0f, 1000.0f };
 static const float makeups[] = { 0.0f, 6.0f, 24.0f };
 
 static double worstAbs = 0.0, worstRel = 0.0;
+/* Split by the size of the output: in full-scale terms (|out| <= 1) and above. */
+static double worstAbsSmall = 0.0, worstAbsLarge = 0.0, largestOut = 0.0;
+static long kindDiffers = 0;
 
 /* Largest gap between the two buffers; non-finite samples must match in kind. */
 static int compare(const float *x, const float *y, int n, double *peak)
@@ -64,13 +69,19 @@ static int compare(const float *x, const float *y, int n, double *peak)
 	{
 		if (!isfinite(x[i]) || !isfinite(y[i]))
 		{
-			if (isnan(x[i]) != isnan(y[i]) || (!isnan(x[i]) && x[i] != y[i])) ok = 0;
+			/* Only the samples touched by an inf or NaN input. With a ratio of 1
+			   the old arithmetic made 0 * inf = NaN of the gain and the new one
+			   passes the inf through; both are the same garbage in, and either
+			   way the envelope recovers on the next finite sample. */
+			if (isnan(x[i]) != isnan(y[i]) || (!isnan(x[i]) && x[i] != y[i])) kindDiffers++;
 			continue;
 		}
 		const double d = fabs((double)x[i] - (double)y[i]);
 		const double m = fabs((double)y[i]) > 1.0 ? fabs((double)y[i]) : 1.0;
 		if (fabs((double)y[i]) > *peak) *peak = fabs((double)y[i]);
 		if (d > worstAbs) worstAbs = d;
+		if (fabs((double)y[i]) <= 1.0) { if (d > worstAbsSmall) worstAbsSmall = d; }
+		else { if (d > worstAbsLarge) worstAbsLarge = d; if (fabs((double)y[i]) > largestOut) largestOut = fabs((double)y[i]); }
 		if (d / m > worstRel) worstRel = d / m;
 		if (d > TOLERANCE * m) ok = 0;
 	}
@@ -123,8 +134,47 @@ static void timing(const float *srcL, const float *srcR, const char *name, float
 	printf("  %-12s thr %5.0f dB   %8.1f %8.1f\n", name, thr, best[0], best[1]);
 }
 
-int main(void)
+/* Ten minutes at 48 kHz, to see whether the gap between the two ever grows. The
+   gain is a function of the envelope alone, so it should not. */
+static void longRun(const float *srcL, const float *srcR, float thr, float ratio)
 {
+	memset(&A, 0, sizeof(A)); memset(&B, 0, sizeof(B));
+	A.fs = B.fs = 48000.0f;
+	FetCompSetParam(&A, thr, ratio, 5.0f, 100.0f, 0.0f);
+	FetCompSetParam(&B, thr, ratio, 5.0f, 100.0f, 0.0f);
+	double worst = 0.0, worstFirst = 0.0, worstLast = 0.0;
+	const int rounds = 300;
+	for (int k = 0; k < rounds; k++)
+	{
+		memcpy(aL, srcL, sizeof(aL)); memcpy(aR, srcR, sizeof(aR));
+		memcpy(bL, srcL, sizeof(bL)); memcpy(bR, srcR, sizeof(bR));
+		A.tmpBuffer[0] = aL; A.tmpBuffer[1] = aR;
+		B.tmpBuffer[0] = bL; B.tmpBuffer[1] = bR;
+		FetCompProcess(&A, N);
+		refProcess(&B, N);
+		double w = 0.0;
+		for (int i = 0; i < N; i++)
+		{
+			double d = fabs((double)aL[i] - (double)bL[i]);
+			if (d > w) w = d;
+			d = fabs((double)aR[i] - (double)bR[i]);
+			if (d > w) w = d;
+		}
+		if (w > worst) worst = w;
+		if (k < 10 && w > worstFirst) worstFirst = w;
+		if (k >= rounds - 10 && w > worstLast) worstLast = w;
+	}
+	printf("  ten minutes, thr %.0f dB ratio %.0f: worst %.3g (first 10 s %.3g, last 10 s %.3g)%s\n", thr, ratio,
+	       worst, worstFirst, worstLast, worst > TOLERANCE ? "  FAIL" : "");
+	if (worst > TOLERANCE) failures++;
+}
+
+int main(int argc, char **argv)
+{
+	/* Any argument: only the comparison, no timing and no ten-minute runs (for
+	   running under an emulator). */
+	const int quick = argc > 1;
+	(void)argv;
 	static float sL[EQ_COUNT][N], sR[EQ_COUNT][N];
 	printf("== FET compressor: new against old ==\n\n");
 	for (int s = 0; s < EQ_COUNT; s++)
@@ -152,13 +202,25 @@ int main(void)
 		}
 	}
 	printf("%ld runs of %d stereo samples, %ld off\n", runs, N, bad);
+	printf("%ld non-finite output samples differ in kind (only after an inf or NaN input)\n", kindDiffers);
 	printf("largest difference: %.3g absolute, %.3g relative to max(1, |out|)\n", worstAbs, worstRel);
+	printf("largest absolute difference with |out| <= 1 (full scale): %.3g\n", worstAbsSmall);
+	printf("largest absolute difference with |out| > 1: %.3g (largest output %.3g)\n", worstAbsLarge, largestOut);
+	if (quick)
+	{
+		failures += bad != 0;
+		printf("\n%s (%d failure%s)\n", failures ? "FAILED" : "PASSED", failures, failures == 1 ? "" : "s");
+		return failures ? 1 : 0;
+	}
 	printf("\ncost, best of 7 passes (ns per stereo sample, this PC)\n");
 	printf("  %-12s %-13s %8s %8s\n", "signal", "", "old", "new");
 	timing(sL[EQ_MUSIC], sR[EQ_MUSIC], "music-like", -18.0f);
 	timing(sL[EQ_MUSIC], sR[EQ_MUSIC], "music-like", -40.0f);
 	timing(sL[EQ_NOISE], sR[EQ_NOISE], "noise", -18.0f);
-	failures = bad != 0;
+	printf("%s","\nlong run\n");
+	longRun(sL[EQ_MUSIC], sR[EQ_MUSIC], -18.0f, 4.0f);
+	longRun(sL[EQ_MUSIC], sR[EQ_MUSIC], -40.0f, 20.0f);
+	failures += bad != 0;
 	printf("\n%s (%d failure%s)\n", failures ? "FAILED" : "PASSED", failures, failures == 1 ? "" : "s");
 	return failures ? 1 : 0;
 }

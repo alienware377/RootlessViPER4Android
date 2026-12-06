@@ -100,9 +100,8 @@ void FetCompProcess(JamesDSPLib *jdsp, size_t n)
 		float gain = 1.0f;
 		if (env > thrLin && env > 1e-8f)
 		{
-			float overDb = 20.0f * log10f(env / thrLin);
-			float grDb = overDb * slope;
-			gain = powf(10.0f, -grDb / 20.0f);
+			/* The same curve as going to dB and back, in one powf. */
+			gain = powf(env / thrLin, -slope);
 		}
 		gain *= makeup;
 		left[i] = l * gain;
