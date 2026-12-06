@@ -199,6 +199,16 @@ open class MainApplication : Application(), SharedPreferences.OnSharedPreference
 
         // Depends on Koin
         profileManager = ProfileManager()
+
+        // A backup job queued before the battery condition existed gets it
+        // once; off the main thread because it touches the work database.
+        Thread {
+            try {
+                me.timschneeberger.rootlessjamesdsp.backup.BackupCreatorJob.applyBatteryConstraintOnce(this)
+            } catch (t: Throwable) {
+                Timber.e(t)
+            }
+        }.apply { name = "BackupJobUpdate" }.start()
         // Made now rather than when first used: it puts back a media volume
         // left held by a run that ended without letting go of it.
         get<SmoothVolumeController>()

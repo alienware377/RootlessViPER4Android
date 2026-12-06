@@ -63,7 +63,30 @@ class BackupCreatorJob(private val context: Context, workerParams: WorkerParamet
             return list.find { it.state == WorkInfo.State.RUNNING } != null
         }
 
-        fun setupTask(context: Context, prefInterval: Int? = null) {
+        private const val STATE_PREFS = "backup_state"
+        private const val STATE_CONSTRAINT_APPLIED = "battery_constraint_applied"
+
+        /**
+         * Gives a job queued by an earlier version the battery condition,
+         * once. UPDATE keeps the time the next run was due, unlike the
+         * REPLACE the settings screen uses. Reads a preference file and the
+         * work database, so call it off the main thread.
+         */
+        fun applyBatteryConstraintOnce(context: Context) {
+            val state = context.getSharedPreferences(STATE_PREFS, Context.MODE_PRIVATE)
+            if (state.getBoolean(STATE_CONSTRAINT_APPLIED, false))
+                return
+            val interval = preferences.get<String>(R.string.key_backup_frequency).toIntOrNull() ?: 0
+            if (interval > 0)
+                setupTask(context, interval, ExistingPeriodicWorkPolicy.UPDATE)
+            state.edit().putBoolean(STATE_CONSTRAINT_APPLIED, true).apply()
+        }
+
+        fun setupTask(
+            context: Context,
+            prefInterval: Int? = null,
+            policy: ExistingPeriodicWorkPolicy = ExistingPeriodicWorkPolicy.REPLACE
+        ) {
             val interval = prefInterval ?: preferences.get<String>(R.string.key_backup_frequency).toInt()
             val workManager = WorkManager.getInstance(context)
             if (interval > 0) {
@@ -80,7 +103,7 @@ class BackupCreatorJob(private val context: Context, workerParams: WorkerParamet
                     .setInputData(workDataOf(IS_AUTO_BACKUP_KEY to true))
                     .build()
 
-                workManager.enqueueUniquePeriodicWork(TAG_AUTO, ExistingPeriodicWorkPolicy.REPLACE, request)
+                workManager.enqueueUniquePeriodicWork(TAG_AUTO, policy, request)
             } else {
                 workManager.cancelUniqueWork(TAG_AUTO)
             }
