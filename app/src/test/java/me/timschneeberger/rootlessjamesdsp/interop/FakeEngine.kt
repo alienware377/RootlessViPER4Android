@@ -44,6 +44,18 @@ class FakeEngine(context: Context) : JamesDspBaseEngine(context) {
 
     override var enabled: Boolean = true
 
+    /** What [beforeSync] answers, and how often it was asked. */
+    @Volatile
+    var syncAllowed = true
+    val beforeSyncCalls = AtomicInteger()
+    @Volatile
+    var onBeforeSync: (() -> Unit)? = null
+    override fun beforeSync(): Boolean {
+        beforeSyncCalls.incrementAndGet()
+        onBeforeSync?.invoke()
+        return syncAllowed
+    }
+
     override fun keyName(res: Int): String = CountingPrefsContext.idToValue[res] ?: error("no string for resource id $res")
 
     // The real close also posts to the main looper, which a JVM test has not got.

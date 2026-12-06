@@ -345,4 +345,52 @@ class EngineSyncTest {
         val warm = (System.nanoTime() - t1) / 1e6
         println("full sync, first %.1f ms, second %.1f ms (JVM, in-memory prefs, fake engine)".format(cold, warm))
     }
+
+    @Test
+    fun beforeSyncRunsOncePerCoalescedRunAndBeforeAnyRead() {
+        val e = engine()
+        e.syncAndWait()
+        val calls = e.beforeSyncCalls.get()
+        val runs = e.syncRuns
+
+        // B: the hook ran, F: preferences were read. Every run must be B then F's.
+        val events = java.util.concurrent.CopyOnWriteArrayList<Char>()
+        e.onBeforeSync = { events += 'B' }
+        ctx.onFetch = { events += 'F' }
+        for (i in 1..50) {
+            ctx.put(Constants.PREF_BASS, R.string.key_bass_max_gain, i.toFloat())
+            e.syncWithPreferences()
+        }
+        e.awaitIdle()
+        ctx.onFetch = null
+
+        assertEquals(e.syncRuns - runs, e.beforeSyncCalls.get() - calls)
+        val collapsed = events.joinToString("").replace(Regex("F+"), "F")
+        assertEquals("BF".repeat(e.syncRuns - runs), collapsed)
+    }
+
+    @Test
+    fun aSkippedRunSendsNothingAndKeepsItsForcedCardsForTheNextOne() {
+        val e = engine()
+        e.syncAndWait()
+        e.clearRecords()
+
+        e.syncAllowed = false
+        e.syncAndWait(arrayOf(Constants.PREF_REVERB))
+        assertEquals(emptyList<String>(), e.calls.toList())
+
+        // The engine is back: the card asked for during the skipped run goes out now.
+        e.syncAllowed = true
+        e.syncAndWait()
+        assertEquals(1, e.count("setReverb"))
+
+        // And a request after a skipped run is not lost either.
+        e.clearRecords()
+        e.syncAllowed = false
+        e.syncAndWait()
+        e.syncAllowed = true
+        ctx.put(Constants.PREF_BASS, R.string.key_bass_max_gain, 9f)
+        e.syncAndWait()
+        assertEquals("setBassBoost(false,9.0)", e.lastArgs["setBassBoost"])
+    }
 }
