@@ -18,6 +18,7 @@ import me.timschneeberger.rootlessjamesdsp.activity.AppCompatibilityActivity
 import me.timschneeberger.rootlessjamesdsp.activity.EngineLauncherActivity
 import me.timschneeberger.rootlessjamesdsp.activity.MainActivity
 import me.timschneeberger.rootlessjamesdsp.model.IEffectSession
+import me.timschneeberger.rootlessjamesdsp.recording.RecordingState
 import me.timschneeberger.rootlessjamesdsp.service.RootlessAudioProcessorService
 import me.timschneeberger.rootlessjamesdsp.utils.SdkCheck
 import me.timschneeberger.rootlessjamesdsp.utils.extensions.ContextExtensions.getAppName
@@ -97,8 +98,11 @@ object ServiceNotificationHelper: KoinComponent {
 
         return createServiceNotification(context,
             context.getString(
-                if(enabled) R.string.notification_processing_title
-                else R.string.notification_processing_disabled_title
+                when {
+                    RecordingState.isActive -> R.string.notification_recording_title
+                    enabled -> R.string.notification_processing_title
+                    else -> R.string.notification_processing_disabled_title
+                }
             ), when {
                 sessions.isNotEmpty() -> context.getString(R.string.notification_processing, apps)
                 else -> context.getString(R.string.notification_idle)
@@ -132,10 +136,46 @@ object ServiceNotificationHelper: KoinComponent {
         )
         .setOngoing(true)
         .apply {
-            if(isRootless())
+            if(isRootless()) {
+                if (RecordingState.isActive)
+                    addAction(createStopRecordingAction(context))
                 addAction(createStopAction(context))
+            }
+            if(isRootless() && SdkCheck.isQ && RootlessAudioProcessorService.shizukuCaptureActive)
+                setSubText(context.getString(R.string.capture_shizuku_notification_subtext))
         }
         .build()
+
+    /**
+     * Shizuku capture stopped while it was running, or could not start with
+     * nobody there to see it. Tapping goes through the launcher, which tries
+     * Shizuku again and falls back to screen capture if allowed.
+     */
+    fun pushShizukuCaptureLostNotification(context: Context, reason: String) =
+        NotificationCompat.Builder(context, Notifications.CHANNEL_SERVICE_SESSION_LOSS)
+            .setContentTitle(context.getString(R.string.capture_shizuku_lost_title))
+            .setContentText(context.getString(R.string.capture_shizuku_lost_text, reason))
+            .setStyle(NotificationCompat.BigTextStyle()
+                .bigText(context.getString(R.string.capture_shizuku_lost_text, reason)))
+            .setSmallIcon(R.drawable.ic_baseline_warning_24dp)
+            .setAutoCancel(true)
+            .setContentIntent(
+                PendingIntent.getActivity(
+                    context,
+                    Notifications.ID_SHIZUKU_CAPTURE_LOST,
+                    Intent(context, EngineLauncherActivity::class.java).apply {
+                        addFlags(Intent.FLAG_ACTIVITY_CLEAR_TASK or
+                                Intent.FLAG_ACTIVITY_CLEAR_TOP or
+                                Intent.FLAG_ACTIVITY_NEW_TASK)
+                    },
+                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+                )
+            )
+            .build()
+            .let {
+                context.getSystemService<NotificationManager>()
+                    ?.notify(Notifications.ID_SHIZUKU_CAPTURE_LOST, it)
+            }
 
     fun pushSessionLossNotification(context: Context, mediaProjectionStartIntent: Intent?) =
         NotificationCompat.Builder(context, Notifications.CHANNEL_SERVICE_SESSION_LOSS)
@@ -215,6 +255,16 @@ object ServiceNotificationHelper: KoinComponent {
                 }
             }
             else throw IllegalStateException()
+        )
+
+    private fun createStopRecordingAction(context: Context) =
+        createAction(
+            context,
+            R.string.action_stop_recording,
+            R.drawable.ic_close_24dp,
+            Intent(context, RootlessAudioProcessorService::class.java).apply {
+                action = RecordingState.ACTION_NOTIFICATION_STOP
+            }
         )
 
     private fun createRetryAction(context: Context, mediaProjectionStartIntent: Intent?) =

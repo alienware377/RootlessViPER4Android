@@ -18,13 +18,26 @@ import kotlin.math.min
  * filled on purpose and tuned by [QueueGovernor], and a resync when the thread
  * was away so long that the capture buffer is full of old audio.
  *
+ * The capture comes from an AudioRecord (screen capture) or from the Shizuku
+ * pipe. Only the AudioRecord has capture timestamps and a buffer of known size,
+ * so only it gets the capture side of the delay figure and the resync. The pipe
+ * reader already skips ahead when too much is waiting (it can see the pipe's
+ * fill level exactly, which a timing guess cannot), so it owns that job there.
+ *
  * Used from the processing thread only.
  */
 class PipelineIo(
     private val sampleRate: Int,
     private val plan: LowLatencyPlan?,
     private val outputLag: RootlessOutputLag.Probe,
+    private val tap: OutputTap? = null,
 ) {
+    /** Gets every block that is written to the track, after any trimming and without the cushion silence. */
+    interface OutputTap {
+        fun tap(buffer: FloatArray, offset: Int, length: Int)
+        fun tap(buffer: ShortArray, offset: Int, length: Int)
+    }
+
     private val lowLatency = plan != null
     private val governor = plan?.let { QueueGovernor(it) }
     private val decision = QueueGovernor.Decision()
@@ -41,6 +54,7 @@ class PipelineIo(
     private var captureBufferFrames = 0
     private var drainLimit = 0
     private var captureSettleUntilNs = 0L
+    private var pipeSource: Any? = null
     private var resyncs = 0
     private var skippedFrames = 0L
 
@@ -97,6 +111,7 @@ class PipelineIo(
     fun startCapture(recorder: AudioRecord) {
         recorder.startRecording()
         capture = recorder
+        pipeSource = null
         framesRead = 0
         lastReadEndNs = 0
         jitter.reset()
@@ -105,6 +120,23 @@ class PipelineIo(
         val block = plan?.blockFrames ?: 0
         drainLimit = if (block > 0) captureBufferFrames / block + 2 else 0
         Timber.d("lowlat: capture buffer=${recorder.bufferSizeInFrames} frames")
+    }
+
+    /**
+     * Counts a block that came from the Shizuku pipe. The frame count and the
+     * jitter timing start over whenever [source] is a new pipe.
+     */
+    fun readFromPipe(source: Any, frames: Int) {
+        val now = System.nanoTime()
+        if (source !== pipeSource) {
+            pipeSource = source
+            capture = null
+            framesRead = 0
+            jitter.reset()
+        }
+        framesRead += frames
+        if (lowLatency) jitter.add(now, framesRead, sampleRate)
+        lastReadEndNs = now
     }
 
     fun read(recorder: AudioRecord, buffer: ShortArray): Int =
@@ -171,6 +203,7 @@ class PipelineIo(
             track, buffer.size,
             { offset, length, mode -> track.write(buffer, offset, length, mode) },
             { length -> track.write(silenceShort, 0, length, AudioTrack.WRITE_NON_BLOCKING) },
+            { offset, length -> tap?.tap(buffer, offset, length) },
         )
 
     fun write(track: AudioTrack, buffer: FloatArray) =
@@ -178,6 +211,7 @@ class PipelineIo(
             track, buffer.size,
             { offset, length, mode -> track.write(buffer, offset, length, mode) },
             { length -> track.write(silenceFloat, 0, length, AudioTrack.WRITE_NON_BLOCKING) },
+            { offset, length -> tap?.tap(buffer, offset, length) },
         )
 
     private inline fun writeBlock(
@@ -185,9 +219,11 @@ class PipelineIo(
         samples: Int,
         data: (Int, Int, Int) -> Int,
         silence: (Int) -> Int,
+        tapBlock: (Int, Int) -> Unit,
     ) {
         val gov = governor
         if (gov == null) {
+            tapBlock(0, samples)
             val n = data(0, samples, AudioTrack.WRITE_BLOCKING)
             if (n > 0) wrote(track, n / 2)
             maybeSample(track)
@@ -215,6 +251,7 @@ class PipelineIo(
         }
 
         if (skip < frames) {
+            tapBlock(skip * 2, samples - skip * 2)
             val n = data(skip * 2, samples - skip * 2, AudioTrack.WRITE_BLOCKING)
             if (n > 0) wrote(track, n / 2)
         }

@@ -18,6 +18,13 @@
         app:showAsAction="never" />
 
     <item
+        android:id="@+id/action_record_processed"
+        android:orderInCategory="100"
+        android:title="@string/action_record_processed"
+        android:iconTint="?attr/actionMenuTextColor"
+        app:showAsAction="never" />
+
+    <item
         android:id="@+id/action_blocklist"
         android:orderInCategory="100"
         android:title="@string/action_blocked_apps"

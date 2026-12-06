@@ -38,6 +38,8 @@ import kotlinx.coroutines.withContext
 import me.timschneeberger.rootlessjamesdsp.BuildConfig
 import me.timschneeberger.rootlessjamesdsp.MainApplication
 import me.timschneeberger.rootlessjamesdsp.R
+import me.timschneeberger.rootlessjamesdsp.capture.ShizukuCapture
+import me.timschneeberger.rootlessjamesdsp.capture.ShizukuCapturePolicy
 import me.timschneeberger.rootlessjamesdsp.databinding.ActivityDspMainBinding
 import me.timschneeberger.rootlessjamesdsp.databinding.ContentMainBinding
 import me.timschneeberger.rootlessjamesdsp.flavor.CrashlyticsImpl
@@ -51,6 +53,9 @@ import me.timschneeberger.rootlessjamesdsp.interop.JamesDspWrapper
 import me.timschneeberger.rootlessjamesdsp.model.ProcessorMessage
 import me.timschneeberger.rootlessjamesdsp.model.preset.Preset
 import me.timschneeberger.rootlessjamesdsp.preference.FileLibraryPreference
+import me.timschneeberger.rootlessjamesdsp.recording.PendingRecordings
+import me.timschneeberger.rootlessjamesdsp.recording.RecordingMenu
+import me.timschneeberger.rootlessjamesdsp.recording.RecordingState
 import me.timschneeberger.rootlessjamesdsp.service.BaseAudioProcessorService
 import me.timschneeberger.rootlessjamesdsp.service.RootAudioProcessorService
 import me.timschneeberger.rootlessjamesdsp.service.RootlessAudioProcessorService
@@ -125,6 +130,13 @@ class MainActivity : BaseActivity() {
         }
     }
 
+    /**
+     * Set while a Shizuku start that this screen asked for is pending, so a
+     * failure is only answered here, not also by the launcher activity when a
+     * tile tap or broadcast started it.
+     */
+    private var awaitingShizukuStart = false
+
     private var broadcastReceiver: BroadcastReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
             when (intent.action) {
@@ -133,8 +145,29 @@ class MainActivity : BaseActivity() {
                         binding.powerToggle.isToggled = false
                 }
                 Constants.ACTION_SERVICE_STARTED -> {
+                    awaitingShizukuStart = false
                     if(isRootless())
                         binding.powerToggle.isToggled = true
+                }
+                RecordingState.ACTION_CHANGED -> RecordingMenu.refresh(binding.bar.menu)
+                Constants.ACTION_SHIZUKU_CAPTURE_FAILED -> {
+                    // Only a failed start that this screen asked for is handled
+                    // here. A capture lost while running leaves a notification
+                    // instead of a prompt.
+                    val ours = awaitingShizukuStart
+                    awaitingShizukuStart = false
+                    if(!ours || !isRootless() || !SdkCheck.isQ ||
+                        !intent.getBooleanExtra(Constants.EXTRA_SHIZUKU_FAILURE_DURING_STARTUP, false))
+                        return
+                    val reason = intent.getStringExtra(Constants.EXTRA_SHIZUKU_FAILURE_REASON) ?: ""
+                    if (ShizukuCapture.fallbackAllowed()) {
+                        toast(getString(R.string.capture_shizuku_failed_fallback_toast, reason))
+                        requestCapturePermission(forceStandard = true)
+                    }
+                    else {
+                        toast(getString(R.string.capture_shizuku_failed_toast, reason))
+                        binding.powerToggle.isToggled = false
+                    }
                 }
             }
         }
@@ -172,6 +205,10 @@ class MainActivity : BaseActivity() {
                     dialogFragment.show(supportFragmentManager, null)
                     true
                 }
+                R.id.action_record_processed -> {
+                    RecordingMenu.onClick(this, SdkCheck.isQ && processorService is RootlessAudioProcessorService)
+                    true
+                }
                 R.id.action_revert -> {
                     this.showYesNoAlert(
                         R.string.revert_confirmation_title,
@@ -205,6 +242,7 @@ class MainActivity : BaseActivity() {
                 val anchorView = findViewById<android.view.View>(R.id.action_more) ?: binding.toolbar
                 androidx.appcompat.widget.PopupMenu(this, anchorView).apply {
                     menuInflater.inflate(R.menu.menu_main_bottom, menu)
+                    RecordingMenu.refresh(menu)
                     if (isPlugin() || (isRoot() && !app.isEnhancedProcessing))
                         menu.removeItem(R.id.action_blocklist)
                     setOnMenuItemClickListener { handleMainMenu(it.itemId) }
@@ -391,6 +429,7 @@ class MainActivity : BaseActivity() {
 
         // Inflate bottom right menu
         binding.bar.inflateMenu(R.menu.menu_main_bottom)
+        RecordingMenu.refresh(binding.bar.menu)
 
         if(isPlugin() || (isRoot() && !app.isEnhancedProcessing))
             binding.bar.menu.removeItem(R.id.action_blocklist)
@@ -400,10 +439,13 @@ class MainActivity : BaseActivity() {
 
         IntentFilter(Constants.ACTION_SERVICE_STOPPED).apply {
             addAction(Constants.ACTION_SERVICE_STARTED)
+            addAction(Constants.ACTION_SHIZUKU_CAPTURE_FAILED)
             addAction(Constants.ACTION_PRESET_LOADED)
+            addAction(RecordingState.ACTION_CHANGED)
             registerLocalReceiver(broadcastReceiver, this)
         }
         registerLocalReceiver(processorMessageReceiver, IntentFilter(Constants.ACTION_PROCESSOR_MESSAGE))
+        PendingRecordings.recoverInBackground(this)
 
         // Rootless: don't toggle on click, we handle that in the onClickListener
         // Every assignment to isToggled runs through the view's setter, so this
@@ -726,8 +768,32 @@ class MainActivity : BaseActivity() {
     }
 
     @RequiresApi(Build.VERSION_CODES.Q)
-    fun requestCapturePermission() {
+    fun requestCapturePermission(forceStandard: Boolean = false) {
         if (GlobalPower.startIfGlobal(this)) return
+
+        // Shizuku capture, if picked, needs no prompt at all
+        if (!forceStandard && isRootless() && ShizukuCapture.isSelected()) {
+            val state = ShizukuCapture.state()
+            when (ShizukuCapturePolicy.startAction(state, ShizukuCapture.fallbackAllowed())) {
+                ShizukuCapturePolicy.StartAction.UseShizuku -> {
+                    binding.powerToggle.isToggled = true
+                    awaitingShizukuStart = true
+                    RootlessAudioProcessorService.startShizuku(this)
+                    return
+                }
+                ShizukuCapturePolicy.StartAction.FallBackToStandard ->
+                    toast(getString(R.string.capture_shizuku_failed_fallback_toast,
+                        ShizukuCapture.describe(this, state)))
+                ShizukuCapturePolicy.StartAction.GiveUp -> {
+                    toast(getString(R.string.capture_shizuku_failed_toast,
+                        ShizukuCapture.describe(this, state)))
+                    binding.powerToggle.isToggled = false
+                    return
+                }
+                ShizukuCapturePolicy.StartAction.UseStandard -> {}
+            }
+        }
+
         if(app.mediaProjectionStartIntent != null && isRootless() && !SdkCheck.isVanillaIceCream) {
             binding.powerToggle.isToggled = true
             RootlessAudioProcessorService.start(this, app.mediaProjectionStartIntent)
