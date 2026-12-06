@@ -173,9 +173,19 @@ abstract class JamesDspBaseEngine(val context: Context, val callbacks: JamesDspW
         syncCoalescer.request(forceUpdateNamespaces?.asList())
     }
 
+    /**
+     * Makes the next sync send every card again (a new sample rate, a rebuilt
+     * engine). The cache itself is only touched by the sync thread, at the
+     * start of a run: emptying it from here while a run was half way through
+     * its reads left the keys already read forgotten and the rest remembered,
+     * so only some cards were sent again.
+     */
     fun clearCache() {
-        cache.clear()
+        cacheClearRequested = true
     }
+
+    @Volatile
+    private var cacheClearRequested = false
 
     protected open fun reportSampleRate(value: Float) {
         context.sendLocalBroadcast(Intent(Constants.ACTION_REPORT_SAMPLE_RATE).apply {
@@ -187,6 +197,11 @@ abstract class JamesDspBaseEngine(val context: Context, val callbacks: JamesDspW
         Timber.d("Synchronizing with preferences... (forced: %s)", forceUpdateNamespaces.joinToString(";"))
 
         syncMutex.withLock {
+            if (cacheClearRequested) {
+                cacheClearRequested = false
+                cache.clear()
+            }
+
             cache.select(Constants.PREF_OUTPUT)
             val outputPostGain = cache.get(R.string.key_output_postgain, 0f)
             val limiterThreshold = cache.get(R.string.key_limiter_threshold, -0.1f)

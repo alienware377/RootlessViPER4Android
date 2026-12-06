@@ -161,4 +161,42 @@ class EngineSyncTest {
         println("preference files fetched in one full sync: $fetches")
         assertTrue("fetched $fetches times", fetches in 40..60)
     }
+
+    @Test
+    fun clearingTheCacheMakesTheNextSyncSendEveryCardAgain() {
+        val e = engine()
+        e.syncAndWait()
+        e.clearRecords()
+        e.clearCache()
+        e.syncAndWait()
+        assertEquals(1, e.count("setReverb"))
+        assertEquals(1, e.count("setBassBoost"))
+        assertEquals(1, e.count("setOutputControl"))
+    }
+
+    @Test
+    fun aClearDuringARunningSyncStillResendsEveryCard() {
+        val e = engine()
+        e.syncAndWait()
+        e.clearRecords()
+
+        ctx.put(Constants.PREF_BASS, R.string.key_bass_max_gain, 7f)
+        var done = false
+        e.onCall = { name ->
+            // A sample rate change arrives while the first run is sending.
+            if (name == "setBassBoost" && !done) {
+                done = true
+                e.clearCache()
+                e.syncWithPreferences()
+            }
+        }
+        e.syncWithPreferences()
+        e.awaitIdle()
+
+        // The first run sent the bass boost. The second one starts from an
+        // empty cache, so everything goes out, the bass boost once more.
+        assertEquals(2, e.count("setBassBoost"))
+        assertEquals(1, e.count("setReverb"))
+        assertEquals(1, e.count("setOutputControl"))
+    }
 }
