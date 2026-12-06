@@ -69,6 +69,8 @@ class RecordingWorkerTest {
 }
 
 class RecoverySweepTest {
+    private fun RecoverySweep.pass(allDealtWith: Boolean) = passFinished(allDealtWith, passStarted())
+
     @Test
     fun `a new process has to look`() {
         assertTrue(RecoverySweep().needed)
@@ -77,24 +79,57 @@ class RecoverySweepTest {
     @Test
     fun `a pass that left nothing behind ends the looking`() {
         val sweep = RecoverySweep()
-        sweep.passFinished(true)
+        sweep.pass(true)
         assertFalse(sweep.needed)
     }
 
     @Test
     fun `a pass that could not finish a file is repeated`() {
         val sweep = RecoverySweep()
-        sweep.passFinished(false)
+        sweep.pass(false)
         assertTrue(sweep.needed)
     }
 
     @Test
     fun `a file that could not be published brings the looking back`() {
         val sweep = RecoverySweep()
-        sweep.passFinished(true)
+        sweep.pass(true)
         sweep.leftoverAppeared()
         assertTrue(sweep.needed)
-        sweep.passFinished(true)
+        sweep.pass(true)
         assertFalse(sweep.needed)
+    }
+
+    @Test
+    fun `a pass that began before a leftover appeared does not hide it`() {
+        val sweep = RecoverySweep()
+        val startedAt = sweep.passStarted()
+        // the pass skipped the file as in use, then the recording failed to publish
+        sweep.leftoverAppeared()
+        sweep.passFinished(true, startedAt)
+        assertTrue(sweep.needed)
+        // the next pass sees it and may finish
+        sweep.pass(true)
+        assertFalse(sweep.needed)
+    }
+
+    @Test
+    fun `a leftover that appeared before the pass began is seen by it`() {
+        val sweep = RecoverySweep()
+        sweep.leftoverAppeared()
+        sweep.pass(true)
+        assertFalse(sweep.needed)
+    }
+
+    @Test
+    fun `passes and leftovers from two threads never leave a leftover hidden`() {
+        repeat(200) {
+            val sweep = RecoverySweep()
+            val startedAt = sweep.passStarted()
+            val a = Thread { sweep.passFinished(true, startedAt) }
+            val b = Thread { sweep.leftoverAppeared() }
+            a.start(); b.start(); a.join(); b.join()
+            assertTrue(sweep.needed)
+        }
     }
 }

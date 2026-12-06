@@ -45,8 +45,10 @@ class PendingRecordings(context: Context) {
 
     /** Nothing is writing the file any more, but it stays pending and recoverable. */
     fun release(uri: Uri) {
-        sweep.leftoverAppeared()
+        // Out of use first: a pass that starts after the sweep is flagged
+        // must not skip the file
         inUse.remove(uri.toString())
+        sweep.leftoverAppeared()
     }
 
     /** True only when the item is no longer pending, so other apps can see it. */
@@ -69,13 +71,18 @@ class PendingRecordings(context: Context) {
     fun recoverAll() {
         synchronized(recoverLock) {
             if (!sweep.needed) return
+            val startedAt = sweep.passStarted()
             var allDealtWith = true
             for (text in synchronized(journalLock) { read() }) {
-                if (inUse.contains(text)) continue
+                if (inUse.contains(text)) {
+                    // Being written now; it may fail later and need this pass again
+                    allDealtWith = false
+                    continue
+                }
                 val uri = Uri.parse(text)
                 if (recover(uri)) remove(uri) else allDealtWith = false
             }
-            sweep.passFinished(allDealtWith)
+            sweep.passFinished(allDealtWith, startedAt)
         }
     }
 

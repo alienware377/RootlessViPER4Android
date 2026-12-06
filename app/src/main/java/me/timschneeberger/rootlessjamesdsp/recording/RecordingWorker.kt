@@ -29,16 +29,29 @@ internal object RecordingWorker {
  */
 internal class RecoverySweep {
     @Volatile private var clean = false
+    private var epoch = 0
 
     val needed: Boolean get() = !clean
 
-    /** A pass ended; [allDealtWith] is false when some file has to be tried again. */
-    fun passFinished(allDealtWith: Boolean) {
-        if (allDealtWith) clean = true
+    /** Call before a pass reads the journal; hand the result to [passFinished]. */
+    @Synchronized
+    fun passStarted(): Int = epoch
+
+    /**
+     * A pass ended; [allDealtWith] is false when some file has to be tried
+     * again or was skipped as in use. A leftover that appeared after
+     * [passStarted] may be one the pass did not see, so then the sweep stays
+     * needed.
+     */
+    @Synchronized
+    fun passFinished(allDealtWith: Boolean, startedAt: Int) {
+        if (allDealtWith && epoch == startedAt) clean = true
     }
 
     /** A file stays on the journal for a later try. */
+    @Synchronized
     fun leftoverAppeared() {
+        epoch++
         clean = false
     }
 }
