@@ -42,7 +42,11 @@ android {
 
         externalNativeBuild {
             cmake {
-                arguments.addAll(listOf("-DANDROID_ARM_NEON=ON"))
+                // NDK r27 still links 4 KB-aligned libraries by default, which Android
+                // refuses to load on a device with 16 KB pages. This sets the 16 KB
+                // alignment for the 64-bit ABIs (where it matters), at no cost for
+                // the 32-bit ones.
+                arguments.addAll(listOf("-DANDROID_ARM_NEON=ON", "-DANDROID_SUPPORT_FLEXIBLE_PAGE_SIZES=ON"))
                 // Gradle builds and packages every library target it finds, EXCLUDE_FROM_ALL
                 // or not. The effect library for the rooted module (jamesdsp_hal) is built
                 // by magisk/build-module.sh, so it stays out of the APK.
