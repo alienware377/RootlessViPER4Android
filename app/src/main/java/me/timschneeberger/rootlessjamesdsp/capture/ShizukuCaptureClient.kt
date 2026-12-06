@@ -10,6 +10,7 @@ import android.os.Looper
 import android.os.ParcelFileDescriptor
 import androidx.annotation.RequiresApi
 import me.timschneeberger.rootlessjamesdsp.BuildConfig
+import me.timschneeberger.rootlessjamesdsp.utils.ShizukuCompat
 import rikka.shizuku.Shizuku
 import timber.log.Timber
 import java.util.concurrent.atomic.AtomicBoolean
@@ -109,7 +110,7 @@ class ShizukuCaptureClient(
                 main.post { onResult(error) }
         }
         try {
-            if (!Shizuku.pingBinder()) {
+            if (!ShizukuCompat.isRunning()) {
                 finish(IllegalStateException("Shizuku is not running"))
                 return
             }
@@ -178,7 +179,7 @@ class ShizukuCaptureClient(
         // the route and ends the helper process. If the helper is stuck, the
         // process still exits, and its death takes the route with it.
         try {
-            if (Shizuku.pingBinder())
+            if (ShizukuCompat.isRunning())
                 Shizuku.unbindUserService(args, connection, true)
         } catch (e: Exception) { Timber.w(e, "Unbinding the capture helper failed") }
         try { Shizuku.removeBinderDeadListener(shizukuDeath) } catch (_: Exception) {}

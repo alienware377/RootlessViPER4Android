@@ -19,6 +19,7 @@ import me.timschneeberger.rootlessjamesdsp.preference.MaterialSwitchPreference
 import me.timschneeberger.rootlessjamesdsp.service.BaseAudioProcessorService
 import me.timschneeberger.rootlessjamesdsp.service.RootAudioProcessorService
 import me.timschneeberger.rootlessjamesdsp.utils.Constants
+import me.timschneeberger.rootlessjamesdsp.utils.ShizukuCompat
 import me.timschneeberger.rootlessjamesdsp.utils.extensions.ContextExtensions.requestIgnoreBatteryOptimizations
 import me.timschneeberger.rootlessjamesdsp.utils.extensions.ContextExtensions.sendLocalBroadcast
 import me.timschneeberger.rootlessjamesdsp.utils.extensions.ContextExtensions.showAlert
@@ -180,14 +181,24 @@ class SettingsAudioFormatFragment : SettingsBaseFragment() {
         val state = ShizukuCapture.state()
         if (state == ShizukuCapturePolicy.State.Ready) return
         val reason = ShizukuCapture.describe(ctx, state)
-        MaterialAlertDialogBuilder(ctx)
+        val dialog = MaterialAlertDialogBuilder(ctx)
             .setTitle(R.string.capture_shizuku_enable_title)
             .setMessage(getString(
                 if (ShizukuCapture.fallbackAllowed()) R.string.capture_shizuku_enable_message
                 else R.string.capture_shizuku_enable_message_no_fallback,
                 reason))
             .setPositiveButton(android.R.string.ok, null)
-            .show()
+        // Whichever Shizuku build is installed, offer to open it
+        if (state == ShizukuCapturePolicy.State.NotRunning) {
+            ShizukuCompat.managerToLaunch(ctx)
+                ?.let { ctx.packageManager.getLaunchIntentForPackage(it) }
+                ?.let { launch ->
+                    dialog.setNeutralButton(R.string.capture_shizuku_open_manager) { _, _ ->
+                        try { startActivity(launch) } catch (ex: Exception) { Timber.w(ex) }
+                    }
+                }
+        }
+        dialog.show()
     }
 
     companion object {

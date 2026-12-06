@@ -7,6 +7,7 @@ import android.os.Handler
 import android.os.Looper
 import me.timschneeberger.rootlessjamesdsp.R
 import me.timschneeberger.rootlessjamesdsp.capture.ShizukuCapturePolicy.State
+import me.timschneeberger.rootlessjamesdsp.utils.ShizukuCompat
 import me.timschneeberger.rootlessjamesdsp.utils.isRootless
 import me.timschneeberger.rootlessjamesdsp.utils.preferences.Preferences
 import org.koin.core.component.KoinComponent
@@ -33,8 +34,11 @@ object ShizukuCapture : KoinComponent {
         preferences.get<Boolean>(R.string.key_capture_shizuku_fallback)
 
     fun state(selected: Boolean = isSelected()): State {
-        val alive = try { Shizuku.pingBinder() } catch (e: Throwable) { false }
-        val preV11 = alive && try { Shizuku.isPreV11() } catch (e: Throwable) { true }
+        // Any Shizuku build (the stock one, Shizuku+, Shizuku Next and the
+        // other forks) hands out the same binder, so a live binder is the one
+        // test that works for all of them.
+        val alive = ShizukuCompat.isRunning()
+        val preV11 = alive && !ShizukuCompat.isSupported()
         val granted = alive && !preV11 && try {
             Shizuku.checkSelfPermission() == PackageManager.PERMISSION_GRANTED
         } catch (e: Throwable) { false }
@@ -59,7 +63,9 @@ object ShizukuCapture : KoinComponent {
             State.Ready -> R.string.capture_shizuku_state_ready
             State.NotSelected, State.NotRootless -> R.string.capture_shizuku_state_off
             State.AndroidTooOld -> R.string.capture_shizuku_state_android_old
-            State.NotRunning -> R.string.capture_shizuku_state_not_running
+            State.NotRunning ->
+                if (ShizukuCompat.isAvailable(context)) R.string.capture_shizuku_state_not_running
+                else R.string.capture_shizuku_state_not_installed
             State.ShizukuTooOld -> R.string.capture_shizuku_state_shizuku_old
             State.NoPermission -> R.string.capture_shizuku_state_no_permission
             State.RunningAsRoot -> R.string.capture_shizuku_state_root
@@ -73,7 +79,7 @@ object ShizukuCapture : KoinComponent {
      * main thread either way.
      */
     fun awaitBinder(timeoutMs: Long, then: () -> Unit) {
-        if (!isSelected() || try { Shizuku.pingBinder() } catch (e: Throwable) { false }) {
+        if (!isSelected() || ShizukuCompat.isRunning()) {
             then()
             return
         }

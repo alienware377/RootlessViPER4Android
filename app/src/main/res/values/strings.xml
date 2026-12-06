@@ -787,7 +787,9 @@
     <string name="capture_shizuku_state_ready">Shizuku is running and ready</string>
     <string name="capture_shizuku_state_off">Shizuku capture is off</string>
     <string name="capture_shizuku_state_android_old">Shizuku capture needs Android 13 or newer</string>
-    <string name="capture_shizuku_state_not_running">Shizuku isn\'t running</string>
+    <string name="capture_shizuku_state_not_running">Shizuku isn\'t running. Open it and start it first</string>
+    <string name="capture_shizuku_state_not_installed">Shizuku isn\'t installed</string>
+    <string name="capture_shizuku_open_manager">Open Shizuku</string>
     <string name="capture_shizuku_state_shizuku_old">Your Shizuku version is too old, please update it</string>
     <string name="capture_shizuku_state_no_permission">Shizuku hasn\'t given this app permission yet</string>
     <string name="capture_shizuku_state_root">Shizuku is running as root, which this method doesn\'t support yet. Start Shizuku with wireless debugging or a computer instead</string>
