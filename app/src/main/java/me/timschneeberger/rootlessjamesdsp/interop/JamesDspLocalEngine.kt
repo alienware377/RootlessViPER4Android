@@ -35,7 +35,15 @@ class JamesDspLocalEngine(context: Context, callbacks: JamesDspWrapper.JamesDspC
         attachSmoothVolume()
     }
 
-    override fun close() {
+    override fun close() = close {}
+
+    /**
+     * Closes the engine and publishes that straight away; only freeing the
+     * native engine waits, for [beforeFree] as well as the syncs. The global
+     * state (sample rate, voice isolation status) is therefore never written
+     * late, over the state of an engine that a new service has made since.
+     */
+    fun close(beforeFree: () -> Unit) {
         val oldHandle = handle
         handle = 0
         voiceAddonWatcher?.stop()
@@ -53,6 +61,7 @@ class JamesDspLocalEngine(context: Context, callbacks: JamesDspWrapper.JamesDspC
             // A sync that was already running may have started the stage again, and said so.
             if (stopVoiceIsolation())
                 VoiceIsolationStatus.update(context, VoiceIsolationStatus.State.Off)
+            beforeFree()
             JamesDspWrapper.free(oldHandle)
             Timber.d("Handle $oldHandle has been freed")
         }

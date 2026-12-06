@@ -1081,25 +1081,18 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
     }
 
     /**
-     * Frees the engine once no pipeline thread is inside it. A thread still in
-     * a long native call (an impulse response load holds the engine's lock)
-     * would otherwise run into freed memory. Normally the threads are gone
-     * within a few milliseconds and this is a plain close.
+     * Closes the engine now (its state is published as closed right away, so a
+     * service that starts next is not overwritten later) and has it freed once
+     * no pipeline thread is inside it. A thread still in a long native call (an
+     * impulse response load holds the engine's lock) would otherwise run into
+     * freed memory. Normally the threads are gone within a few milliseconds.
      */
     private fun closeEngineAfter(leaving: List<PipelineThread>) {
-        val deadline = SystemClock.elapsedRealtime() + DESTROY_WAIT_MS
-        val late = leaving.filter { !it.awaitExit(maxOf(0L, deadline - SystemClock.elapsedRealtime())) }
-        if (late.isEmpty()) {
-            engine.close()
-            return
+        engine.close {
+            if (leaving.any { !it.hasExited })
+                Timber.w("A pipeline thread is still running, the engine is freed when it has left")
+            leaving.forEach { while (!it.awaitExit(1000)) { /* keep waiting */ } }
         }
-        Timber.w("${late.size} pipeline thread(s) still running, the engine is closed when they have left")
-        val closing = engine
-        Thread({
-            late.forEach { while (!it.awaitExit(1000)) { /* keep waiting */ } }
-            try { closing.close() }
-            catch (ex: Throwable) { Timber.e(ex, "Failed to close engine") }
-        }, "RootlessEngineClose").start()
     }
 
     // Hard restart recording thread
@@ -1441,8 +1434,6 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
         private const val SKIP_LOG_INTERVAL_MS = 10_000L
         /** Quiet time after the last session change before the status notification is rebuilt. */
         private const val STATUS_NOTIFICATION_DELAY_MS = 200L
-        /** How long onDestroy waits for the processing thread before the engine is closed later. */
-        private const val DESTROY_WAIT_MS = 500L
         /** Wake-ups (a quarter of a second apart) before the recorder and track are released from outside. */
         private const val FORCE_RELEASE_AFTER_WAKES = 8
         /** Backlog the pipe reader leaves alone, in milliseconds of audio. */
