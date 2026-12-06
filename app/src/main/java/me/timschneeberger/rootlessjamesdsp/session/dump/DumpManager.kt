@@ -36,6 +36,7 @@ class DumpManager constructor(val context: Context): KoinComponent {
         Method.AudioFlingerService to AudioFlingerServiceDumpProvider()
         )
 
+    @Volatile
     private var activeDumpMethod: Method = Method.AudioPolicyService
         set(value) {
             field = value
@@ -51,37 +52,18 @@ class DumpManager constructor(val context: Context): KoinComponent {
         preferences.registerOnSharedPreferenceChangeListener(preferencesListener)
     }
 
-    fun dumpSessions(): ISessionInfoDump? {
-        val preferred = availableDumpMethods[activeDumpMethod]
-        var dump: ISessionInfoDump? = null
-        try {
-            dump = preferred?.dump(context)
-        } catch (ex: Exception) {
-            Timber.e("Exception raised while dumping session info using method ${activeDumpMethod.name} (id ${activeDumpMethod})")
-            Timber.e(ex)
-        }
-
-        if(!allowFallback || (dump != null && dump.sessions.isNotEmpty()))
-        {
-            return dump
-        }
-
-        availableDumpMethods.forEach {
-                Timber.d("Falling back to method: ${it.key.name}")
-
-                if(it.key != activeDumpMethod)
-                {
-                    dump = it.value.dump(context)
-                }
-                if(dump != null && dump!!.sessions.isNotEmpty())
-                {
-                    return dump
-                }
-        }
-
-        Timber.e("Failed to find session info using any method")
-        return null
-    }
+    /**
+     * Reads the sessions with the preferred method, falling back to the others. Blocking: call it
+     * off the main thread. With [wantPolicy] the capture allowlist log comes along, taken from the
+     * policy dump the poll already read when there was one.
+     */
+    fun dumpSessions(wantPolicy: Boolean = false): SessionDumps =
+        SessionDumpSelector.select(
+            availableDumpMethods.keys.toList(),
+            activeDumpMethod,
+            allowFallback,
+            wantPolicy
+        ) { method -> availableDumpMethods[method]?.dump(context) }
 
     fun dumpCaptureAllowlistLog(): ISessionPolicyInfoDump? {
         // Only AudioPolicyService contains this data

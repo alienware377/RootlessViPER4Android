@@ -48,15 +48,15 @@ class WavRecorder(
     }
 
     /** Audio thread: takes a buffer of interleaved stereo float samples. */
-    fun offerFloat(buf: FloatArray, len: Int) {
+    fun offerFloat(buf: FloatArray, len: Int, off: Int = 0) {
         if (!accepting) return
-        if (ring.offer(buf, 0, len, dither)) LockSupport.unpark(thread)
+        if (ring.offer(buf, off, len, dither)) LockSupport.unpark(thread)
     }
 
     /** Audio thread: takes a buffer of interleaved stereo 16 bit samples. */
-    fun offerShort(buf: ShortArray, len: Int) {
+    fun offerShort(buf: ShortArray, len: Int, off: Int = 0) {
         if (!accepting) return
-        if (ring.offer(buf, 0, len)) LockSupport.unpark(thread)
+        if (ring.offer(buf, off, len)) LockSupport.unpark(thread)
     }
 
     /**

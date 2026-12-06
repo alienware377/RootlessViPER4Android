@@ -41,7 +41,19 @@ abstract class JamesDspBaseEngine(val context: Context, val callbacks: JamesDspW
 
     private val syncScope = CoroutineScope(Dispatchers.IO)
     private val syncMutex = Mutex()
-    protected val cache = PreferenceCache(context)
+    protected val cache = PreferenceCache(context) { keyName(it) }
+
+    /** The preference key behind a string resource. Open so tests need no resources. */
+    protected open fun keyName(@androidx.annotation.StringRes res: Int): String = context.getString(res)
+
+    /**
+     * Every write on an effect screen asks for a sync, a slider drag many
+     * times a second. Requests are merged: one sync runs at a time, and one
+     * more follows if anything arrived meanwhile, reading the latest values.
+     */
+    private val syncCoalescer = SyncCoalescer(syncScope, SyncCoalescer.DEFAULT_MIN_INTERVAL_MS) { forced ->
+        syncWithPreferencesAsync(forced)
+    }
 
     /**
      * The Binaural upmix can switch itself off on the phone's speaker and on
@@ -153,26 +165,88 @@ abstract class JamesDspBaseEngine(val context: Context, val callbacks: JamesDspW
         runBlocking { syncMutex.withLock { } }
     }
 
+    /** For tests: syncs started so far, and whether none is running or waiting. */
+    internal val syncRuns: Int get() = syncCoalescer.runs
+    internal val syncIdle: Boolean get() = syncCoalescer.idle
+
     open fun syncWithPreferences(forceUpdateNamespaces: Array<String>? = null) {
-        syncScope.launch {
-            syncWithPreferencesAsync(forceUpdateNamespaces)
-        }
+        syncCoalescer.request(forceUpdateNamespaces?.asList())
     }
 
+    /**
+     * Makes the next sync send every card again (a new sample rate, a rebuilt
+     * engine). The cache itself is only touched by the sync thread, at the
+     * start of a run: emptying it from here while a run was half way through
+     * its reads left the keys already read forgotten and the rest remembered,
+     * so only some cards were sent again.
+     */
     fun clearCache() {
-        cache.clear()
+        cacheClearRequested = true
     }
 
-    private fun reportSampleRate(value: Float) {
+    /**
+     * A Liveprog script was edited. Sends the slots that run [file] again, or
+     * all four when it is not known which one it was. Which slots run the
+     * file is worked out at the start of the sync, on the sync thread, since
+     * it reads preferences.
+     */
+    fun reloadLiveprog(file: String?) {
+        synchronized(liveprogReloads) { liveprogReloads.add(file) }
+        syncCoalescer.request()
+    }
+
+    /** Files named by [reloadLiveprog] and not yet looked at; null stands for "all slots". */
+    private val liveprogReloads = LinkedHashSet<String?>()
+
+    // Not inline in the sync: a synchronized block in that one function makes
+    // the Kotlin compiler's suspension check run out of stack.
+    private fun liveprogNamespacesToReload(): List<String> {
+        val files = synchronized(liveprogReloads) { liveprogReloads.toList().also { liveprogReloads.clear() } }
+        return files.flatMap { LiveprogReload.namespaces(context, it) { res -> keyName(res) }.asList() }
+    }
+
+    @Volatile
+    private var cacheClearRequested = false
+
+    /**
+     * Runs first in every sync, off the calling thread and with the sync mutex
+     * held, so it may touch the cache and the engine. Returning false skips
+     * the sync.
+     */
+    protected open fun beforeSync(): Boolean = true
+
+    /** Runs [block] on the sync thread, outside the mutex. */
+    protected fun runOnSyncThread(block: () -> Unit) {
+        syncScope.launch { block() }
+    }
+
+    protected open fun reportSampleRate(value: Float) {
         context.sendLocalBroadcast(Intent(Constants.ACTION_REPORT_SAMPLE_RATE).apply {
             putExtra(Constants.EXTRA_SAMPLE_RATE, value)
         })
     }
 
-    private suspend fun syncWithPreferencesAsync(forceUpdateNamespaces: Array<String>? = null) {
-        Timber.d("Synchronizing with preferences... (forced: %s)", forceUpdateNamespaces?.joinToString(";") { it })
+    private val carriedForced = LinkedHashSet<String>()
 
+    private suspend fun syncWithPreferencesAsync(forced: Set<String> = emptySet()) {
         syncMutex.withLock {
+            // A skipped run (nothing to send to) keeps the cards it was asked
+            // to send for the next one. Only touched with the mutex held.
+            if (!beforeSync()) {
+                carriedForced += forced
+                return@withLock
+            }
+            val forceUpdateNamespaces = LinkedHashSet(carriedForced)
+            carriedForced.clear()
+            forceUpdateNamespaces += forced
+            forceUpdateNamespaces += liveprogNamespacesToReload()
+            Timber.d("Synchronizing with preferences... (forced: %s)", forceUpdateNamespaces.joinToString(";"))
+
+            if (cacheClearRequested) {
+                cacheClearRequested = false
+                cache.clear()
+            }
+
             cache.select(Constants.PREF_OUTPUT)
             val outputPostGain = cache.get(R.string.key_output_postgain, 0f)
             val limiterThreshold = cache.get(R.string.key_limiter_threshold, -0.1f)
@@ -605,7 +679,15 @@ abstract class JamesDspBaseEngine(val context: Context, val callbacks: JamesDspW
             val convolverAdvImp = cache.get(R.string.key_convolver_adv_imp, Constants.DEFAULT_CONVOLVER_ADVIMP)
             val convolverMode = cache.get(R.string.key_convolver_mode, "0").toInt()
 
-            val targets = cache.changedNamespaces.toTypedArray() + (forceUpdateNamespaces ?: arrayOf())
+            // A card can be both changed and forced, and several requests can
+            // force the same one; it only needs sending once.
+            val targets = LinkedHashSet<String>().apply {
+                addAll(cache.changedNamespaces)
+                addAll(forceUpdateNamespaces)
+            }
+            // The graphic and the parametric EQ share one filter, so one design
+            // serves both when both cards are in this run.
+            var combinedEqResult: Boolean? = null
             targets.forEach {
                 Timber.i("Committing new changes in namespace '$it'")
                 CrashBreadcrumb.mark(context, "apply start: " + it)
@@ -719,22 +801,27 @@ abstract class JamesDspBaseEngine(val context: Context, val callbacks: JamesDspW
                     )
                     Constants.PREF_SPECTRUMEXT -> setSpectrumExtension(spxEnabled, spxBark, spxStrength)
                     Constants.PREF_EQ -> setMultiEqualizer(eqEnabled, eqFilterType, eqInterpolationMode, eqBands)
-                    Constants.PREF_GEQ -> {
+                    Constants.PREF_GEQ, Constants.PREF_PEQ -> combinedEqResult ?: run {
                         // Phase mode first: it rebuilds the coefficient
                         // generator, so the nodes must be re-sent after it.
                         setEqPhaseMode(geqLinearPhase)
                         setGraphicEqCombined(geqEnabled, geqBands, peqEnabled, peqBandsStr, peqPreamp)
-                    }
-                    Constants.PREF_PEQ -> {
-                        setEqPhaseMode(geqLinearPhase)
-                        setGraphicEqCombined(geqEnabled, geqBands, peqEnabled, peqBandsStr, peqPreamp)
-                    }
+                    }.also { combinedEqResult = it }
                     Constants.PREF_REVERB -> setReverb(reverbEnabled, reverbPreset)
                     Constants.PREF_STEREOWIDE -> setStereoEnhancement(swEnabled, swMode)
                     Constants.PREF_CROSSFEED -> setCrossfeed(crossfeedEnabled, crossfeedMode)
                     Constants.PREF_TUBE -> setVacuumTube(tubeEnabled, tubeDrive)
                     Constants.PREF_DDC -> setVdc(ddcEnabled, ddcFile)
-                    Constants.PREF_LIVEPROG -> setLiveprog(liveProgEnabled, liveprogFile)
+                    // A script that is switched off is not compiled; that costs a
+                    // compile, its @init and a large memory clear for nothing, and
+                    // the other slots already behave this way. A reload asked for
+                    // from the editor or the parameter screen (forced) still
+                    // compiles it, because those show the result.
+                    Constants.PREF_LIVEPROG ->
+                        if (!liveProgEnabled && Constants.PREF_LIVEPROG !in forceUpdateNamespaces)
+                            setLiveprogInternal(false, "", "")
+                        else
+                            setLiveprog(liveProgEnabled, liveprogFile)
                     Constants.PREF_LIVEPROG2 -> setLiveprogSlot(1, liveprog2Enabled, liveprog2File)
                     Constants.PREF_LIVEPROG3 -> setLiveprogSlot(2, liveprog3Enabled, liveprog3File)
                     Constants.PREF_LIVEPROG4 -> setLiveprogSlot(3, liveprog4Enabled, liveprog4File)

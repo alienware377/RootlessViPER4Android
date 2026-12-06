@@ -93,6 +93,9 @@ rv4a_vintf_files() {
 # Prints "<version> <file>" for every AIDL declaration of the effect HAL.
 rv4a_vintf_effect_entries() {
   rv4a_vintf_files | while read -r f; do
+    # Most fragments never mention the effect HAL, and joining a large one in
+    # awk is slow. Without the name there is nothing to find in it.
+    grep -q 'android\.hardware\.audio\.effect' "$f" 2>/dev/null || continue
     awk -v file="$f" '
       { buf = buf " " $0 }
       END {
@@ -871,8 +874,16 @@ rv4a_service_check() {
   while rv4a_active "$MODDIR"; do
     if [ -n "$RV4A_MONITOR_LIMIT" ] && [ $t -ge "$RV4A_MONITOR_LIMIT" ]; then break; fi
     sleep "$STEP"; t=$((t + 1)); quiet=$((quiet + STEP))
-    h="$(rv4a_pid_of_exe "$exe")"; [ -n "$h" ] || h="$(rv4a_factory_pid)"
-    a="$(pidof audioserver 2>/dev/null | awk '{ print $1 }')"
+    # Both processes still there: nothing to learn, and this runs every few
+    # seconds for as long as the phone is awake, so it must not fork. pidof
+    # walks all of /proc and dumpsys is a binder call. They only run once a
+    # process is gone, to find its replacement.
+    if [ -n "$host" ] && [ -n "$as" ] && [ -d "$RV4A_PROC/$host" ] && [ -d "$RV4A_PROC/$as" ]; then
+      h="$host"; a="$as"
+    else
+      h="$(rv4a_pid_of_exe "$exe")"; [ -n "$h" ] || h="$(rv4a_factory_pid)"
+      a="$(pidof audioserver 2>/dev/null | awk '{ print $1 }')"
+    fi
     # A process that was not up yet at the first look is not a restart.
     [ -z "$host" ] && [ -n "$h" ] && host="$h"
     [ -z "$as" ] && [ -n "$a" ] && as="$a"
