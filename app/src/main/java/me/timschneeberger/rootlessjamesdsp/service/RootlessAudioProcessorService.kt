@@ -916,6 +916,14 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
             return
         }
 
+        if (recorderThread == null) {
+            // The Shizuku helper is still connecting, so no pipeline exists yet.
+            // The start that is pending reads the preferences when it runs, so
+            // it picks up whatever this restart was for.
+            Timber.d("restartRecording: no capture thread yet, the pending start will use the new settings")
+            return
+        }
+
         stopRecording()
         isProcessorDisposing = false
         recreateRecorderRequested = false
