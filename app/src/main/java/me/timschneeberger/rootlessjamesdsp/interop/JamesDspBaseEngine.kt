@@ -163,6 +163,13 @@ abstract class JamesDspBaseEngine(val context: Context, val callbacks: JamesDspW
         cache.clear()
     }
 
+    /**
+     * Runs first in every sync, off the calling thread and with the sync mutex
+     * held, so it may touch the cache and the engine. Returning false skips
+     * the sync.
+     */
+    protected open fun beforeSync(): Boolean = true
+
     private fun reportSampleRate(value: Float) {
         context.sendLocalBroadcast(Intent(Constants.ACTION_REPORT_SAMPLE_RATE).apply {
             putExtra(Constants.EXTRA_SAMPLE_RATE, value)
@@ -173,6 +180,8 @@ abstract class JamesDspBaseEngine(val context: Context, val callbacks: JamesDspW
         Timber.d("Synchronizing with preferences... (forced: %s)", forceUpdateNamespaces?.joinToString(";") { it })
 
         syncMutex.withLock {
+            if (!beforeSync()) return@withLock
+
             cache.select(Constants.PREF_OUTPUT)
             val outputPostGain = cache.get(R.string.key_output_postgain, 0f)
             val limiterThreshold = cache.get(R.string.key_limiter_threshold, -0.1f)

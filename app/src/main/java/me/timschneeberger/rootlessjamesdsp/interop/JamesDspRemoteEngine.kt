@@ -32,9 +32,20 @@ class JamesDspRemoteEngine(
     callbacks: JamesDspWrapper.JamesDspCallbacks? = null,
 ) : JamesDspBaseEngine(context, callbacks) {
 
-    private var convolverSampleRate = 0
+    @Volatile private var convolverSampleRate = 0
     /** Rate the head set on the effect was made for; 0 while none is. */
-    private var binauralSampleRate = 0
+    @Volatile private var binauralSampleRate = 0
+
+    /** What the switch was last set to, so an effect made again can be put back the way it was. */
+    @Volatile private var wantEnabled = false
+
+    /*
+     * Asked for on the main thread, done at the start of the next sync: that
+     * runs off the main thread with the sync lock held, which is where the
+     * effect may be replaced and the cache emptied without racing a sync.
+     */
+    @Volatile private var rebootRequested = false
+    @Volatile private var cacheResetRequested = false
 
     private val broadcastReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
@@ -43,16 +54,20 @@ class JamesDspRemoteEngine(
                 Constants.ACTION_BINAURAL_SET_READY -> syncWithPreferences(arrayOf(Constants.PREF_BINAURAL))
                 Constants.ACTION_PREFERENCES_UPDATED -> syncWithPreferences()
                 Constants.ACTION_SERVICE_RELOAD_LIVEPROG -> syncWithPreferences(arrayOf(Constants.PREF_LIVEPROG, Constants.PREF_LIVEPROG2, Constants.PREF_LIVEPROG3, Constants.PREF_LIVEPROG4))
-                Constants.ACTION_SERVICE_HARD_REBOOT_CORE -> rebootEngine()
-                Constants.ACTION_SERVICE_SOFT_REBOOT_CORE -> { clearCache(); syncWithPreferences() }
+                Constants.ACTION_SERVICE_HARD_REBOOT_CORE -> { rebootRequested = true; syncWithPreferences() }
+                Constants.ACTION_SERVICE_SOFT_REBOOT_CORE -> { cacheResetRequested = true; syncWithPreferences() }
             }
         }
     }
 
-    var effect: AudioEffectHidden? = createEffect()
+    @Volatile var effect: AudioEffectHidden? = createEffect()
 
     override var enabled: Boolean
-        set(value) { effect?.enabled = value }
+        set(value) {
+            wantEnabled = value
+            try { effect?.enabled = value }
+            catch (ex: IllegalStateException) { Timber.w(ex, "Could not switch the effect to $value") }
+        }
         get() = effect?.enabled ?: false
 
     override var sampleRate: Float
@@ -89,21 +104,35 @@ class JamesDspRemoteEngine(
     private fun checkEngine() {
         if (!isPidValid) {
             Timber.e("PID ($pid) for session $sessionId invalid. Engine probably crashed or detached.")
-            context.toast("Engine crashed. Rebooting JamesDSP.", false)
+            toastFromAnyThread("Engine crashed. Rebooting JamesDSP.")
             rebootEngine()
         }
 
         if (isSampleRateAbnormal) {
             Timber.e("PID ($pid) for session $sessionId invalid. Engine crashed.")
-            context.toast("Abnormal sampling rate. Rebooting JamesDSP.", false)
+            toastFromAnyThread("Abnormal sampling rate. Rebooting JamesDSP.")
             rebootEngine()
         }
     }
 
+    private fun toastFromAnyThread(message: String) {
+        android.os.Handler(android.os.Looper.getMainLooper()).post { context.toast(message, false) }
+    }
+
+    /**
+     * Makes the effect again. Only runs inside a sync (see [beforeSync]).
+     *
+     * The new instance has nothing: no settings, no payloads, and it is
+     * switched off. So it is switched on the way the old one was, and the
+     * cache of what was sent is emptied, so the sync that follows sends every
+     * card and not only the ones that changed since the last one.
+     */
     private fun rebootEngine() {
         try {
             effect?.release()
             effect = createEffect()
+            effect?.enabled = wantEnabled
+            clearCache()
             // The module may have been replaced under a restarted audio HAL.
             invalidateInstalledEngine()
             forgetSmoothVolume()
@@ -120,13 +149,33 @@ class JamesDspRemoteEngine(
         }
     }
 
+    /**
+     * The checks that read from the effect (two binder calls) and the reboot
+     * itself used to run on the caller's thread, which is the main thread for
+     * every preference change and so for every tick of a slider. They run
+     * here instead, where a wait for the effect lock costs nothing.
+     */
+    override fun beforeSync(): Boolean {
+        if (cacheResetRequested) {
+            cacheResetRequested = false
+            clearCache()
+        }
+        if (rebootRequested) {
+            rebootRequested = false
+            rebootEngine()
+        } else if (effect != null) {
+            checkEngine()
+        }
+        return effect != null
+    }
+
     override fun syncWithPreferences(forceUpdateNamespaces: Array<String>?) {
-        if(effect == null) {
+        // A reboot is the one request that can bring a missing effect back.
+        if(effect == null && !rebootRequested) {
             Timber.d("Rejecting update due to disposed engine")
             return
         }
 
-        checkEngine()
         super.syncWithPreferences(forceUpdateNamespaces)
     }
 
