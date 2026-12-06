@@ -80,4 +80,108 @@ class RemoteEngineSupportTest {
         assertTrue(a.shouldAnnounce(0f))
         assertFalse(a.shouldAnnounce(-0f))
     }
+
+    private class Fake(val name: String) {
+        var released = 0
+        var enabled = false
+    }
+
+    private fun slot(log: MutableList<String> = ArrayList()) =
+        EffectSlot<Fake> { it.released++; log.add("release ${it.name}") }
+
+    @Test
+    fun `a new effect replaces the old one, which is released`() {
+        val s = slot()
+        val a = Fake("a"); val b = Fake("b")
+        assertTrue(s.install(a))
+        assertTrue(s.releaseCurrent())
+        assertNull(s.current)
+        assertEquals(1, a.released)
+        assertTrue(s.install(b) { it.enabled = true })
+        assertEquals(b, s.current)
+        assertTrue(b.enabled)
+        assertEquals(0, b.released)
+    }
+
+    @Test
+    fun `closing releases the effect and leaves none`() {
+        val s = slot()
+        val a = Fake("a")
+        s.install(a)
+        s.close()
+        assertNull(s.current)
+        assertEquals(1, a.released)
+        assertTrue(s.closed)
+        s.close()
+        assertEquals("a second close releases nothing again", 1, a.released)
+    }
+
+    @Test
+    fun `closed while the new effect was being made, it is released and never held`() {
+        val s = slot()
+        val old = Fake("old"); val fresh = Fake("fresh")
+        s.install(old)
+        assertTrue(s.releaseCurrent())
+        // The reboot is now creating `fresh`; the engine is closed meanwhile.
+        s.close()
+        var setUp = false
+        assertFalse(s.install(fresh) { setUp = true })
+        assertEquals(1, fresh.released)
+        assertNull(s.current)
+        assertFalse("nothing is set up for a closed engine", setUp)
+    }
+
+    @Test
+    fun `closed before a reboot starts, nothing is released or made`() {
+        val s = slot()
+        val a = Fake("a")
+        s.install(a)
+        s.close()
+        assertFalse(s.releaseCurrent())
+        assertEquals(1, a.released)
+    }
+
+    @Test
+    fun `closing waits for the set up of a new effect, then releases it`() {
+        val log = java.util.Collections.synchronizedList(ArrayList<String>())
+        val s = slot(log)
+        val fresh = Fake("fresh")
+        val inSetUp = java.util.concurrent.CountDownLatch(1)
+        val goOn = java.util.concurrent.CountDownLatch(1)
+        val t = Thread {
+            s.install(fresh) { log.add("setup start"); inSetUp.countDown(); goOn.await(); log.add("setup end") }
+        }
+        t.start()
+        inSetUp.await()
+        val closer = Thread { s.close(); log.add("closed") }
+        closer.start()
+        // The closer cannot get in until the set up is over.
+        closer.join(200)
+        assertTrue(closer.isAlive)
+        goOn.countDown()
+        t.join(); closer.join()
+        assertEquals(listOf("setup start", "setup end", "release fresh", "closed"), log.toList())
+        assertEquals(1, fresh.released)
+    }
+
+    @Test
+    fun `many reboots racing a close never leave an effect behind`() {
+        repeat(200) {
+            val made = java.util.concurrent.atomic.AtomicInteger()
+            val released = java.util.concurrent.atomic.AtomicInteger()
+            val s = EffectSlot<Fake> { released.incrementAndGet() }
+            made.incrementAndGet(); s.install(Fake("first"))
+            val reboot = Thread {
+                repeat(20) {
+                    if (!s.releaseCurrent()) return@Thread
+                    made.incrementAndGet()
+                    s.install(Fake("n"))
+                }
+            }
+            val closer = Thread { s.close() }
+            reboot.start(); closer.start(); reboot.join(); closer.join()
+            assertNull(s.current)
+            assertEquals("every effect made was released", made.get(), released.get())
+        }
+    }
 }

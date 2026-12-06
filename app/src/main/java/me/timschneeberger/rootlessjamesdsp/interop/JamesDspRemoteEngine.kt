@@ -63,7 +63,10 @@ class JamesDspRemoteEngine(
         }
     }
 
-    @Volatile var effect: AudioEffectHidden? = createEffect()
+    private val slot = EffectSlot<AudioEffectHidden> { it.release() }.also { it.install(createEffect()) }
+
+    val effect: AudioEffectHidden?
+        get() = slot.current
 
     override var enabled: Boolean
         set(value) {
@@ -109,12 +112,15 @@ class JamesDspRemoteEngine(
 
     private fun checkEngine() {
         if (!isPidValid) {
+            // Closed while this ran: the effect was released on purpose.
+            if (slot.closed) return
             Timber.e("PID ($pid) for session $sessionId invalid. Engine probably crashed or detached.")
             toastFromAnyThread("Engine crashed. Rebooting JamesDSP.")
             rebootEngine()
         }
 
         if (isSampleRateAbnormal) {
+            if (slot.closed) return
             Timber.e("PID ($pid) for session $sessionId invalid. Engine crashed.")
             toastFromAnyThread("Abnormal sampling rate. Rebooting JamesDSP.")
             rebootEngine()
@@ -132,27 +138,36 @@ class JamesDspRemoteEngine(
      * switched off. So it is switched on the way the old one was, and the
      * cache of what was sent is emptied, so the sync that follows sends every
      * card and not only the ones that changed since the last one.
+     *
+     * close() runs on another thread and may come at any point. The effect
+     * is only installed, and smooth volume only attached, while the slot is
+     * held against it; if it came first, the new effect is released again.
      */
     private fun rebootEngine() {
-        try {
-            effect?.release()
-            effect = createEffect()
-            effect?.enabled = wantEnabled
-            clearCache()
-            // The module may have been replaced under a restarted audio HAL.
-            invalidateInstalledEngine()
-            forgetSmoothVolume()
-            attachSmoothVolume()
-        }
-        catch (ex: IllegalStateException) {
+        if (!slot.releaseCurrent()) return
+        val fresh = try {
+            createEffect()
+        } catch (ex: IllegalStateException) {
             Timber.e("Failed to re-instantiate JamesDSP effect")
             Timber.e(ex.cause)
-            effect = null
             // Nothing processes this session any more; it must not keep
             // smooth volume holding.
             detachSmoothVolume()
             return
         }
+        val installed = slot.install(fresh) {
+            try {
+                it.enabled = wantEnabled
+            } catch (ex: IllegalStateException) {
+                Timber.w(ex, "Could not switch the new effect to $wantEnabled")
+            }
+            forgetSmoothVolume()
+            attachSmoothVolume()
+        }
+        if (!installed) return
+        clearCache()
+        // The module may have been replaced under a restarted audio HAL.
+        invalidateInstalledEngine()
     }
 
     /**
@@ -162,6 +177,7 @@ class JamesDspRemoteEngine(
      * here instead, where a wait for the effect lock costs nothing.
      */
     override fun beforeSync(): Boolean {
+        if (slot.closed) return false
         if (cacheResetRequested) {
             cacheResetRequested = false
             clearCache()
@@ -172,7 +188,7 @@ class JamesDspRemoteEngine(
         } else if (effect != null) {
             checkEngine()
         }
-        return effect != null
+        return effect != null && !slot.closed
     }
 
     override fun syncWithPreferences(forceUpdateNamespaces: Array<String>?) {
@@ -186,9 +202,9 @@ class JamesDspRemoteEngine(
     }
 
     override fun close() {
+        // First, so a sync that is running stops making effects for this engine.
+        slot.close()
         context.unregisterLocalReceiver(broadcastReceiver)
-        effect?.release()
-        effect = null
         super.close()
         // That told the app the rate is 0; the next read has to say it again.
         announcedRate.forget()

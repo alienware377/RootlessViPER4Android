@@ -34,3 +34,52 @@ internal class ChangeAnnouncer {
         last = Float.NaN
     }
 }
+
+/**
+ * The one effect an engine holds, and the rule that once the engine is closed
+ * no effect may be installed again. The engine is closed from the main
+ * thread while a sync on another thread may be replacing a crashed effect;
+ * without this the sync could make a new effect on a closed engine that
+ * nothing would ever release.
+ */
+internal class EffectSlot<T : Any>(private val release: (T) -> Unit) {
+    private val lock = Any()
+
+    @Volatile var current: T? = null
+        private set
+
+    @Volatile var closed = false
+        private set
+
+    /** Closes for good and releases what is held. A later [install] releases what it is given. */
+    fun close() {
+        closed = true
+        synchronized(lock) {
+            current?.let(release)
+            current = null
+        }
+    }
+
+    /** Lets go of the held effect so a new one can be made. False, with nothing done, once closed. */
+    fun releaseCurrent(): Boolean = synchronized(lock) {
+        if (closed) return false
+        current?.let(release)
+        current = null
+        true
+    }
+
+    /**
+     * Holds [fresh] and runs [whileHeld] with it before [close] can get in, so
+     * what the caller sets up for it is never set up for a closed engine.
+     * Once closed, releases [fresh] instead and returns false.
+     */
+    fun install(fresh: T, whileHeld: (T) -> Unit = {}): Boolean = synchronized(lock) {
+        if (closed) {
+            release(fresh)
+            return false
+        }
+        current = fresh
+        whileHeld(fresh)
+        true
+    }
+}
