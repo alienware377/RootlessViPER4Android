@@ -1,0 +1,148 @@
+package me.timschneeberger.rootlessjamesdsp.session.dump
+
+import me.timschneeberger.rootlessjamesdsp.model.AudioSessionDumpEntry
+import me.timschneeberger.rootlessjamesdsp.session.dump.DumpManager.Method
+import me.timschneeberger.rootlessjamesdsp.session.dump.data.AudioPolicyServiceDump
+import me.timschneeberger.rootlessjamesdsp.session.dump.data.AudioServiceDump
+import me.timschneeberger.rootlessjamesdsp.session.dump.data.ISessionInfoDump
+import me.timschneeberger.rootlessjamesdsp.session.dump.data.ISessionPolicyInfoDump
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class SessionDumpSelectorTest {
+
+    private val order = listOf(Method.AudioPolicyService, Method.AudioService, Method.AudioFlingerService)
+
+    private enum class Out { NULL, EMPTY, FILLED, THROWS }
+
+    private val entry = AudioSessionDumpEntry(10001, "com.example.player", "USAGE_MEDIA", "CONTENT_TYPE_MUSIC")
+
+    private fun policy(out: Out): ISessionInfoDump? = when (out) {
+        Out.NULL -> null
+        Out.EMPTY -> AudioPolicyServiceDump(hashMapOf(), hashMapOf("com.example.player" to true))
+        Out.FILLED -> AudioPolicyServiceDump(hashMapOf(5 to entry), hashMapOf("com.example.player" to false))
+        Out.THROWS -> throw IllegalStateException("policy")
+    }
+
+    private fun service(out: Out): ISessionInfoDump? = when (out) {
+        Out.NULL -> null
+        Out.EMPTY -> AudioServiceDump(hashMapOf())
+        Out.FILLED -> AudioServiceDump(hashMapOf(7 to entry))
+        Out.THROWS -> throw IllegalStateException("service")
+    }
+
+    /** Providers with call counters, set to answer the same every time (the system's state is fixed here). */
+    private class Fake(val p: Out, val s: Out, val owner: SessionDumpSelectorTest) {
+        var policyCalls = 0
+        var serviceCalls = 0
+        fun dump(m: Method): ISessionInfoDump? = when (m) {
+            Method.AudioPolicyService -> { policyCalls++; owner.policy(p) }
+            Method.AudioService -> { serviceCalls++; owner.service(s) }
+            Method.AudioFlingerService -> null
+        }
+    }
+
+    /** The code this replaced: dumpSessions and, in the rootless manager, dumpCaptureAllowlistLog. */
+    private fun legacy(active: Method, allowFallback: Boolean, f: Fake): Pair<ISessionInfoDump?, ISessionPolicyInfoDump?> {
+        fun dumpSessions(): ISessionInfoDump? {
+            var dump: ISessionInfoDump? = null
+            try { dump = f.dump(active) } catch (ex: Exception) { }
+            if (!allowFallback || (dump != null && dump.sessions.isNotEmpty())) return dump
+            order.forEach {
+                if (it != active) dump = f.dump(it)
+                if (dump != null && dump!!.sessions.isNotEmpty()) return dump
+            }
+            return null
+        }
+        val sessions = dumpSessions()
+        val log = if (sessions is ISessionPolicyInfoDump) sessions else try {
+            f.dump(Method.AudioPolicyService) as? ISessionPolicyInfoDump
+        } catch (ex: Exception) { null }
+        return sessions to log
+    }
+
+    private fun run(active: Method, allowFallback: Boolean, wantPolicy: Boolean, f: Fake) =
+        SessionDumpSelector.select(order, active, allowFallback, wantPolicy) { f.dump(it) }
+
+    @Test
+    fun sameResultAsBeforeForEveryCombination() {
+        var cases = 0
+        for (active in Method.values()) for (allow in listOf(true, false))
+            for (p in Out.values()) for (s in Out.values()) {
+                val old = Fake(p, s, this)
+                val new = Fake(p, s, this)
+                val expected = runCatching { legacy(active, allow, old) }
+                val actual = runCatching { run(active, allow, true, new) }
+                val label = "active=$active allow=$allow policy=$p service=$s"
+                assertEquals(label, expected.isSuccess, actual.isSuccess)
+                if (expected.isSuccess) {
+                    assertEquals(label, expected.getOrThrow().first, actual.getOrThrow().sessions)
+                    assertEquals(label, expected.getOrThrow().second, actual.getOrThrow().policy)
+                    assertTrue("$label: policy read ${new.policyCalls}x vs ${old.policyCalls}x before",
+                        new.policyCalls <= old.policyCalls)
+                    assertTrue(label, new.serviceCalls <= old.serviceCalls)
+                }
+                cases++
+            }
+        assertEquals(3 * 2 * 4 * 4, cases)
+    }
+
+    @Test
+    fun sessionsAreTheSameWhenThePolicyIsNotWanted() {
+        for (active in Method.values()) for (p in Out.values()) for (s in Out.values()) {
+            val a = Fake(p, s, this)
+            val b = Fake(p, s, this)
+            val expected = runCatching { legacy(active, true, a).first }
+            val actual = runCatching { run(active, true, false, b).sessions }
+            assertEquals(expected.isSuccess, actual.isSuccess)
+            if (expected.isSuccess) assertEquals(expected.getOrThrow(), actual.getOrThrow())
+            assertNull(runCatching { run(active, true, false, Fake(p, s, this)).policy }.getOrNull())
+        }
+    }
+
+    @Test
+    fun idlePollWithAudioServiceReadsThePolicyOnce() {
+        // The usual state while nothing plays: the audio service has no sessions, so the policy
+        // service is tried as a fallback. Before, it was read a second time for the allowlist.
+        val old = Fake(Out.EMPTY, Out.EMPTY, this)
+        val new = Fake(Out.EMPTY, Out.EMPTY, this)
+        legacy(Method.AudioService, true, old)
+        val r = run(Method.AudioService, true, true, new)
+        assertEquals(2, old.policyCalls)
+        assertEquals(1, new.policyCalls)
+        assertEquals(1, new.serviceCalls)
+        assertNull(r.sessions)
+        assertEquals(mapOf("com.example.player" to true), r.policy!!.capturePermissionLog)
+    }
+
+    @Test
+    fun policyIsReadOnceWhenItIsThePreferredMethod() {
+        val f = Fake(Out.FILLED, Out.FILLED, this)
+        val r = run(Method.AudioPolicyService, true, true, f)
+        assertEquals(1, f.policyCalls)
+        assertEquals(0, f.serviceCalls)
+        assertSame(r.sessions, r.policy)
+    }
+
+    @Test
+    fun audioServiceWithSessionsStillGetsItsAllowlistLog() {
+        // The audio service answers, so the policy service was not read on the way: one read for the log.
+        val f = Fake(Out.FILLED, Out.FILLED, this)
+        val r = run(Method.AudioService, true, true, f)
+        assertEquals(1, f.serviceCalls)
+        assertEquals(1, f.policyCalls)
+        assertEquals(setOf(7), r.sessions!!.sessions.keys)
+        assertEquals(mapOf("com.example.player" to false), r.policy!!.capturePermissionLog)
+    }
+
+    @Test
+    fun otherManagersDoNotReadThePolicyForTheLog() {
+        val f = Fake(Out.FILLED, Out.FILLED, this)
+        val r = run(Method.AudioService, true, false, f)
+        assertEquals(0, f.policyCalls)
+        assertNull(r.policy)
+    }
+}

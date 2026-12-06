@@ -1,0 +1,263 @@
+package me.timschneeberger.rootlessjamesdsp.session.dump
+
+import me.timschneeberger.rootlessjamesdsp.model.AudioSessionDumpEntry
+import me.timschneeberger.rootlessjamesdsp.session.dump.data.AudioPolicyServiceDump
+import me.timschneeberger.rootlessjamesdsp.session.dump.data.AudioServiceDump
+import me.timschneeberger.rootlessjamesdsp.session.dump.provider.AudioPolicyServiceDumpProvider
+import me.timschneeberger.rootlessjamesdsp.session.dump.provider.AudioServiceDumpProvider
+import me.timschneeberger.rootlessjamesdsp.session.dump.utils.AudioFlingerServiceDumpUtils
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.util.Locale
+
+/**
+ * The parsers read through a large dump once per pattern and keep their patterns. The dumps
+ * below are made up in the shape each Android version prints; the tests compare the result with
+ * a copy of the code as it was before, line for line.
+ */
+class DumpParsersTest {
+
+    private val packageOf: (Int) -> String? = { uid -> if (uid % 7 == 0) null else "pkg.u$uid" }
+
+    // ---- fixtures ----
+
+    private fun filler(lines: Int) = buildString {
+        for (i in 0 until lines) append("  stream volume table entry $i: index=${i % 15} muted=false min=0 max=15\n")
+    }
+
+    private val policy29 = filler(300) + """
+        Audio sessions:
+          Session Id: 321 UID: 10123 PID: 4411 Attributes:
+            { Content type: MUSIC Usage: MEDIA Source: DEFAULT }
+          Session Id: 322 UID: 10124 PID: 4412 Attributes:
+            { Content type: SONIFICATION Usage: NOTIFICATION Source: DEFAULT }
+          Session Id: 0 UID: 1000 PID: 99 Attributes:
+            { Content type: SPEECH Usage: GAME Source: DEFAULT }
+        Mixes:
+          allowPlaybackCapture=true, flags=0x1 packageName=com.spotify.music
+          allowPlaybackCapture=false, flags=0x0 packageName=shared:com.example.protected
+          allowPlaybackCapture=TRUE , x=1 packageName=com.other
+    """.trimIndent() + "\n" + filler(300)
+
+    private val policy33 = filler(200) + """
+        Playback sessions:
+          Session ID: 55; uid 10199; pid 77;
+            Attributes: { Content type: MUSIC Usage: GAME }
+          Session ID: 56; uid 14; pid 78;
+            Attributes: { Content type: MOVIE Usage: MEDIA }
+        allowPlaybackCapture=false, a=b packageName=com.restricted
+    """.trimIndent() + "\n"
+
+    private val policyNone = filler(100) + "allowPlaybackCapture=true, a=b packageName=com.idle\n"
+
+    private val audio31 = filler(400) + """
+        AudioPlaybackConfiguration piid:12 deviceId:2 type:android.media.AudioTrack u/pid:10234/4321 state:started attr:AudioAttributes: usage=USAGE_MEDIA content=CONTENT_TYPE_MUSIC flags=0x0 tags= bundle=null sessionId:123 mutedState:0
+        AudioPlaybackConfiguration piid:13 deviceId:2 type:android.media.AudioTrack u/pid:10235/4322 state:started attr:AudioAttributes: usage=USAGE_GAME content=CONTENT_TYPE_SONIFICATION flags=0x0 tags= bundle=null sessionId:124 mutedState:0
+        AudioPlaybackConfiguration piid:14 deviceId:2 type:android.media.AudioTrack u/pid:14/4323 state:idle attr:AudioAttributes: usage=USAGE_NOTIFICATION content=CONTENT_TYPE_SPEECH flags=0x0 tags= bundle=null sessionId:125 mutedState:0
+    """.trimIndent() + "\n" + filler(400)
+
+    private val audio30 = filler(200) + """
+        AudioPlaybackConfiguration piid:12 deviceId:2 type:android.media.AudioTrack u/pid:10234/4321 state:started attr:AudioAttributes: usage=USAGE_MEDIA content=CONTENT_TYPE_MUSIC flags=0x0
+        AudioPlaybackConfiguration piid:13 deviceId:2 type:android.media.AudioTrack u/pid:10235/4999 state:started attr:AudioAttributes: usage=USAGE_GAME content=CONTENT_TYPE_MUSIC flags=0x0
+    """.trimIndent() + "\n"
+
+    private val audio29 = filler(200) + """
+        ID:12 u/pid:10234/4321 type:android.media.AudioTrack state:started attr:AudioAttributes: usage=USAGE_MEDIA content=CONTENT_TYPE_MUSIC flags=0x0
+        ID:13 u/pid:10235/4322 type:android.media.AudioTrack state:started attr:AudioAttributes: usage=USAGE_UNKNOWN content=CONTENT_TYPE_UNKNOWN flags=0x0
+    """.trimIndent() + "\n"
+
+    private val audioNone = filler(100)
+
+    private val flinger30 = filler(50) + """
+        Global session refs:
+          session   cnt     pid    uid  name
+             1234     1    4321  10234  com.a
+             1235     2    4322  10235  com.b
+        Something after:
+    """.trimIndent() + "\n" + filler(20)
+
+    private val flinger29 = """
+        Global session refs:
+          session  pid count
+             1234 4321     1
+             1235 4999     2
+        end
+    """.trimIndent() + "\n"
+
+    private val flingerBadHead = "Global session refs:\n  something else entirely\n 1 2 3\n"
+    private val flingerNone = filler(30)
+
+    private val policyDumps = listOf(policy29, policy33, policyNone, "", policy29 + policy33)
+    private val audioDumps = listOf(audio31, audio30, audio29, audioNone, "", audio31 + audio30)
+    private val flingerDumps = listOf(flinger30, flinger29, flingerBadHead, flingerNone, "", flinger30 + flinger29)
+
+    // ---- the code as it was ----
+
+    private fun legacyPolicy(dump: String): AudioPolicyServiceDump {
+        val sessionRegex = """Session Id:\s*(\d+)\s+UID:\s*(\d+)[\S\s]*?Attributes:[\S\s]*?Content type:\s*(\w+)\s*Usage:\s*(\w+)""".toRegex()
+        val sessionRegex33 = """Session ID:\s*(\d+);\s*uid \s*(\d+);[\S\s]*?Attributes:[\S\s]*?Content type:\s*(\w+)\s*Usage:\s*(\w+)""".toRegex()
+        val captureAllowedRegex = """allowPlaybackCapture=(\S+)(?:\s*,).+packageName=(\S+)""".toRegex()
+        val sessions = hashMapOf<Int, AudioSessionDumpEntry>()
+        var matches = sessionRegex.findAll(dump)
+        if (matches.count() <= 0) matches = sessionRegex33.findAll(dump)
+        matches.forEach next@{
+            val sid = it.groups[1]?.value?.toInt()
+            val uid = it.groups[2]?.value?.toInt()
+            val content = it.groups[3]?.value ?: "CONTENT_TYPE_UNKNOWN"
+            val usage = it.groups[4]?.value
+            if (sid == null || uid == null || usage == null) return@next
+            val pkg = packageOf(uid) ?: uid.toString()
+            sessions[sid] = AudioSessionDumpEntry(uid, pkg, usage, content)
+        }
+        val captureAllowLog = hashMapOf<String, Boolean>()
+        captureAllowedRegex.findAll(dump).forEach regexLoop@{ it2 ->
+            val pkgName = it2.groups[2]?.value?.replace("shared:", "") ?: return@regexLoop
+            val allowed = it2.groups[1]?.value?.trim()?.lowercase(Locale.ROOT) == "true"
+            captureAllowLog[pkgName] = allowed
+        }
+        return AudioPolicyServiceDump(sessions, captureAllowLog)
+    }
+
+    private fun legacyAudio(dump: String, flinger: List<AudioFlingerServiceDumpUtils.Dataset>?): AudioServiceDump {
+        val regex29 = """ID:\d+.*u\/pid:(\d+)\/(\d+).*usage=(\w+).*content=(\w+)""".toRegex()
+        val regex30 = """AudioPlaybackConfiguration.*u\/pid:(\d+)\/(\d+).*usage=(\w+).*content=(\w+)""".toRegex()
+        val regex31 = """AudioPlaybackConfiguration.*u\/pid:(\d+)\/(\d+).*usage=(\w+).*content=(\w+).*sessionId:(\d+)""".toRegex()
+        val lookup = mutableMapOf<Int, Int>()
+        flinger?.forEach { lookup[it.pid] = it.sid }
+        val sessions = hashMapOf<Int, AudioSessionDumpEntry>()
+        var matches = regex31.findAll(dump)
+        if (matches.count() <= 0) matches = regex30.findAll(dump)
+        if (matches.count() <= 0) matches = regex29.findAll(dump)
+        matches.forEach next@{
+            val uid = it.groups[1]?.value?.toInt()
+            val pid = it.groups[2]?.value?.toInt()
+            val usage = it.groups[3]?.value
+            val content = it.groups[4]?.value ?: "CONTENT_TYPE_UNKNOWN"
+            if (pid == null || uid == null || usage == null) return@next
+            var sid = try { it.groups[5]?.value?.toInt() } catch (ex: Exception) { null }
+            if (sid == null && lookup.contains(pid)) sid = lookup[pid]
+            if (sid == null) return@next
+            val pkg = packageOf(uid) ?: uid.toString()
+            sessions[sid] = AudioSessionDumpEntry(uid, pkg, usage, content)
+        }
+        return AudioServiceDump(sessions)
+    }
+
+    private fun legacyFlinger(dump: String): List<String>? {
+        val tableHeadRegex = """session\s+pid\s+count""".toRegex()
+        val tableBodyRegex = """(\d+)\s+(\d+)\s+(\d+)""".toRegex()
+        val tableHeadRegex30 = """session\s+cnt\s+pid\s+uid\s+name""".toRegex()
+        val tableBodyRegex30 = """(\d+)\s+(\d+)\s+(\d+)\s+(\d+)""".toRegex()
+        val out = mutableListOf<String>()
+        var version = 29
+        var headerLine = Int.MIN_VALUE
+        var lastLineIsTable = false
+        dump.lines().forEachIndexed { index, s ->
+            if (s.contains("Global session refs")) headerLine = index
+            if (headerLine + 1 == index) {
+                version = when {
+                    tableHeadRegex30.containsMatchIn(s) -> 30
+                    tableHeadRegex.containsMatchIn(s) -> 29
+                    else -> return null
+                }
+                lastLineIsTable = true
+            } else if (lastLineIsTable) {
+                when (version) {
+                    29 -> {
+                        val m = tableBodyRegex.find(s)
+                        if (m != null) out += "sid=${m.groups[1]!!.value.toInt()}; pid=${m.groups[2]!!.value.toInt()}; uid=null"
+                        else lastLineIsTable = false
+                    }
+                    30 -> {
+                        val m = tableBodyRegex30.find(s)
+                        if (m != null) out += "sid=${m.groups[1]!!.value.toInt()}; pid=${m.groups[3]!!.value.toInt()}; uid=${m.groups[4]!!.value.toInt()}"
+                        else lastLineIsTable = false
+                    }
+                }
+            }
+        }
+        return out
+    }
+
+    // ---- tests ----
+
+    @Test
+    fun policyParserMatchesTheOldOne() {
+        val provider = AudioPolicyServiceDumpProvider()
+        for ((i, d) in policyDumps.withIndex()) {
+            val expected = legacyPolicy(d)
+            val actual = provider.parse(d, packageOf)
+            assertEquals("fixture $i sessions", expected.sessions, actual.sessions)
+            assertEquals("fixture $i capture log", expected.capturePermissionLog, actual.capturePermissionLog)
+        }
+        // And the fixtures do contain something to find.
+        assertEquals(3, provider.parse(policy29, packageOf).sessions.size)
+        assertEquals(setOf(55, 56), provider.parse(policy33, packageOf).sessions.keys)
+        assertEquals(false, provider.parse(policy29, packageOf).capturePermissionLog["com.example.protected"])
+    }
+
+    @Test
+    fun audioServiceParserMatchesTheOldOne() {
+        val provider = AudioServiceDumpProvider()
+        for ((i, d) in audioDumps.withIndex()) for ((j, f) in flingerDumps.withIndex()) {
+            val refs = AudioFlingerServiceDumpUtils.process(f)
+            val expected = legacyAudio(d, refs)
+            val actual = provider.parse(d, packageOf) { refs }
+            assertEquals("audio $i flinger $j", expected.sessions, actual.sessions)
+        }
+        assertEquals(setOf(123, 124, 125), provider.parse(audio31, packageOf) { null }.sessions.keys)
+        // API 30 has no session id; the flinger table supplies it by pid.
+        val refs = AudioFlingerServiceDumpUtils.process(flinger29)
+        assertEquals(setOf(1234, 1235), provider.parse(audio30, packageOf) { refs }.sessions.keys)
+    }
+
+    @Test
+    fun flingerIsOnlyReadWhenALineHasNoSessionId() {
+        val provider = AudioServiceDumpProvider()
+        val refs = AudioFlingerServiceDumpUtils.process(flinger29)
+        var reads = 0
+        val read = { reads++; refs }
+
+        provider.parse(audio31, packageOf, read)       // Android 12 and later: ids are in the dump
+        provider.parse(audioNone, packageOf, read)     // nothing playing
+        provider.parse("", packageOf, read)
+        assertEquals(0, reads)
+
+        provider.parse(audio30, packageOf, read)       // Android 11: ids come from the flinger
+        assertEquals(1, reads)
+        provider.parse(audio29, packageOf, read)
+        assertEquals(2, reads)
+
+        // A mixed dump asks once, however many lines need it.
+        provider.parse(audio30 + audio30, packageOf, read)
+        assertEquals(3, reads)
+    }
+
+    @Test
+    fun flingerTableParserMatchesTheOldOne() {
+        for ((i, d) in flingerDumps.withIndex()) {
+            val expected = legacyFlinger(d)
+            val actual = AudioFlingerServiceDumpUtils.process(d)?.map { it.toString() }
+            assertEquals("flinger $i", expected, actual)
+        }
+        assertEquals(2, AudioFlingerServiceDumpUtils.process(flinger30)!!.size)
+        assertEquals(2, AudioFlingerServiceDumpUtils.process(flinger29)!!.size)
+        assertEquals(null, AudioFlingerServiceDumpUtils.process(flingerBadHead))
+    }
+
+    @Test
+    fun parsingALargeDumpIsNotSlowerThanBefore() {
+        // Not an assertion on speed (timing varies); the numbers print for the record.
+        val big = (0 until 40).joinToString("") { audio31 }
+        val provider = AudioServiceDumpProvider()
+        repeat(5) { provider.parse(big, packageOf) { null }; legacyAudio(big, null) }
+        val t0 = System.nanoTime()
+        repeat(20) { legacyAudio(big, null) }
+        val t1 = System.nanoTime()
+        repeat(20) { provider.parse(big, packageOf) { null } }
+        val t2 = System.nanoTime()
+        println("audio dump ${big.length / 1024} KB: before ${(t1 - t0) / 20_000} us, after ${(t2 - t1) / 20_000} us per parse")
+        assertTrue(provider.parse(big, packageOf) { null }.sessions.isNotEmpty())
+    }
+}
