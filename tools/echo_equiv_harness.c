@@ -3,7 +3,7 @@
 //   NDK=$LOCALAPPDATA/Android/Sdk/ndk/<ver>/toolchains/llvm/prebuilt/windows-x86_64/bin
 //   J=app/src/main/cpp/libjamesdsp/Main/libjamesdsp/jni/jamesdsp/jdsp
 //   $NDK/aarch64-linux-android29-clang -O2 -ftree-vectorize -std=gnu11 -w -I $J \
-//       tools/echo_equiv_harness.c $J/Effects/echodelay.c tools/lockstub.c -lm -o echo_equiv
+//       tools/echo_equiv_harness.c $J/Effects/echodelay.c -lm -o echo_equiv
 //
 // refProcess is EchoDelayProcess as it was, helpers included. The new one runs
 // beside it over a set of settings with and without modulation (rate zero
@@ -18,6 +18,9 @@
 #define ECHO_APMASK (ECHO_APLEN - 1)
 
 static JamesDSPLib A, B;
+static int lockCalls = 0, unlockCalls = 0, lockDepth = 0, lockMaxDepth = 0;
+void jdsp_lock(JamesDSPLib *j) { (void)j; lockCalls++; if (++lockDepth > lockMaxDepth) lockMaxDepth = lockDepth; }
+void jdsp_unlock(JamesDSPLib *j) { (void)j; unlockCalls++; lockDepth--; }
 static float inL[N], inR[N], aL[N], aR[N], bL[N], bR[N];
 static int failures = 0;
 
@@ -306,6 +309,73 @@ int main(void)
 		}
 	}
 	printf("%ld runs of %d stereo samples, %ld off\n", runs, N, bad);
+
+	/* Settings dragged between blocks, rate zero, depth set, phase frozen off
+	   zero: run a moving LFO for a quarter of the signal, then stop it and turn
+	   the cutoff and resonance knobs every block. */
+	{
+		static const Set start = { "drag start", 100, 300, 20, 0, 0, 1, 60, 50, 3000, 20, 0, 100, 24, 6.7f, 30, 80, 0, 0, 1, 0, 50, 0, 0, 35, 100 };
+		static const int types[] = { 0, 2, 1 };
+		static const size_t dblocks[] = { 64, 100, 480 };
+		long dragRuns = 0, dragBad = 0;
+		for (int s = 0; s < EQ_COUNT; s++)
+		for (int ty = 0; ty < 3; ty++)
+		for (int bi = 0; bi < 3; bi++)
+		{
+			const size_t blk = dblocks[bi];
+			memset(&A, 0, sizeof(A)); memset(&B, 0, sizeof(B));
+			A.fs = B.fs = 48000.0f;
+			apply(&A, &start); apply(&B, &start);
+			EchoDelayEnable(&A); EchoDelayEnable(&B);
+			memcpy(aL, sL[s], sizeof(aL)); memcpy(aR, sR[s], sizeof(aR));
+			memcpy(bL, sL[s], sizeof(bL)); memcpy(bR, sR[s], sizeof(bR));
+			int blockNo = 0, frozen = 0;
+			for (size_t off = 0; off < N; off += blk, blockNo++)
+			{
+				const size_t m = N - off < blk ? N - off : blk;
+				if (off >= N / 4)
+				{
+					Set d = start;
+					d.mrate = 0.0f; d.mcut = 100.0f; d.mtime = 40.0f; d.ftype = types[ty];
+					d.cutoff = 400.0f * powf(2.0f, (float)(blockNo % 40) * 0.17f);
+					d.res = (float)((blockNo * 7) % 60);
+					apply(&A, &d); apply(&B, &d);
+					if (!frozen)
+					{
+						frozen = 1;
+						if (fabsf(sinf(A.echoDelay.modPhase)) < 0.3f)
+							printf("    note: frozen phase %.3f is near zero\n", A.echoDelay.modPhase);
+					}
+				}
+				A.tmpBuffer[0] = aL + off; A.tmpBuffer[1] = aR + off;
+				B.tmpBuffer[0] = bL + off; B.tmpBuffer[1] = bR + off;
+				EchoDelayProcess(&A, m);
+				refProcess(&B, m);
+			}
+			int ok = eqSameBytes("left", aL, bL, N) & eqSameBytes("right", aR, bR, N);
+			if (!sameState()) { printf("    DIFFERENT state\n"); ok = 0; }
+			EchoDelayDisable(&A); EchoDelayDisable(&B);
+			dragRuns++;
+			if (!ok)
+			{
+				dragBad++;
+				printf("  FAIL  drag, filter type %d, block %zu, %s\n", types[ty], blk, eqSigName[s]);
+			}
+		}
+		printf("%ld drag runs, %ld off\n", dragRuns, dragBad);
+		bad += dragBad;
+	}
+
+	/* The lock: one take and one give per SetParam, never left held. */
+	{
+		memset(&A, 0, sizeof(A));
+		A.fs = 48000.0f;
+		lockCalls = unlockCalls = lockDepth = lockMaxDepth = 0;
+		apply(&A, &sets[0]);
+		const int good = lockCalls == 1 && unlockCalls == 1 && lockDepth == 0 && lockMaxDepth == 1;
+		printf("EchoDelaySetParam takes the lock once: %d take, %d give  %s\n", lockCalls, unlockCalls, good ? "ok" : "*** WRONG ***");
+		if (!good) bad++;
+	}
 
 	printf("\ncost, music-like, best of 7 passes (ns per stereo sample, this PC)\n");
 	printf("  %-20s %8s %8s\n", "setting", "old", "new");

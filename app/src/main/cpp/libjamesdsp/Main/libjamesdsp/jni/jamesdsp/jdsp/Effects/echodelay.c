@@ -41,6 +41,13 @@ void EchoDelaySetParam(JamesDSPLib *jdsp, float inputLevel, float timeMs,
 	int distMode, float distLevel, float knee, float symmetry,
 	float tonePct, float wetPct, float dryPct)
 {
+	/* Held for the whole update, as in the other effects. Process runs under
+	   this lock on the audio thread: without it a block could read half the
+	   old settings and half the new ones, and the coefficients written at the
+	   end of this function (the unmodulated cutoff) could land in the middle
+	   of a block, where the redesign Process skips for an unchanged LFO would
+	   not put them right again. */
+	jdsp_lock(jdsp);
 	EchoDelay *e = &jdsp->echoDelay;
 	float fs = (float)jdsp->fs;
 	if (fs < 8000.0f) fs = 48000.0f;
@@ -155,6 +162,7 @@ void EchoDelaySetParam(JamesDSPLib *jdsp, float inputLevel, float timeMs,
 
 	e->wet = wetPct * 0.01f;
 	e->dry = dryPct * 0.01f;
+	jdsp_unlock(jdsp);
 }
 
 static inline float echoSvf(EchoDelay *e, int ch, float x)
