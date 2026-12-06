@@ -406,4 +406,36 @@ class SessionPollerTest {
         r.advance(2000)
         assertEquals(4, r.handled.last())
     }
+
+    // ---- requests from the processing thread ----
+
+    @Test
+    fun requestsFromAnotherThreadAreCoalescedAndEndOnTheFinalState() {
+        val r = Rig()
+        r.state = 1
+        r.poller.pollOnce(true)
+        r.scheduler.runCurrent()          // a read is under way
+        r.state = 2
+        val t = Thread { repeat(1000) { r.poller.pollOnce(false); r.poller.requestPoll() } }
+        t.start(); t.join()
+        r.advance(2000)
+        // 2000 requests cost at most two more polls (one for each kind), and the last one saw
+        // the final state.
+        assertEquals(1, r.handled.first())
+        assertEquals(2, r.handled.last())
+        assertTrue(r.handled.toString(), r.handled.size in 2..3)
+        assertTrue(r.reads <= 3)
+    }
+
+    @Test
+    fun stateSharedWithOtherThreadsIsSafeToShare() {
+        // pollOnce and requestPoll run on the recorder thread as well as the main thread, so the
+        // request counters must be atomic and the destroyed flag must be visible across threads.
+        val c = SessionPoller::class.java
+        for (name in listOf("explicitRequests", "eventRequests")) {
+            val f = c.getDeclaredField(name)
+            assertEquals(name, java.util.concurrent.atomic.AtomicLong::class.java, f.type)
+        }
+        assertTrue(java.lang.reflect.Modifier.isVolatile(c.getDeclaredField("destroyed").modifiers))
+    }
 }

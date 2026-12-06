@@ -11,6 +11,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import java.util.concurrent.atomic.AtomicLong
 import kotlin.coroutines.CoroutineContext
 
 /**
@@ -18,7 +19,8 @@ import kotlin.coroutines.CoroutineContext
  *
  * [read] is the slow part (the system dumps) and runs on [readContext]. [handle] gets its result
  * back on [mainContext], because the session databases are only touched from there.
- * One poll runs at a time. Everything here is called from the main thread.
+ * One poll runs at a time. [pollOnce] and [requestPoll] may be called from any thread (the
+ * processing thread asks for polls too); [setContinuous] and [destroy] are for the main thread.
  *
  * Requests come in three kinds:
  *  - [pollOnce] with blocking = true waits for its turn and then polls.
@@ -47,19 +49,21 @@ internal class SessionPoller<D>(
     private var continuousJob: Job? = null
     private var continuousIntervalMs = 0L
     private var throttleJob: Job? = null
-    private var destroyed = false
+    @Volatile private var destroyed = false
 
-    // Requests and reads are numbered so that "was this request seen by a read that started
-    // after it" is a comparison. The read counters are what the counts were when it started.
-    private var explicitRequests = 0L
-    private var eventRequests = 0L
+    // Requests are numbered when they are made, from whichever thread that is. "Was this request
+    // answered" is then a comparison with the numbers a finished poll had read when it started.
+    // Those are only recorded once the poll has handled its result, so a read that is dropped
+    // part way never counts as an answer. The seen counters are touched under the lock only.
+    private val explicitRequests = AtomicLong()
+    private val eventRequests = AtomicLong()
     private var explicitSeen = 0L
     private var eventSeen = 0L
 
     /** One poll, now. See the class comment for what happens when one is already running. */
     fun pollOnce(blocking: Boolean) {
         if (destroyed) return
-        if (!blocking) explicitRequests++
+        if (!blocking) explicitRequests.incrementAndGet()
         scope.launch {
             // The poll that holds the lock checks for newer requests when it is done.
             if (!blocking && mutex.isLocked) return@launch
@@ -70,14 +74,18 @@ internal class SessionPoller<D>(
     /** A change notification from the system: polls, but not more often than once per cooldown. */
     fun requestPoll() {
         if (destroyed) return
-        eventRequests++
+        eventRequests.incrementAndGet()
+        scope.launch { startThrottle() }
+    }
+
+    private fun startThrottle() {
         if (throttleJob?.isActive == true) return
 
         throttleJob = scope.launch {
             do {
                 poll()
                 delay(cooldownMs)
-            } while (eventRequests > eventSeen)
+            } while (eventRequests.get() > eventSeen)
             throttleJob = null
         }
     }
@@ -123,15 +131,14 @@ internal class SessionPoller<D>(
 
         mutex.withLock {
             do {
-                val explicitAtStart = explicitRequests
-                val eventsAtStart = eventRequests
+                val explicitAtStart = explicitRequests.get()
+                val eventsAtStart = eventRequests.get()
                 val result = withContext(readContext) { read() }
                 if (destroyed) return
                 handle(result)
-                // Only now are the requests up to the start of this read answered.
                 explicitSeen = explicitAtStart
                 eventSeen = eventsAtStart
-            } while (explicitRequests > explicitSeen && !destroyed)
+            } while (explicitRequests.get() > explicitSeen && !destroyed)
         }
     }
 
