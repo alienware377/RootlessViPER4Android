@@ -23,7 +23,6 @@ import me.timschneeberger.rootlessjamesdsp.api.AutoEqDataClient
 import me.timschneeberger.rootlessjamesdsp.api.SquigClient
 import me.timschneeberger.rootlessjamesdsp.contract.AutoEqPick
 import me.timschneeberger.rootlessjamesdsp.contract.AutoEqPickContract
-import me.timschneeberger.rootlessjamesdsp.matcheq.AutoEqIndex
 import me.timschneeberger.rootlessjamesdsp.matcheq.AutoEqTarget
 import me.timschneeberger.rootlessjamesdsp.matcheq.AutoEqTargets
 import me.timschneeberger.rootlessjamesdsp.matcheq.CurveParser
@@ -270,7 +269,7 @@ class MatchEqFragment : PreferenceFragmentCompat() {
         }
         busy {
             val commit = client.commit()
-            val entry = AutoEqIndex.find(client.index(commit), name, pick.source)
+            val entry = client.find(commit, name, pick.source)
             if (entry == null) {
                 withContext(Dispatchers.Main) { host?.message(getString(R.string.matcheq_not_in_index)) }
                 return@busy

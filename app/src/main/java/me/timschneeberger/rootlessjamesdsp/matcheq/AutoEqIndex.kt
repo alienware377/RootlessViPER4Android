@@ -37,10 +37,28 @@ object AutoEqIndex {
             ?: entries.firstOrNull { it.name.equals(name, ignoreCase = true) && (source == null || it.source.equals(source, ignoreCase = true)) }
 
     /**
+     * The same answer as [find] over [parse], for one name, without turning every
+     * line of the index (several thousand) into an entry: only lines that contain
+     * the name can be the match.
+     */
+    fun find(indexText: String, name: String, source: String?): Entry? {
+        var loose: Entry? = null
+        for (line in indexText.lineSequence()) {
+            if (!line.contains(name, ignoreCase = true)) continue
+            val e = parseLine(line) ?: continue
+            if (e.name == name && (source == null || e.source == source)) return e
+            if (loose == null && e.name.equals(name, ignoreCase = true) &&
+                (source == null || e.source.equals(source, ignoreCase = true))) loose = e
+        }
+        return loose
+    }
+
+    /**
      * Percent-decoding only. Not URLDecoder: that also turns "+" into a space,
      * and "+" is a real character in some folder names ("EARS + 711").
      */
     fun percentDecode(s: String): String? {
+        if ('%' !in s) return s
         val bytes = java.io.ByteArrayOutputStream()
         var i = 0
         while (i < s.length) {
