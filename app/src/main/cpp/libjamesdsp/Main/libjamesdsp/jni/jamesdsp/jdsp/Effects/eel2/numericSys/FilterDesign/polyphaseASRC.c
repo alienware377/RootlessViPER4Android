@@ -27,22 +27,34 @@ static float dot(float* a, unsigned int a_length, float* history, float* b, unsi
 }
 static void dotStereo(float* a, unsigned int a_length, float* history1, float* history2, float* b1, float* b2, unsigned int b_last_index, float *dotprod1, float *dotprod2)
 {
-	*dotprod1 = 0.0f;
-	*dotprod2 = 0.0f;
+	/* The sums stay in locals and are stored once: the outputs may alias
+	   anything as far as the compiler knows, so accumulating through them
+	   costs a store and a reload on every tap. The loops are kept scalar on
+	   purpose. With the sums in registers the vectoriser turns each tap into
+	   a separate multiply and add, which rounds differently from the fused
+	   multiply-add of the scalar chain and would change the output. */
+	float sum1 = 0.0f;
+	float sum2 = 0.0f;
 	unsigned int i = 0;
 	if (a_length > b_last_index)
 	{
+#pragma clang loop vectorize(disable) interleave(disable)
 		for (; i < (a_length - b_last_index - 1); i++)
 		{
-			*dotprod1 += a[i] * history1[b_last_index + i];
-			*dotprod2 += a[i] * history2[b_last_index + i];
+			const float tap = a[i];
+			sum1 += tap * history1[b_last_index + i];
+			sum2 += tap * history2[b_last_index + i];
 		}
 	}
+#pragma clang loop vectorize(disable) interleave(disable)
 	for (; i < a_length; i++)
 	{
-		*dotprod1 += a[i] * b1[(i + 1UL + b_last_index) - a_length];
-		*dotprod2 += a[i] * b2[(i + 1UL + b_last_index) - a_length];
+		const float tap = a[i];
+		sum1 += tap * b1[(i + 1UL + b_last_index) - a_length];
+		sum2 += tap * b2[(i + 1UL + b_last_index) - a_length];
 	}
+	*dotprod1 = sum1;
+	*dotprod2 = sum2;
 }
 // Shift b into a
 static void src_shiftin(float* a, int a_length, float* b, int b_length)
@@ -66,16 +78,10 @@ static void src_shiftinStereo(float* a1, float* a2, int a_length, float* b1, flo
 	}
 	else
 	{
-		for (int i = 0; i < (a_length - b_length); i++)
-		{
-			a1[i] = a1[i + b_length];
-			a2[i] = a2[i + b_length];
-		}
-		for (int i = 0; i < b_length; i++)
-		{
-			a1[i + a_length - b_length] = b1[i];
-			a2[i + a_length - b_length] = b2[i];
-		}
+		memmove(a1, a1 + b_length, (a_length - b_length) * sizeof(float));
+		memmove(a2, a2 + b_length, (a_length - b_length) * sizeof(float));
+		memcpy(a1 + a_length - b_length, b1, b_length * sizeof(float));
+		memcpy(a2 + a_length - b_length, b2, b_length * sizeof(float));
 	}
 }
 static double sincFx(double x)
