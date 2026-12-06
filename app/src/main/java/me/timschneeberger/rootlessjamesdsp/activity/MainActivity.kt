@@ -635,7 +635,10 @@ class MainActivity : BaseActivity() {
         for (pref in initialPrefList)
             this.onSharedPreferenceChanged(prefsApp.preferences, getString(pref))
 
-        sendLocalBroadcast(Intent(Constants.ACTION_PREFERENCES_UPDATED))
+        // Lets a running engine pick up anything written while no screen was open. A recreate
+        // (rotation, theme change) has nothing new to say, and every receiver scans all cards.
+        if (savedInstanceState == null)
+            sendLocalBroadcast(Intent(Constants.ACTION_PREFERENCES_UPDATED))
 
         if(isRoot() && app.isEnhancedProcessing) {
             if(!hasDumpPermission()) {
