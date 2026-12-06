@@ -98,13 +98,12 @@ object EqTargetBuilder {
         val bands = ParametricEqBandList().apply { deserialize(inputs.peqBands) }
             .filter { it.frequency.isFinite() && it.frequency > 0.0 && it.q.isFinite() && it.q > 0.0 && it.gain.isFinite() }
         if (!inputs.peqEnabled || bands.isEmpty())
-            return finish(common, common, common)
+            return finish(common, null, null)
 
         val preamp = if (inputs.peqPreamp.isFinite()) inputs.peqPreamp else 0.0
         val perEar = bands.any { it.channel != ParametricEqChannel.BOTH }
-        val both = peqCurve(bands, freqs, sampleRate, preamp)
         if (!perEar)
-            return finish(add(common, both), null, null)
+            return finish(add(common, peqCurve(bands, freqs, sampleRate, preamp)), null, null)
 
         val left = peqCurve(bands.filter { it.channel != ParametricEqChannel.RIGHT }, freqs, sampleRate, preamp)
         val right = peqCurve(bands.filter { it.channel != ParametricEqChannel.LEFT }, freqs, sampleRate, preamp)

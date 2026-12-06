@@ -140,4 +140,31 @@ class EqTargetBuilderTest {
             doubleArrayOf(23900.0, 24000.0), 48000.0).left
         assertTrue(t.all { it.isFinite() && it >= EqTargetBuilder.FLOOR_DB })
     }
+
+    @Test
+    fun `one curve is shared when the ears are not told apart`() {
+        val freqs = DoubleArray(1025) { 20.0 + it * 23.0 }
+        val peqBoth = ParametricEqBandList().apply {
+            add(ParametricEqBand(1000.0, 6.0, 4.0, ParametricEqFilterType.PEAKING))
+        }.serialize()
+        val inputs = listOf(
+            EqInputs(eqEnabled = true, eqBands = meqString()),
+            EqInputs(geqEnabled = true, geqNodes = "GraphicEQ: 100 3; 1000 -3; 10000 2"),
+            EqInputs(eqEnabled = true, eqBands = meqString(), peqEnabled = true, peqBands = peqBoth),
+        )
+        for (input in inputs) {
+            val t = EqTargetBuilder.build(input, freqs, 48000.0)
+            assertTrue(t.right === t.left)
+            assertTrue(t.shared === t.left)
+        }
+    }
+
+    @Test
+    fun `the plan is the same when the curve is one array or three copies`() {
+        val freqs = DoubleArray(1025) { it * 24000.0 / 1024 }
+        val t = EqTargetBuilder.build(EqInputs(eqEnabled = true, eqBands = meqString()), freqs, 48000.0)
+        val copies = EqTarget(t.left.copyOf(), t.left.copyOf(), t.left.copyOf())
+        val dyn = DynamicsInputs()
+        assertEquals(DpPlanMapper.map(copies, dyn, 48000, 40f), DpPlanMapper.map(t, dyn, 48000, 40f))
+    }
 }
