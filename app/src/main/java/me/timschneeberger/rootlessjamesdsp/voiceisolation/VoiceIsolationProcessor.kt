@@ -215,15 +215,30 @@ internal class VoiceIsolationProcessor(
 
     fun speechDetected(): Boolean = channels.any { it.mixer.speechDetected }
 
-    /** One line for the log: how close inference runs to its real-time budget, and what it does. */
-    fun stats(): String {
-        val inference = inferenceMs()
+    /**
+     * The numbers behind [stats], read on the audio thread (a few loads, no formatting) so that
+     * the line itself can be built and written somewhere else.
+     */
+    class Stats internal constructor(
+        private val inferenceMs: Float,
+        private val hopBudgetMs: Float,
+        private val latencyMs: Float,
+        private val speech: Boolean,
+        private val peak: Float,
+        private val late: Long,
+    ) {
+        fun format(): String =
+            "voice isolation: inference %.2f ms of %.2f ms, latency %.1f ms, speech %s, out %.0f dBFS, late %d".format(
+                inferenceMs, hopBudgetMs, latencyMs, speech,
+                if (peak > 0f) 20f * log10(peak) else -120f, late,
+            )
+    }
+
+    /** Takes the numbers for a log line and starts a new output peak. */
+    fun snapshot(): Stats {
         val peak = outputPeak
         outputPeak = 0f
-        return "voice isolation: inference %.2f ms of %.2f ms, latency %.1f ms, speech %s, out %.0f dBFS, late %d".format(
-            inference, hopBudgetMs, latencyMs, speechDetected(),
-            if (peak > 0f) 20f * log10(peak) else -120f, underruns(),
-        )
+        return Stats(inferenceMs(), hopBudgetMs, latencyMs, speechDetected(), peak, underruns())
     }
 
     /**
@@ -247,6 +262,9 @@ internal class VoiceIsolationProcessor(
             }
             if (interrupted) Thread.currentThread().interrupt()
             channels.forEach { it.close() }
+    /** One line for the log: how close inference runs to its real-time budget, and what it does. */
+    fun stats(): String = snapshot().format()
+
         }
     }
 
