@@ -52,8 +52,13 @@ object Tar {
     private fun sweepStaleWorkFolders(parent: File, prefix: String) {
         File(parent, prefix).deleteRecursively()
         val limit = System.currentTimeMillis() - STALE_WORK_FOLDER_MS
-        parent.listFiles { f -> f.isDirectory && f.name.startsWith("$prefix-") && f.lastModified() < limit }
-            ?.forEach { it.deleteRecursively() }
+        parent.listFiles { f ->
+            // 0 is what a folder reports when it vanished a moment ago, for
+            // instance one a load that is running has just cleared and made
+            // again, so it says nothing about age
+            val modified = f.lastModified()
+            f.isDirectory && f.name.startsWith("$prefix-") && modified in 1 until limit
+        }?.forEach { it.deleteRecursively() }
     }
 
     /**
@@ -162,11 +167,16 @@ object Tar {
         fun extract(targetFolder: File) : Map<String, String>? {
             // File.delete() leaves a folder that has files in it, which would
             // let an earlier, half-read archive leak into this one.
-            if(!targetFolder.deleteRecursively()) {
-                Timber.e("Could not clear ${targetFolder.absolutePath}")
-                return null
+            // A folder that is already there and empty (the one a work folder
+            // hands over) is left alone: clearing and making it again would
+            // let a sweep of stale folders meet it half way.
+            if(targetFolder.list()?.isEmpty() != true) {
+                if(!targetFolder.deleteRecursively()) {
+                    Timber.e("Could not clear ${targetFolder.absolutePath}")
+                    return null
+                }
+                targetFolder.mkdirs()
             }
-            targetFolder.mkdirs()
 
             val metadataBytes = ByteArrayOutputStream()
             var done = false

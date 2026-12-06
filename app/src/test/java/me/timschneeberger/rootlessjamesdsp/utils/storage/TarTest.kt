@@ -210,4 +210,26 @@ class TarTest {
         assertFalse(File(tmp.root, "dsp_outside.xml").exists())
         assertFalse(File(tmp.root, "dsp_outside2.xml").exists())
     }
+
+    @Test
+    fun `a folder with no usable time is not taken for an old one`() {
+        // lastModified() gives 0 for a folder that is missing for a moment
+        val unknown = File(tmp.root, "preset-3-3").apply { mkdirs() }
+        File(unknown, "dsp_a.xml").writeText("x")
+        assertTrue(unknown.setLastModified(0L))
+        assertEquals(0L, unknown.lastModified())
+
+        Tar.withWorkFolder(tmp.root, "preset") { }
+
+        assertTrue(unknown.exists())
+        assertTrue(File(unknown, "dsp_a.xml").exists())
+    }
+
+    @Test
+    fun `an empty folder that is already there is extracted into as it is`() {
+        val target = File(tmp.root, "given").apply { mkdirs() }
+        val read = extract(compose(mapOf("version" to "3"), "dsp_a.xml" to "<map/>"), target)
+        assertNotNull(read)
+        assertTrue(File(target, "dsp_a.xml").isFile)
+    }
 }
