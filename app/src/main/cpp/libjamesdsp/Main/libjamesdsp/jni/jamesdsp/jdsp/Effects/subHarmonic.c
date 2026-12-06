@@ -266,6 +266,10 @@ void SubHarmonicProcess(JamesDSPLib *jdsp, size_t n)
 	float *right = jdsp->tmpBuffer[1];
 	const float fadeStep = s->fadingOut ? -s->fadeStep : s->fadeStep;
 	const float twoMaxHalf = 2.0f * s->maxHalf;
+	/* Each divider's phase step depends only on the tracked half period, which
+	   moves a few times a second, so the nine divides are kept until it does. */
+	float stepHalf = 0.0f;
+	float step[SUBH_DIVIDERS];
 
 	for (size_t i = 0; i < n; i++)
 	{
@@ -342,6 +346,12 @@ void SubHarmonicProcess(JamesDSPLib *jdsp, size_t n)
 		const float half = s->half;
 		float frac = half > 0.0f ? s->since / half : 0.0f;
 		if (frac > 1.0f) frac = 1.0f;
+		if (half > 0.0f && half != stepHalf)
+		{
+			for (int k = 0; k < SUBH_DIVIDERS; k++)
+				step[k] = SUBH_PI / ((float)(k + 2) * half);
+			stepHalf = half;
+		}
 		for (int k = 0; k < SUBH_DIVIDERS; k++)
 		{
 			const float g = subhWalk(s->gain[k], s->amount[k] * s->lowWeight[k], s->smoothC);
@@ -355,7 +365,7 @@ void SubHarmonicProcess(JamesDSPLib *jdsp, size_t n)
 			   at the new speed, which takes cycles off pitch, the relation
 			   starts again here. */
 			const float N = (float)(k + 2);
-			const float w = SUBH_PI / (N * half);
+			const float w = step[k];
 			const float counted = ((float)s->count[k] + frac) * (SUBH_PI / N);
 			if (newNote)
 			{
