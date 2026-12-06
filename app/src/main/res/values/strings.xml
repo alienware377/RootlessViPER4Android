@@ -27,6 +27,21 @@
     <string name="notification_processing_disabled_title">Audio processing disabled</string>
     <string name="notification_processing_legacy">Tap to open RootlessViPER4Android</string>
 
+    <!-- Recording the processed audio -->
+    <string name="action_record_processed">Record processed audio</string>
+    <string name="action_stop_recording">Stop recording</string>
+    <string name="notification_recording_title">Recording processed audio</string>
+    <string name="record_started">Recording started. The file goes to Music/ViPER4Android.</string>
+    <string name="record_saved">Recording saved in Music/ViPER4Android.</string>
+    <string name="record_saved_gaps">Recording saved, but about %1$.1f seconds of sound were skipped because the storage was too slow.</string>
+    <string name="record_stopped_format">Recording saved. It stopped because the sound format changed.</string>
+    <string name="record_stopped_size">Recording saved. It stopped because the file reached the largest size a WAV file can have.</string>
+    <string name="record_nothing_to_save">Nothing was recorded.</string>
+    <string name="record_failed_start">Could not start the recording.</string>
+    <string name="record_failed_write">The recording stopped because the file could not be written.</string>
+    <string name="record_needs_processing">Turn on audio processing to record it.</string>
+    <string name="record_unavailable_global">Recording is not available in global mode.</string>
+
     <!-- Permission request notifications -->
     <string name="notification_request_permission_title">User action is required to launch RootlessViPER4Android</string>
     <string name="notification_request_permission">Tap to grant capture permission and enable RootlessViPER4Android\'s audio processing</string>

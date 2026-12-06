@@ -51,6 +51,8 @@ import me.timschneeberger.rootlessjamesdsp.interop.JamesDspWrapper
 import me.timschneeberger.rootlessjamesdsp.model.ProcessorMessage
 import me.timschneeberger.rootlessjamesdsp.model.preset.Preset
 import me.timschneeberger.rootlessjamesdsp.preference.FileLibraryPreference
+import me.timschneeberger.rootlessjamesdsp.recording.RecordingMenu
+import me.timschneeberger.rootlessjamesdsp.recording.RecordingState
 import me.timschneeberger.rootlessjamesdsp.service.BaseAudioProcessorService
 import me.timschneeberger.rootlessjamesdsp.service.RootAudioProcessorService
 import me.timschneeberger.rootlessjamesdsp.service.RootlessAudioProcessorService
@@ -136,6 +138,7 @@ class MainActivity : BaseActivity() {
                     if(isRootless())
                         binding.powerToggle.isToggled = true
                 }
+                RecordingState.ACTION_CHANGED -> RecordingMenu.refresh(binding.bar.menu)
             }
         }
     }
@@ -172,6 +175,10 @@ class MainActivity : BaseActivity() {
                     dialogFragment.show(supportFragmentManager, null)
                     true
                 }
+                R.id.action_record_processed -> {
+                    RecordingMenu.onClick(this, SdkCheck.isQ && processorService is RootlessAudioProcessorService)
+                    true
+                }
                 R.id.action_revert -> {
                     this.showYesNoAlert(
                         R.string.revert_confirmation_title,
@@ -205,6 +212,7 @@ class MainActivity : BaseActivity() {
                 val anchorView = findViewById<android.view.View>(R.id.action_more) ?: binding.toolbar
                 androidx.appcompat.widget.PopupMenu(this, anchorView).apply {
                     menuInflater.inflate(R.menu.menu_main_bottom, menu)
+                    RecordingMenu.refresh(menu)
                     if (isPlugin() || (isRoot() && !app.isEnhancedProcessing))
                         menu.removeItem(R.id.action_blocklist)
                     setOnMenuItemClickListener { handleMainMenu(it.itemId) }
@@ -391,6 +399,7 @@ class MainActivity : BaseActivity() {
 
         // Inflate bottom right menu
         binding.bar.inflateMenu(R.menu.menu_main_bottom)
+        RecordingMenu.refresh(binding.bar.menu)
 
         if(isPlugin() || (isRoot() && !app.isEnhancedProcessing))
             binding.bar.menu.removeItem(R.id.action_blocklist)
@@ -401,6 +410,7 @@ class MainActivity : BaseActivity() {
         IntentFilter(Constants.ACTION_SERVICE_STOPPED).apply {
             addAction(Constants.ACTION_SERVICE_STARTED)
             addAction(Constants.ACTION_PRESET_LOADED)
+            addAction(RecordingState.ACTION_CHANGED)
             registerLocalReceiver(broadcastReceiver, this)
         }
         registerLocalReceiver(processorMessageReceiver, IntentFilter(Constants.ACTION_PROCESSOR_MESSAGE))

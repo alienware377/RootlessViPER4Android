@@ -38,6 +38,8 @@ import me.timschneeberger.rootlessjamesdsp.model.preference.AudioEncoding
 import me.timschneeberger.rootlessjamesdsp.model.room.AppBlocklistDatabase
 import me.timschneeberger.rootlessjamesdsp.model.room.AppBlocklistRepository
 import me.timschneeberger.rootlessjamesdsp.model.room.BlockedApp
+import me.timschneeberger.rootlessjamesdsp.recording.ProcessedRecording
+import me.timschneeberger.rootlessjamesdsp.recording.RecordingState
 import me.timschneeberger.rootlessjamesdsp.model.rootless.SessionRecordingPolicyEntry
 import me.timschneeberger.rootlessjamesdsp.session.rootless.OnRootlessSessionChangeListener
 import me.timschneeberger.rootlessjamesdsp.session.rootless.RootlessSessionDatabase
@@ -101,6 +103,14 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
         return silenceGateSecs >= 20.0
     }
     private var suspendOnIdle = false
+
+    // Saves the processed audio to a file while the user has a recording going
+    private val recording by lazy {
+        ProcessedRecording(this) {
+            if (!isServiceDisposing)
+                ServiceNotificationHelper.pushServiceNotification(this, notificationSessions)
+        }
+    }
 
     // Exclude restricted apps flag
     private var excludeRestrictedSessions = false
@@ -169,6 +179,8 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
         // Setup database observer
         blockedApps.observeForever(blockedAppObserver)
 
+        recording.attach()
+
         notificationManager.cancel(Notifications.ID_SERVICE_STARTUP)
 
         // No need to recreate in this stage
@@ -197,6 +209,12 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
             ACTION_STOP -> {
                 Timber.d("Stopping service")
                 stopSelf()
+                return START_NOT_STICKY
+            }
+            RecordingState.ACTION_NOTIFICATION_STOP -> {
+                recording.stop()
+                if (!isRunning)
+                    stopSelf()
                 return START_NOT_STICKY
             }
         }
@@ -254,6 +272,8 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
         // Stop recording and release engine
         try { stopRecording() }
         catch (ex: Exception) { Timber.e(ex, "Failed to stop recording") }
+        try { recording.close() }
+        catch (ex: Exception) { Timber.e(ex, "Failed to close the processed audio file") }
         try { engine.close() }
         catch (ex: Throwable) { Timber.e(ex, "Failed to close engine") }
 
@@ -500,6 +520,7 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
         Timber.i("Sample rate: $sampleRate; Encoding: ${encoding.name}; " +
                 "Buffer size: $bufferSize; Buffer size (bytes): $bufferSizeBytes ; " +
                 "HAL buffer size (bytes): ${determineBufferSize()}")
+        recording.onPipelineStarting(sampleRate)
 
         // Create recorder and track
         var recorder: AudioRecord
@@ -606,6 +627,7 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
                         } else {
                             if (bufferGated) { bufferGated = false; outputLag.restarted(); track.play() }
                             engine.processInt16(shortBuffer, shortOutBuffer)
+                            recording.tap(shortOutBuffer)
                             val n = track.write(shortOutBuffer, 0, shortOutBuffer.size, AudioTrack.WRITE_BLOCKING)
                             if (n > 0) outputLag.wrote(track, n / 2)
                         }
@@ -621,6 +643,7 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
                         } else {
                             if (bufferGated) { bufferGated = false; outputLag.restarted(); track.play() }
                             engine.processFloat(floatBuffer, floatOutBuffer)
+                            recording.tap(floatOutBuffer)
                             val n = track.write(floatOutBuffer, 0, floatOutBuffer.size, AudioTrack.WRITE_BLOCKING)
                             if (n > 0) outputLag.wrote(track, n / 2)
                         }

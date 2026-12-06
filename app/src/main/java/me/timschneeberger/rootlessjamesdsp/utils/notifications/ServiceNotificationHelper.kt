@@ -18,6 +18,7 @@ import me.timschneeberger.rootlessjamesdsp.activity.AppCompatibilityActivity
 import me.timschneeberger.rootlessjamesdsp.activity.EngineLauncherActivity
 import me.timschneeberger.rootlessjamesdsp.activity.MainActivity
 import me.timschneeberger.rootlessjamesdsp.model.IEffectSession
+import me.timschneeberger.rootlessjamesdsp.recording.RecordingState
 import me.timschneeberger.rootlessjamesdsp.service.RootlessAudioProcessorService
 import me.timschneeberger.rootlessjamesdsp.utils.SdkCheck
 import me.timschneeberger.rootlessjamesdsp.utils.extensions.ContextExtensions.getAppName
@@ -97,8 +98,11 @@ object ServiceNotificationHelper: KoinComponent {
 
         return createServiceNotification(context,
             context.getString(
-                if(enabled) R.string.notification_processing_title
-                else R.string.notification_processing_disabled_title
+                when {
+                    RecordingState.isActive -> R.string.notification_recording_title
+                    enabled -> R.string.notification_processing_title
+                    else -> R.string.notification_processing_disabled_title
+                }
             ), when {
                 sessions.isNotEmpty() -> context.getString(R.string.notification_processing, apps)
                 else -> context.getString(R.string.notification_idle)
@@ -132,8 +136,11 @@ object ServiceNotificationHelper: KoinComponent {
         )
         .setOngoing(true)
         .apply {
-            if(isRootless())
+            if(isRootless()) {
+                if (RecordingState.isActive)
+                    addAction(createStopRecordingAction(context))
                 addAction(createStopAction(context))
+            }
         }
         .build()
 
@@ -215,6 +222,16 @@ object ServiceNotificationHelper: KoinComponent {
                 }
             }
             else throw IllegalStateException()
+        )
+
+    private fun createStopRecordingAction(context: Context) =
+        createAction(
+            context,
+            R.string.action_stop_recording,
+            R.drawable.ic_close_24dp,
+            Intent(context, RootlessAudioProcessorService::class.java).apply {
+                action = RecordingState.ACTION_NOTIFICATION_STOP
+            }
         )
 
     private fun createRetryAction(context: Context, mediaProjectionStartIntent: Intent?) =
