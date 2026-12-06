@@ -67,7 +67,7 @@ class SquigClient(context: Context) {
     // ------------------------------------------------------------ cache
 
     private fun fileFor(url: String): File {
-        val tail = url.substringAfterLast('/').replace(Regex("[^A-Za-z0-9._-]"), "_").take(60)
+        val tail = url.substringAfterLast('/').replace(UNSAFE_RE, "_").take(60)
         return File(cacheRoot, tail + "_" + Integer.toHexString(url.hashCode()) + "_" + url.length)
     }
 
@@ -141,5 +141,6 @@ class SquigClient(context: Context) {
         // The biggest phone book (Hangout.Audio's) is about 200 KB; measurements are tens of KB.
         private const val MAX_BYTES = 8 * 1024 * 1024
         private const val BOM = 0xFEFF.toChar()
+        private val UNSAFE_RE = Regex("[^A-Za-z0-9._-]")
     }
 }

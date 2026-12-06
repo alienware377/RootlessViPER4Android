@@ -324,7 +324,8 @@ object Squig {
     private val GROUP_RE = Regex("type\\s*:\\s*([\"'`])(.*?)\\1\\s*,\\s*files\\s*:\\s*\\[(.*?)]", RegexOption.DOT_MATCHES_ALL)
     private val STRING_RE = Regex("([\"'`])((?:\\\\.|(?!\\1)[^\\\\])*)\\1", RegexOption.DOT_MATCHES_ALL)
 
-    private fun unescape(s: String): String = s.replace(Regex("\\\\(.)"), "$1")
+    private fun unescape(s: String): String = s.replace(ESCAPE_RE, "$1")
+    private val ESCAPE_RE = Regex("\\\\(.)")
     private val DIR_RE = Regex("\\bDIR\\s*=\\s*([\"'`])(.*?)\\1")
     private val PUNCT_RE = Regex("[^\\p{L}\\p{N}]+")
     private val SPACE_RE = Regex("\\s+")
