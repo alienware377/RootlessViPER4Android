@@ -382,8 +382,12 @@ static void JamesDSPRepartitionPlainConvolvers(JamesDSPLib *jdsp, char refreshAl
 		if (jdsp->convBlockTime > 0.0 && now >= jdsp->convBlockTime && now - jdsp->convBlockTime < CONV_SHRINK_HOLD)
 			return;
 	}
+	/* Published under the lock: the settings thread loads convolver pairs from
+	   this value while holding it. */
+	jdsp_lock(jdsp);
 	jdsp->convBlock = target;
 	jdsp->convBlockTime = now;
+	jdsp_unlock(jdsp);
 	CrossfeedRepartition(jdsp);
 	/* Enable is asked not to switch anything on: the rebuild of a stale
 	   partition does not depend on it, and the enabled flags belong to the
@@ -404,8 +408,10 @@ void JamesDSPRefreshConvolutions(JamesDSPLib *jdsp, char refreshAll)
 		return;
 	}
 	/* Benchmark data present: everything is rebuilt for the exact block size. */
+	jdsp_lock(jdsp);
 	jdsp->convBlock = (unsigned int)jdsp->blockSize;
 	jdsp->convBlockTime = crossPlatformCurTime();
+	jdsp_unlock(jdsp);
 
 #ifdef DEBUG
 	__android_log_print(ANDROID_LOG_INFO, TAG, "Buffer size changed, update convolution object to maximize performance");

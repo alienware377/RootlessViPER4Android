@@ -336,6 +336,34 @@ static int testDisableRace(void)
 	return violations;
 }
 
+// A convolver pair whose two halves disagree on the partition must be loaded in
+// full, not refreshed in place (which writes the new segments into the live
+// convolver by the scratch one's layout).
+static void testPair(void)
+{
+	JamesDSPLib *d = make(4096, 48000.0f);
+	setup(d, FX_FIR | FX_GEQ);
+	float *delta = (float *)calloc(16384, sizeof(float));
+	delta[0] = 1.0f;
+	FFTConvolver2x2Free(&d->mEQ.conv);
+	FFTConvolver2x2LoadImpulseResponse(&d->mEQ.conv, 512, delta, delta, d->mEQ.instance.filterLen);
+	FFTConvolver2x2Free(&d->arbMag.conv);
+	FFTConvolver2x2LoadImpulseResponse(&d->arbMag.conv, 512, delta, delta, d->arbMag.instance.filterLen);
+	CHECK(d->mEQ.conv._blockSize != d->mEQ.instance.convState._blockSize, "test set-up did not split the FIR EQ pair");
+	double f[15], g[15];
+	memcpy(f, FREQ, sizeof(f));
+	memcpy(g, GAIN, sizeof(g));
+	MultimodalEqualizerAxisInterpolation(d, 0, 0, f, g);
+	ArbitraryResponseEqualizerStringParser(d, "GraphicEQ: 100 6; 1000 -3; 8000 2");
+	printf("pair: after a curve change the FIR EQ pair is %u / %u, the graphic EQ pair %u / %u\n",
+		d->mEQ.instance.convState._blockSize, d->mEQ.conv._blockSize,
+		d->arbMag.instance.convState._blockSize, d->arbMag.conv._blockSize);
+	CHECK(d->mEQ.conv._blockSize == d->mEQ.instance.convState._blockSize && d->mEQ.conv._segCount == d->mEQ.instance.convState._segCount, "FIR EQ pair still split");
+	CHECK(d->arbMag.conv._blockSize == d->arbMag.instance.convState._blockSize && d->arbMag.conv._segCount == d->arbMag.instance.convState._segCount, "graphic EQ pair still split");
+	free(delta);
+	destroy(d);
+}
+
 static void perf(void)
 {
 	static const int inits[] = { 4096, 128 };
@@ -448,6 +476,7 @@ int main(int argc, char **argv)
 	testHold();
 	testAsrc();
 	testDisableRace();
+	testPair();
 	if (failures)
 	{
 		printf("FAILED (%d failure%s)\n", failures, failures == 1 ? "" : "s");
