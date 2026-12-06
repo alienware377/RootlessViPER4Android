@@ -41,6 +41,14 @@ class PcmPipeReader(
      * most of every burst.
      */
     private val minBacklogFrames: Int = 0,
+    /**
+     * Frames the helper puts into the pipe per write, when known. The pipe then
+     * fills in steps of this size however big the processing block is, so the
+     * backlog limits follow the step and the time floor instead of the block:
+     * with the usual big block, two blocks of backlog is well over a tenth of
+     * a second of standing delay.
+     */
+    private val chunkFrames: Int = 0,
 ) {
     /** Frames dropped to catch up with live audio, over the life of this reader. */
     @Volatile
@@ -70,7 +78,11 @@ class PcmPipeReader(
     /** Drops old audio if far more than one block is waiting. [frameBytes] is one stereo frame. */
     private fun trimBacklog(blockBytes: Int, frameBytes: Int) {
         val waiting = try { input.available() } catch (e: IOException) { return }
-        var left = backlogToDiscard(waiting, blockBytes, frameBytes, minBacklogFrames.toLong() * frameBytes)
+        var left = backlogToDiscard(
+            waiting, blockBytes, frameBytes,
+            minBacklogFrames.toLong() * frameBytes,
+            chunkFrames.toLong() * frameBytes
+        )
         if (left <= 0) return
         val dropped = left
         // Not blocking: the bytes are already in the pipe. The scratch array is
@@ -142,13 +154,22 @@ class PcmPipeReader(
          * [minBacklogBytes], so the catch-up is a rare, single skip rather
          * than a nibble every time drift crosses the line. Always a whole
          * number of frames, so the stereo pairs stay together.
+         *
+         * With [chunkBytes] (what the helper writes at a time) the block no
+         * longer sets either number: the limit is the larger of two chunks and
+         * [minBacklogBytes], and what is left is the larger of one chunk and
+         * half of [minBacklogBytes]. The time floor stays as it was.
          */
-        fun backlogToDiscard(available: Int, blockBytes: Int, frameBytes: Int, minBacklogBytes: Long = 0): Int {
+        fun backlogToDiscard(
+            available: Int, blockBytes: Int, frameBytes: Int,
+            minBacklogBytes: Long = 0, chunkBytes: Long = 0,
+        ): Int {
             if (blockBytes <= 0 || frameBytes <= 0) return 0
             val backlog = available.toLong() - blockBytes
-            val limit = maxOf(MAX_BACKLOG_BLOCKS.toLong() * blockBytes, minBacklogBytes)
+            val unit = if (chunkBytes > 0) chunkBytes else blockBytes.toLong()
+            val limit = maxOf(MAX_BACKLOG_BLOCKS.toLong() * unit, minBacklogBytes)
             if (backlog <= limit) return 0
-            val keep = maxOf(blockBytes.toLong(), minBacklogBytes / 2)
+            val keep = maxOf(unit, minBacklogBytes / 2)
             val excess = backlog - keep
             return (excess - excess % frameBytes).toInt()
         }

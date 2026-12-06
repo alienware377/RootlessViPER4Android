@@ -667,10 +667,11 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
         }
     }
 
-    private class ShizukuPipeSource(pipe: ParcelFileDescriptor, minBacklogFrames: Int) : CaptureSource {
+    private class ShizukuPipeSource(pipe: ParcelFileDescriptor, minBacklogFrames: Int, chunkFrames: Int) : CaptureSource {
         private val reader = PcmPipeReader(
             ParcelFileDescriptor.AutoCloseInputStream(pipe),
-            minBacklogFrames = minBacklogFrames
+            minBacklogFrames = minBacklogFrames,
+            chunkFrames = chunkFrames
         )
         override val keepsReadingWhileIdle = true
         private var loggedSkips = 0
@@ -1211,18 +1212,19 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
             applySessionFilter(null, uids.exclude.toTypedArray())
         Timber.d("openShizukuSource: $uids")
 
+        // About half a processing block per pipe write keeps the pipe busy
+        // without waking the helper too often
+        val readFrames = (bufferSize / 4).coerceIn(256, 4096)
         val request = ShizukuCaptureUserService.Request(
             sampleRate = sampleRate,
             encoding = encodingFormat,
-            // About half a processing block per pipe write keeps the pipe busy
-            // without waking the helper too often
-            readFrames = (bufferSize / 4).coerceIn(256, 4096),
+            readFrames = readFrames,
             stallTimeoutMs = SHIZUKU_STALL_TIMEOUT_MS,
             usages = ShizukuCaptureUserService.Request.DEFAULT_USAGES,
         )
         // Bursts of up to a submix period (about 1024 frames) are normal; only
         // a backlog of well over that is a delay worth skipping
-        return ShizukuPipeSource(client.start(request, uids), backlogFrames)
+        return ShizukuPipeSource(client.start(request, uids), backlogFrames, readFrames)
     }
 
     /** Drops the route and removes the helper. Safe to call more than once. */
