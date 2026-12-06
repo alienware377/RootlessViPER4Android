@@ -225,4 +225,43 @@ class EngineSyncTest {
         assertEquals(1, e.count("setReverb"))
         assertEquals("setReverb(false,3)", e.lastArgs["setReverb"])
     }
+
+    private fun script(): String {
+        tmp.root.resolve("lp.eel").writeText("desc:test\n@sample\nspl0=spl0;\n")
+        return "lp.eel"
+    }
+
+    @Test
+    fun aSwitchedOffLiveprogIsNotCompiledByAnOrdinarySync() {
+        ctx.put(Constants.PREF_LIVEPROG, R.string.key_liveprog_file, script())
+        val e = engine()
+        e.syncAndWait()
+        assertEquals(1, e.count("setLiveprogInternal"))
+        assertEquals("setLiveprogInternal(false,,)", e.lastArgs["setLiveprogInternal"])
+
+        // A rate change sends everything again; still nothing to compile.
+        e.clearRecords()
+        e.clearCache()
+        e.syncAndWait()
+        assertEquals("setLiveprogInternal(false,,)", e.lastArgs["setLiveprogInternal"])
+    }
+
+    @Test
+    fun aSwitchedOffLiveprogIsCompiledWhenTheEditorAsks() {
+        ctx.put(Constants.PREF_LIVEPROG, R.string.key_liveprog_file, script())
+        val e = engine()
+        e.syncAndWait()
+        e.clearRecords()
+        e.syncAndWait(arrayOf(Constants.PREF_LIVEPROG))
+        assertEquals("setLiveprogInternal(false,lp.eel,desc:test\n@sample\nspl0=spl0;\n)", e.lastArgs["setLiveprogInternal"])
+    }
+
+    @Test
+    fun aSwitchedOnLiveprogIsCompiledAsBefore() {
+        ctx.put(Constants.PREF_LIVEPROG, R.string.key_liveprog_file, script())
+        ctx.put(Constants.PREF_LIVEPROG, R.string.key_liveprog_enable, true)
+        val e = engine()
+        e.syncAndWait()
+        assertEquals("setLiveprogInternal(true,lp.eel,desc:test\n@sample\nspl0=spl0;\n)", e.lastArgs["setLiveprogInternal"])
+    }
 }

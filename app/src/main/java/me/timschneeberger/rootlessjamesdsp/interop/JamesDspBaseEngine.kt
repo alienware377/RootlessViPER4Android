@@ -767,7 +767,16 @@ abstract class JamesDspBaseEngine(val context: Context, val callbacks: JamesDspW
                     Constants.PREF_CROSSFEED -> setCrossfeed(crossfeedEnabled, crossfeedMode)
                     Constants.PREF_TUBE -> setVacuumTube(tubeEnabled, tubeDrive)
                     Constants.PREF_DDC -> setVdc(ddcEnabled, ddcFile)
-                    Constants.PREF_LIVEPROG -> setLiveprog(liveProgEnabled, liveprogFile)
+                    // A script that is switched off is not compiled; that costs a
+                    // compile, its @init and a large memory clear for nothing, and
+                    // the other slots already behave this way. A reload asked for
+                    // from the editor or the parameter screen (forced) still
+                    // compiles it, because those show the result.
+                    Constants.PREF_LIVEPROG ->
+                        if (!liveProgEnabled && Constants.PREF_LIVEPROG !in forceUpdateNamespaces)
+                            setLiveprogInternal(false, "", "")
+                        else
+                            setLiveprog(liveProgEnabled, liveprogFile)
                     Constants.PREF_LIVEPROG2 -> setLiveprogSlot(1, liveprog2Enabled, liveprog2File)
                     Constants.PREF_LIVEPROG3 -> setLiveprogSlot(2, liveprog3Enabled, liveprog3File)
                     Constants.PREF_LIVEPROG4 -> setLiveprogSlot(3, liveprog4Enabled, liveprog4File)
