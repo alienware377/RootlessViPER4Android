@@ -1,0 +1,164 @@
+package me.timschneeberger.rootlessjamesdsp.interop
+
+import me.timschneeberger.rootlessjamesdsp.R
+import me.timschneeberger.rootlessjamesdsp.utils.Constants
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.TemporaryFolder
+import java.util.concurrent.TimeUnit
+
+/**
+ * Drives the real sync (the base engine, the preference cache and the
+ * coalescer) against an engine that only writes down what it is told.
+ */
+class EngineSyncTest {
+    @get:Rule
+    val tmp = TemporaryFolder()
+
+    private lateinit var ctx: CountingPrefsContext
+    private val engines = ArrayList<FakeEngine>()
+
+    @Before
+    fun setUp() {
+        ctx = CountingPrefsContext(tmp.root)
+    }
+
+    @After
+    fun tearDown() {
+        engines.forEach { it.close() }
+    }
+
+    private fun engine() = FakeEngine(ctx).also { engines += it }
+
+    private fun FakeEngine.awaitIdle() {
+        val end = System.nanoTime() + TimeUnit.SECONDS.toNanos(10)
+        while (!syncIdle) {
+            check(System.nanoTime() < end) { "sync did not finish" }
+            Thread.sleep(1)
+        }
+    }
+
+    private fun FakeEngine.syncAndWait(force: Array<String>? = null) {
+        syncWithPreferences(force)
+        awaitIdle()
+    }
+
+    @Test
+    fun aFirstSyncAppliesEveryCard() {
+        val e = engine()
+        e.syncAndWait()
+        val applied = e.calls.map { it.substringBefore('(') }.toSet()
+        // Every card with a setter shows up. The ones left out need more than
+        // preferences: chain order and the custom crossfeed have their own
+        // paths, smooth volume needs its controller, the head set for the
+        // binaural card has to be prepared first, and the loudness card posts
+        // to the main looper, which a JVM test has not got.
+        val expected = setOf(
+            "setOutputControl", "setBassBoost", "setBassExciter", "setVDynBass",
+            "setDiffSurround", "setViperClarity", "setFieldSurround", "setAgc", "setHpSurround",
+            "setFetComp", "setCure", "setViperBass", "setVReverb", "setSpeakerOpt", "setPitchShift",
+            "setMaximizer", "setTape", "setBalance", "setLufsNormalizer",
+            "setSpectralShaper", "setVinyl", "setExciter", "setLowEnd", "setSubHarmonic",
+            "setTransient", "setImaging", "setDynamicEq", "setMultibandDist", "setEchoDelay",
+            "setSpectrumExtension", "setReverb", "setStereoEnhancement", "setCrossfeed",
+            "setVacuumTube", "setMultiEqualizerInternal", "setCompanderInternal", "setVdcInternal",
+            "setLiveprogInternal", "setLiveprogSlotInternal", "setGraphicEqInternal", "setEqPhaseMode",
+            "setConvolverInternal",
+        )
+        val missing = expected - applied
+        assertTrue("never applied: $missing (applied: $applied)", missing.isEmpty())
+    }
+
+    @Test
+    fun aBurstOfSliderWritesEndsInTheSameStateAsOneFullSync() {
+        val e = engine()
+        e.syncAndWait()
+        e.clearRecords()
+        val before = e.syncRuns
+
+        // A drag on the bass boost slider, as many writes as a finger makes.
+        for (i in 1..200) {
+            ctx.put(Constants.PREF_BASS, R.string.key_bass_max_gain, i.toFloat() / 10f)
+            e.syncWithPreferences()
+        }
+        e.awaitIdle()
+
+        val runs = e.syncRuns - before
+        assertTrue("a 200 write burst ran $runs syncs", runs <= 3)
+
+        // The same preferences, applied by an engine that never saw the drag.
+        val fresh = engine()
+        fresh.syncAndWait()
+        assertEquals(fresh.lastArgs["setBassBoost"], e.lastArgs["setBassBoost"])
+        assertEquals("setBassBoost(false,20.0)", e.lastArgs["setBassBoost"])
+    }
+
+    @Test
+    fun aWriteDuringARunningSyncIsStillApplied() {
+        val e = engine()
+        e.syncAndWait()
+        e.clearRecords()
+
+        ctx.put(Constants.PREF_BASS, R.string.key_bass_max_gain, 6f)
+        var interrupted = false
+        e.onCall = { name ->
+            // The user moves the slider again while the first change is being
+            // sent, after the preferences were already read.
+            if (name == "setBassBoost" && !interrupted) {
+                interrupted = true
+                ctx.put(Constants.PREF_BASS, R.string.key_bass_max_gain, 9f)
+                e.syncWithPreferences()
+            }
+        }
+        e.syncWithPreferences()
+        e.awaitIdle()
+
+        assertTrue(interrupted)
+        assertEquals(2, e.count("setBassBoost"))
+        assertEquals("setBassBoost(false,9.0)", e.lastArgs["setBassBoost"])
+    }
+
+    @Test
+    fun forcedNamespacesFromSeveralRequestsAllArrive() {
+        val e = engine()
+        e.syncAndWait()
+        e.clearRecords()
+        var gate = true
+        e.onCall = { if (gate) { gate = false; Thread.sleep(50) } }
+        e.syncWithPreferences(arrayOf(Constants.PREF_REVERB))
+        e.syncWithPreferences(arrayOf(Constants.PREF_TUBE))
+        e.syncWithPreferences(arrayOf(Constants.PREF_CROSSFEED))
+        e.awaitIdle()
+        assertEquals(1, e.count("setReverb"))
+        assertEquals(1, e.count("setVacuumTube"))
+        assertEquals(1, e.count("setCrossfeed"))
+    }
+
+    @Test
+    fun anUnchangedSyncSendsNothing() {
+        val e = engine()
+        e.syncAndWait()
+        e.clearRecords()
+        e.syncAndWait()
+        // The processing order is sent with every sync, changed or not.
+        assertEquals(emptyList<String>(), e.calls.toList().filter { !it.startsWith("setChainOrder") })
+        assertNotEquals(0, e.syncRuns)
+    }
+
+    @Test
+    fun aFullSyncFetchesPreferencesOncePerCardNotOncePerKey() {
+        val e = engine()
+        ctx.prefsFetches.set(0)
+        e.syncAndWait()
+        val fetches = ctx.prefsFetches.get()
+        // 48 cards, plus the few the engine reads for itself (the app
+        // preferences for V4A mode). It used to be one fetch per key, 317.
+        println("preference files fetched in one full sync: $fetches")
+        assertTrue("fetched $fetches times", fetches in 40..60)
+    }
+}

@@ -41,7 +41,19 @@ abstract class JamesDspBaseEngine(val context: Context, val callbacks: JamesDspW
 
     private val syncScope = CoroutineScope(Dispatchers.IO)
     private val syncMutex = Mutex()
-    protected val cache = PreferenceCache(context)
+    protected val cache = PreferenceCache(context) { keyName(it) }
+
+    /** The preference key behind a string resource. Open so tests need no resources. */
+    protected open fun keyName(@androidx.annotation.StringRes res: Int): String = context.getString(res)
+
+    /**
+     * Every write on an effect screen asks for a sync, a slider drag many
+     * times a second. Requests are merged: one sync runs at a time, and one
+     * more follows if anything arrived meanwhile, reading the latest values.
+     */
+    private val syncCoalescer = SyncCoalescer(syncScope, SyncCoalescer.DEFAULT_MIN_INTERVAL_MS) { forced ->
+        syncWithPreferencesAsync(forced)
+    }
 
     /**
      * The Binaural upmix can switch itself off on the phone's speaker and on
@@ -153,24 +165,26 @@ abstract class JamesDspBaseEngine(val context: Context, val callbacks: JamesDspW
         runBlocking { syncMutex.withLock { } }
     }
 
+    /** For tests: syncs started so far, and whether none is running or waiting. */
+    internal val syncRuns: Int get() = syncCoalescer.runs
+    internal val syncIdle: Boolean get() = syncCoalescer.idle
+
     open fun syncWithPreferences(forceUpdateNamespaces: Array<String>? = null) {
-        syncScope.launch {
-            syncWithPreferencesAsync(forceUpdateNamespaces)
-        }
+        syncCoalescer.request(forceUpdateNamespaces?.asList())
     }
 
     fun clearCache() {
         cache.clear()
     }
 
-    private fun reportSampleRate(value: Float) {
+    protected open fun reportSampleRate(value: Float) {
         context.sendLocalBroadcast(Intent(Constants.ACTION_REPORT_SAMPLE_RATE).apply {
             putExtra(Constants.EXTRA_SAMPLE_RATE, value)
         })
     }
 
-    private suspend fun syncWithPreferencesAsync(forceUpdateNamespaces: Array<String>? = null) {
-        Timber.d("Synchronizing with preferences... (forced: %s)", forceUpdateNamespaces?.joinToString(";") { it })
+    private suspend fun syncWithPreferencesAsync(forceUpdateNamespaces: Set<String> = emptySet()) {
+        Timber.d("Synchronizing with preferences... (forced: %s)", forceUpdateNamespaces.joinToString(";"))
 
         syncMutex.withLock {
             cache.select(Constants.PREF_OUTPUT)
@@ -605,7 +619,7 @@ abstract class JamesDspBaseEngine(val context: Context, val callbacks: JamesDspW
             val convolverAdvImp = cache.get(R.string.key_convolver_adv_imp, Constants.DEFAULT_CONVOLVER_ADVIMP)
             val convolverMode = cache.get(R.string.key_convolver_mode, "0").toInt()
 
-            val targets = cache.changedNamespaces.toTypedArray() + (forceUpdateNamespaces ?: arrayOf())
+            val targets = cache.changedNamespaces.toTypedArray() + forceUpdateNamespaces
             targets.forEach {
                 Timber.i("Committing new changes in namespace '$it'")
                 CrashBreadcrumb.mark(context, "apply start: " + it)
