@@ -1017,7 +1017,7 @@ class PreferenceGroupFragment : PreferenceFragmentCompat(), KoinComponent {
         voiceAddonUpdater = null
         super.onDestroy()
         requireContext().unregisterLocalReceiver(receiver)
-        prefsApp.unregisterOnSharedPreferenceChangeListener(listener)
+        prefsApp.unregisterOnSharedPreferenceChangeListener(listenerApp)
         preferenceManager.sharedPreferences?.unregisterOnSharedPreferenceChangeListener(listener)
     }
 
