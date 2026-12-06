@@ -320,7 +320,14 @@ class MainActivity : BaseActivity() {
         }
 
         val firstBoot = prefsVar.get<Boolean>(R.string.key_first_boot)
-        assets.installPrivateAssets(this, force = firstBoot)
+        // The root build has no onboarding, which is what clears first_boot on
+        // the rootless one. Left set, every start overwrote the bundled
+        // scripts and files (edits included) and reset the translation
+        // notice snooze. Nothing exists on a fresh install, so overwriting
+        // only ever mattered to the rootless flow.
+        if (firstBoot && isRoot())
+            prefsVar.set(R.string.key_first_boot, false)
+        assets.installPrivateAssets(this, force = firstBoot && !isRoot())
 
         mediaProjectionManager = getSystemService<MediaProjectionManager>()!!
         binding = ActivityDspMainBinding.inflate(layoutInflater)
