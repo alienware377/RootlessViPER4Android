@@ -171,7 +171,13 @@ object Tar {
             val metadataBytes = ByteArrayOutputStream()
             var done = false
             try {
+                val root = targetFolder.canonicalPath + File.separator
                 process { stream, name ->
+                    // An entry named like "../x" would land outside the folder
+                    if (!File(targetFolder, name).canonicalPath.startsWith(root)) {
+                        Timber.w("Entry outside the target folder ignored: $name")
+                        return@process
+                    }
                     var count: Int
                     val data = ByteArray(2048)
                     // create subdirectories in archive entry name

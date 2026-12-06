@@ -10,6 +10,7 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import org.kamranzafar.jtar.TarEntry
+import org.kamranzafar.jtar.TarHeader
 import org.kamranzafar.jtar.TarInputStream
 import org.kamranzafar.jtar.TarOutputStream
 import java.io.ByteArrayInputStream
@@ -185,4 +186,28 @@ class TarTest {
         assertTrue("a folder another load may still be using stays", fresh.exists())
     }
 
+    @Test
+    fun `an entry that points outside the folder is left out`() {
+        val out = ByteArrayOutputStream()
+        TarOutputStream(out).use { t ->
+            for ((name, text) in listOf(
+                "dsp_ok.xml" to "ok",
+                "../dsp_outside.xml" to "evil",
+                "sub/../../dsp_outside2.xml" to "evil",
+                "metadata" to "version=3"
+            )) {
+                val bytes = text.toByteArray()
+                t.putNextEntry(TarEntry(TarHeader.createHeader(name, bytes.size.toLong(), 0L, false, 420)))
+                t.write(bytes)
+            }
+        }
+        val target = File(tmp.root, "preset")
+
+        val read = extract(out.toByteArray(), target) { it.contains("dsp_") }
+
+        assertEquals(mapOf("version" to "3"), read)
+        assertEquals("ok", File(target, "dsp_ok.xml").readText())
+        assertFalse(File(tmp.root, "dsp_outside.xml").exists())
+        assertFalse(File(tmp.root, "dsp_outside2.xml").exists())
+    }
 }
