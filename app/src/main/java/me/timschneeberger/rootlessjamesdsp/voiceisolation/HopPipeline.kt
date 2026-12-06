@@ -141,6 +141,15 @@ internal class HopPipeline(
     private fun processSlice(buffer: FloatArray, first: Int, frames: Int, settings: VoiceIsolationSettings) {
         // A NaN or a wild value would end up in the model's recurrent state and stay there.
         var index = first
+    /**
+     * Whether [frames] more input frames would finish a hop, so that [process] runs the stage.
+     * Only a hint for scheduling: a block of more than one slice answers yes.
+     */
+    fun completesHop(frames: Int): Boolean {
+        if (frames > MAX_SLICE) return true
+        return dryFilled + decimator.outputsReadyAfter(frames) >= hopSize
+    }
+
         for (frame in 0 until frames) {
             val sample = buffer[index]
             val safe = if (sample.isNaN()) 0f else sample.coerceIn(-INPUT_LIMIT, INPUT_LIMIT)

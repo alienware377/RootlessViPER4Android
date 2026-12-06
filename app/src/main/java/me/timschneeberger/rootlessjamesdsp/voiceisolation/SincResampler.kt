@@ -106,6 +106,16 @@ internal class SincResampler(
     fun reset() {
         ring.fill(0f)
         written = 0
+    /**
+     * How many outputs [poll] could hand out if [extraInput] more samples were pushed now. Works
+     * from the same bound [poll] stops at, so the two agree.
+     */
+    fun outputsReadyAfter(extraInput: Int): Long {
+        val limit = (written + extraInput - 2L * halfWidth) * outputStep - phaseOffset
+        if (limit <= 0) return 0
+        return maxOf(0L, (limit + inputStep - 1) / inputStep - produced)
+    }
+
         produced = 0
     }
 
