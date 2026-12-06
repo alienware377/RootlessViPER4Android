@@ -160,6 +160,15 @@ struct Side {
         }
         return ok & setShort(commit, 1);
     }
+    // The same text in the large parts of engine v9: id 12003, any length, not padded.
+    bool bigCharBuffer(int32_t commit, const char* s) {
+        size_t len = strlen(s);
+        int32_t info[2] = {(int32_t)((len + 255) / 256), 256};
+        bool ok = set(8888, info, 8);
+        for (size_t off = 0; off < len; off += 16384)
+            ok &= set(12003, s + off, (uint32_t)(len - off < 16384 ? len - off : 16384));
+        return ok & setShort(commit, 1);
+    }
     // setParameterImpulseResponseBuffer
     bool impulse(const std::vector<float>& ir, int ch) {
         int total = (int)ir.size(), parts = (total + 4095) / 4096;
@@ -340,9 +349,9 @@ static bool applySettings(Side& s) {
     // buffered payloads, each followed by the hash the app stores
     const char* geq = "GraphicEQ: 20 0; 100 6; 1000 -6; 4000 6; 16000 0";
     ok &= s.charBuffer(12001, 10006, geq) & s.setInt(25000, 777) & s.setShort(1210, 1);
-    ok &= s.charBuffer(12001, 10009, kVdc) & s.setInt(25001, 1234) & s.setShort(1212, 1);
+    ok &= s.bigCharBuffer(10009, kVdc) & s.setInt(25001, 1234) & s.setShort(1212, 1);
     const char* script = "desc: half gain\n@init\ng=0.5;\n@sample\nspl0=spl0*g;\nspl1=spl1*g;\n";
-    ok &= s.charBuffer(12001, 10010, script) & s.setInt(25002, 999) & s.setShort(1213, 1);
+    ok &= s.bigCharBuffer(10010, script) & s.setInt(25002, 999) & s.setShort(1213, 1);
     std::vector<float> ir(3000 * 2, 0.0f);
     uint32_t seed = 7;
     for (size_t i = 0; i < ir.size(); i++) {
@@ -424,8 +433,8 @@ int main(int argc, char** argv) {
     check("type and implementation uuids", desc.common.id.type == kType && desc.common.id.uuid == kImpl,
           desc.common.id.toString());
     snprintf(d, sizeof d, "'%s' by %s", desc.common.name.c_str(), desc.common.implementor.c_str());
-    check("name says RootfulViPER4Android engine v8 AIDL and never v3",
-          desc.common.name.find("RootfulViPER4Android engine v8 AIDL") != std::string::npos &&
+    check("name says RootfulViPER4Android engine v9 AIDL and never v3",
+          desc.common.name.find("RootfulViPER4Android engine v9 AIDL") != std::string::npos &&
                   desc.common.name.find("v3") == std::string::npos,
           d);
     check("insert, first in the chain, no volume control",
