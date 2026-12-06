@@ -198,6 +198,13 @@ abstract class JamesDspBaseEngine(val context: Context, val callbacks: JamesDspW
     /** Files named by [reloadLiveprog] and not yet looked at; null stands for "all slots". */
     private val liveprogReloads = LinkedHashSet<String?>()
 
+    // Not inline in the sync: a synchronized block in that one function makes
+    // the Kotlin compiler's suspension check run out of stack.
+    private fun liveprogNamespacesToReload(): List<String> {
+        val files = synchronized(liveprogReloads) { liveprogReloads.toList().also { liveprogReloads.clear() } }
+        return files.flatMap { LiveprogReload.namespaces(context, it) { res -> keyName(res) }.asList() }
+    }
+
     @Volatile
     private var cacheClearRequested = false
 
@@ -232,8 +239,7 @@ abstract class JamesDspBaseEngine(val context: Context, val callbacks: JamesDspW
             val forceUpdateNamespaces = LinkedHashSet(carriedForced)
             carriedForced.clear()
             forceUpdateNamespaces += forced
-            val reloads = synchronized(liveprogReloads) { liveprogReloads.toList().also { liveprogReloads.clear() } }
-            reloads.forEach { forceUpdateNamespaces += LiveprogReload.namespaces(context, it) { res -> keyName(res) } }
+            forceUpdateNamespaces += liveprogNamespacesToReload()
             Timber.d("Synchronizing with preferences... (forced: %s)", forceUpdateNamespaces.joinToString(";"))
 
             if (cacheClearRequested) {
