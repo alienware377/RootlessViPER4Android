@@ -102,6 +102,7 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
     private lateinit var engine: JamesDspLocalEngine
     private val isRunning: Boolean
         get() = pipeline != null || restartPending
+    private val engineRateLock = Any()
 
     // Session management
     private lateinit var sessionManager: RootlessSessionManager
@@ -731,7 +732,7 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
             AudioEncoding.PcmShort -> AudioFormat.ENCODING_PCM_16BIT
             else -> AudioFormat.ENCODING_PCM_FLOAT
         }
-        val sampleRate = clamp(determineSamplingRate(), 44100, 48000)
+        val sampleRate = processingSampleRate()
 
         // Low latency swaps the one big block for small reads and a small output queue.
         val plan = if (preferences.get<Boolean>(R.string.key_audioformat_low_latency))
@@ -802,10 +803,7 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
                 // reloads the built-in crossfeed data, so it is not done on the main
                 // thread. Its broadcast also sends every setting to the engine, which
                 // designs each effect once, for this rate.
-                if (engine.sampleRate.toInt() != sampleRate) {
-                    Timber.d("Sampling rate changed to ${sampleRate}Hz")
-                    engine.sampleRate = sampleRate.toFloat()
-                }
+                ensureEngineRate(sampleRate)
                 // How long the output takes to be heard, for smooth volume.
                 val outputLag = RootlessOutputLag.Probe(sampleRate, bufferSize / 2)
                 // What the recording gets is exactly what goes to the track, so it is
@@ -1155,6 +1153,18 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
         }
         shizukuClient = client
 
+        // The settings are sent when the engine gets its rate. Starting that now
+        // lets it run while Shizuku and the helper are being brought up (a second
+        // or more), so the engine is configured when the first block arrives.
+        // Off the main thread: it takes the engine's lock.
+        val rate = processingSampleRate()
+        Thread({
+            if (!isServiceDisposing) {
+                try { ensureEngineRate(rate) }
+                catch (ex: Exception) { Timber.w(ex, "Could not set the engine's sample rate early") }
+            }
+        }, "RootlessEngineRate").start()
+
         // After a restart of this process (redelivered start) Shizuku may not
         // have handed over its binder yet
         ShizukuCapture.awaitBinder(SHIZUKU_BINDER_WAIT_MS) {
@@ -1400,6 +1410,23 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
             .setBufferSizeInBytes(bufferSizeBytes)
             .setAudioPlaybackCaptureConfig(configBuilder.build())
             .build()
+    }
+
+    /** The rate the pipeline runs at: the device's output rate, within what the engine supports. */
+    private fun processingSampleRate() = clamp(determineSamplingRate(), 44100, 48000)
+
+    /**
+     * Gives the engine its sample rate if it does not have it yet. Setting it
+     * sends every setting to the engine, so it is done once: the Shizuku path
+     * starts it early on a background thread and the pipeline thread, which
+     * calls this too, then finds it done (or waits for it to finish).
+     */
+    private fun ensureEngineRate(rate: Int) {
+        synchronized(engineRateLock) {
+            if (engine.sampleRate.toInt() == rate) return
+            Timber.d("Sampling rate changed to ${rate}Hz")
+            engine.sampleRate = rate.toFloat()
+        }
     }
 
     // Determine HAL sampling rate
