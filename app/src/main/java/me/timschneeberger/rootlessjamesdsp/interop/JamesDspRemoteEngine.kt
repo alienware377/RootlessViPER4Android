@@ -505,7 +505,7 @@ class JamesDspRemoteEngine(
 
         Timber.i("VDC hash before: $prevCrc, current: $currentCrc")
         if (prevCrc != currentCrc && enable) {
-            effect.setParameterCharBuffer(12001, 10009, vdc)
+            effect.setParameterCharBuffer(12001, 10009, vdc, textSliceParameter())
             effect.setParameter(25001, currentCrc) // Commit hash
         }
 
@@ -576,7 +576,7 @@ class JamesDspRemoteEngine(
 
         Timber.i("GraphicEQ hash before: $prevCrc, current: $currentCrc")
         if (prevCrc != currentCrc && enable) {
-            effect.setParameterCharBuffer(12001, 10006, bands)
+            effect.setParameterCharBuffer(12001, 10006, bands, textSliceParameter())
             effect.setParameter(25000, currentCrc) // Commit hash
         }
 
@@ -603,12 +603,21 @@ class JamesDspRemoteEngine(
 
         Timber.i("Liveprog hash before: $prevCrc, current: $currentCrc")
         if (prevCrc != currentCrc && enable) {
-            effect.setParameterCharBuffer(12001, 10010, script)
+            effect.setParameterCharBuffer(12001, 10010, script, textSliceParameter())
             effect.setParameter(25002, currentCrc) // Commit hash
         }
 
         return effect.setParameter(1213, enable.toShort()) == AudioEffect.SUCCESS
     }
+
+    /**
+     * The id for large text parts when the installed module takes them, null
+     * for the 256-byte parts every module takes. A module that does not know
+     * the id would drop the parts without a word and then commit an empty
+     * text, so this must be sure: only a module that says so in its name.
+     */
+    private fun textSliceParameter(): Int? =
+        if (EngineName.takesLargeTextSlices(installedEngineName())) PARAM_TEXT_SLICE else null
 
     // Feature support
     override fun supportsEelVmAccess(): Boolean { return false }
@@ -711,6 +720,8 @@ class JamesDspRemoteEngine(
         private const val PARAM_HRIR_PART = 12002
         private const val PARAM_HRIR_COMMIT = 10011
         private const val PARAM_HRIR_HASH = 25004
+        /** A text part of any length up to 16 KB, for modules from engine v9. */
+        private const val PARAM_TEXT_SLICE = 12003
         private fun partitionsFor(floats: Int) = (floats + 4095) / 4096
         /** Enable flags live one hundred above their value id. */
         private const val PARAM_FORK_ENABLE_OFFSET = 100

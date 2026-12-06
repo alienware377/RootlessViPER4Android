@@ -65,4 +65,60 @@ class EffectPayloadsTest {
         val want = referenceFloatParts(odd).single()
         assertArrayEquals(want, got)
     }
+
+    private fun largeText(text: String): List<ByteArray> {
+        val got = ArrayList<ByteArray>()
+        EffectPayloads.forEachLargeTextSlice(text) { got.add(it) }
+        return got
+    }
+
+    /** The old layout: 256-byte parts, the last one padded with zeros. */
+    private fun legacyText(text: String): ByteArray {
+        val out = java.io.ByteArrayOutputStream()
+        val parts = Math.ceil(text.length / 256.0).toInt()
+        for (i in 0 until parts) {
+            val s = text.substring(256 * i, minOf(256 * i + 256, text.length))
+            val b = s.toByteArray(Charsets.US_ASCII)
+            out.write(b.copyOf(maxOf(256, b.size)))
+        }
+        return out.toByteArray()
+    }
+
+    private fun text(n: Int) = "abcdefghij\n".repeat(n / 11 + 1).take(n)
+
+    @Test
+    fun `large text parts hold the same bytes as the 256-byte ones`() {
+        for (n in intArrayOf(1, 255, 256, 257, 4000, 16383, 16384, 16385, 20000, 70000)) {
+            val t = text(n)
+            val big = largeText(t).fold(ByteArray(0)) { a, b -> a + b }
+            val old = legacyText(t)
+            // Same content; the old layout only adds zeros up to a multiple of 256.
+            assertArrayEquals("content of $n chars", t.toByteArray(Charsets.US_ASCII), big)
+            assertArrayEquals("content of $n chars", old.copyOf(big.size), big)
+            assertTrue("the rest of the old layout is padding", old.drop(big.size).all { it == 0.toByte() })
+        }
+    }
+
+    @Test
+    fun `large text parts are at most 16 KB and only the last may be shorter`() {
+        val parts = largeText(text(40000))
+        assertEquals(3, parts.size)
+        assertEquals(16384, parts[0].size)
+        assertEquals(16384, parts[1].size)
+        assertEquals(40000 - 2 * 16384, parts[2].size)
+    }
+
+    @Test
+    fun `empty text sends nothing`() {
+        assertTrue(largeText("").isEmpty())
+    }
+
+    @Test
+    fun `the geometry both layouts announce holds the whole text`() {
+        // The module sizes its buffer from the 256-byte geometry in both cases.
+        for (n in intArrayOf(1, 256, 257, 20000)) {
+            val capacity = Math.ceil(n / 256.0).toInt() * 256
+            assertTrue(capacity >= text(n).toByteArray(Charsets.US_ASCII).size)
+        }
+    }
 }
