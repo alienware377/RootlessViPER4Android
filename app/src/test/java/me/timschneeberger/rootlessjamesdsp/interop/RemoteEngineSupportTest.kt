@@ -1,7 +1,9 @@
 package me.timschneeberger.rootlessjamesdsp.interop
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class RemoteEngineSupportTest {
@@ -52,5 +54,30 @@ class RemoteEngineSupportTest {
         assertEquals("engine v8", c.get())
         c.invalidate()
         assertEquals("engine v9", c.get())
+    }
+
+    @Test
+    fun `a rate is announced when it changes, not when it repeats`() {
+        val a = ChangeAnnouncer()
+        assertTrue(a.shouldAnnounce(48000f))
+        assertFalse(a.shouldAnnounce(48000f))
+        assertFalse(a.shouldAnnounce(48000f))
+        assertTrue(a.shouldAnnounce(44100f))
+        assertTrue(a.shouldAnnounce(48000f))
+    }
+
+    @Test
+    fun `a rate is announced again after forgetting`() {
+        val a = ChangeAnnouncer()
+        assertTrue(a.shouldAnnounce(48000f))
+        a.forget()
+        assertTrue(a.shouldAnnounce(48000f))
+    }
+
+    @Test
+    fun `the first rate counts even when it is zero`() {
+        val a = ChangeAnnouncer()
+        assertTrue(a.shouldAnnounce(0f))
+        assertFalse(a.shouldAnnounce(-0f))
     }
 }

@@ -47,6 +47,9 @@ class JamesDspRemoteEngine(
     @Volatile private var rebootRequested = false
     @Volatile private var cacheResetRequested = false
 
+    /** Set while a sample rate check waits its turn, so a burst of playback events costs one. */
+    private val rateCheckQueued = java.util.concurrent.atomic.AtomicBoolean(false)
+
     private val broadcastReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
             when (intent.action) {
@@ -72,8 +75,11 @@ class JamesDspRemoteEngine(
 
     override var sampleRate: Float
         get() {
-            super.sampleRate = effect.getParameterInt(20001)?.toFloat() ?: -0f
-            return super.sampleRate
+            val rate = effect.getParameterInt(20001)?.toFloat() ?: -0f
+            // Every sync reads this, and the rest of the app only needs to
+            // hear when it is not what it was last told.
+            if (announcedRate.shouldAnnounce(rate)) super.sampleRate = rate
+            return rate
         }
         set(_){}
 
@@ -184,6 +190,8 @@ class JamesDspRemoteEngine(
         effect?.release()
         effect = null
         super.close()
+        // That told the app the rate is 0; the next read has to say it again.
+        announcedRate.forget()
     }
 
     override fun setBassExciter(enable: Boolean, cutoff: Float, intensity: Float, mix: Float, band2: Boolean, cutoff2: Float, intensity2: Float, mix2: Float): Boolean =
@@ -526,7 +534,24 @@ class JamesDspRemoteEngine(
         return effect.setParameter(1205, enable.toShort()) == AudioEffect.SUCCESS
     }
 
+    /**
+     * Called on every playback change, from the main thread. Reading the rate
+     * is a call into the audio server, so it is done on the sync thread, and a
+     * check that is already waiting covers the ones that arrive meanwhile.
+     */
     fun reloadConvolverIfSampleRateChanged() {
+        if (!rateCheckQueued.compareAndSet(false, true)) return
+        runOnSyncThread {
+            rateCheckQueued.set(false)
+            try {
+                reloadForSampleRate()
+            } catch (ex: Exception) {
+                Timber.e(ex, "Sample rate check failed")
+            }
+        }
+    }
+
+    private fun reloadForSampleRate() {
         val currentSampleRate = sampleRate.toInt()
         // The head set of the Binaural upmix is made for one rate too; the
         // effect plays nothing with a set for another rate until it is resent.
@@ -704,6 +729,9 @@ class JamesDspRemoteEngine(
         private val installedName = CachedLookup<String> {
             AudioEffect.queryEffects().orEmpty().firstOrNull { it.uuid == EFFECT_JAMESDSP }?.name
         }
+
+        /** What the app was last told the engine's rate was. */
+        private val announcedRate = ChangeAnnouncer()
 
         /** Forget the installed module's name, so the next question asks the audio server again. */
         fun invalidateInstalledEngine() = installedName.invalidate()

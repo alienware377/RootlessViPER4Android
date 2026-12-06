@@ -170,6 +170,11 @@ abstract class JamesDspBaseEngine(val context: Context, val callbacks: JamesDspW
      */
     protected open fun beforeSync(): Boolean = true
 
+    /** Runs [block] on the sync thread, outside the mutex. */
+    protected fun runOnSyncThread(block: () -> Unit) {
+        syncScope.launch { block() }
+    }
+
     private fun reportSampleRate(value: Float) {
         context.sendLocalBroadcast(Intent(Constants.ACTION_REPORT_SAMPLE_RATE).apply {
             putExtra(Constants.EXTRA_SAMPLE_RATE, value)

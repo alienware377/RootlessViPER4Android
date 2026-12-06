@@ -13,3 +13,24 @@ internal class CachedLookup<T : Any>(private val lookup: () -> T?) {
         value = null
     }
 }
+
+/**
+ * Says whether a value is worth announcing: only when it differs from the one
+ * announced last. [forget] makes the next one count again, for when something
+ * else announced in between (the engine closing says 0).
+ */
+internal class ChangeAnnouncer {
+    private var last = Float.NaN
+
+    @Synchronized
+    fun shouldAnnounce(value: Float): Boolean {
+        if (value == last) return false
+        last = value
+        return true
+    }
+
+    @Synchronized
+    fun forget() {
+        last = Float.NaN
+    }
+}
