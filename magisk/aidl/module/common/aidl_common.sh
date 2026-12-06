@@ -93,6 +93,9 @@ rv4a_vintf_files() {
 # Prints "<version> <file>" for every AIDL declaration of the effect HAL.
 rv4a_vintf_effect_entries() {
   rv4a_vintf_files | while read -r f; do
+    # Most fragments never mention the effect HAL, and joining a large one in
+    # awk is slow. Without the name there is nothing to find in it.
+    grep -q 'android\.hardware\.audio\.effect' "$f" 2>/dev/null || continue
     awk -v file="$f" '
       { buf = buf " " $0 }
       END {
