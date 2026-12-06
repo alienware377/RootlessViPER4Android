@@ -46,14 +46,9 @@ object AudioEffectExtensions {
                 safeAccess { this.setParameter(largeSliceParameter, part) }
             }
         } else {
-            for (i in 0 until partitionCount)
-                setParameterCharArray(
-                    parameterSend,
-                    string.substring(
-                        MAX_CHAR_PARTITION_SIZE * i,
-                        (MAX_CHAR_PARTITION_SIZE * i + MAX_CHAR_PARTITION_SIZE).coerceAtMost(string.length)
-                    )
-                )
+            EffectPayloads.forEachLegacyTextSlice(string) { part ->
+                safeAccess { this.setParameter(parameterSend, part) }
+            }
         }
 
         // Commit buffer

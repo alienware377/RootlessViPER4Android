@@ -46,6 +46,28 @@ internal object EffectPayloads {
     /** The text as the module reads it: one byte per character. */
     fun textBytes(text: String): ByteArray = text.toByteArray(ASCII)
 
+    /**
+     * Calls [send] with the text in [TEXT_SLICE_LEGACY]-byte parts, the last
+     * one zero padded: the layout every module takes.
+     *
+     * The text is turned into bytes as a whole and then cut. It used to be cut
+     * every 256 characters and each piece turned into bytes on its own, which
+     * is the same for the usual one-byte-per-character text, but a character
+     * outside the basic plane (an emoji in a script comment) is two chars and
+     * one byte: the piece came out short, the padding landed in the middle of
+     * the text and the module read it as its end, losing the rest of the
+     * script.
+     */
+    fun forEachLegacyTextSlice(text: String, send: (ByteArray) -> Unit) {
+        val bytes = textBytes(text)
+        var offset = 0
+        while (offset < bytes.size) {
+            val end = minOf(bytes.size, offset + TEXT_SLICE_LEGACY)
+            send(bytes.copyOfRange(offset, end).copyOf(TEXT_SLICE_LEGACY))
+            offset = end
+        }
+    }
+
     /** Calls [send] with consecutive parts of [text], each up to [TEXT_SLICE_LARGE] bytes. */
     fun forEachLargeTextSlice(text: String, send: (ByteArray) -> Unit) {
         val bytes = textBytes(text)

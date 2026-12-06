@@ -121,4 +121,61 @@ class EffectPayloadsTest {
             assertTrue(capacity >= text(n).toByteArray(Charsets.US_ASCII).size)
         }
     }
+
+    private fun legacyParts(text: String): List<ByteArray> {
+        val got = ArrayList<ByteArray>()
+        EffectPayloads.forEachLegacyTextSlice(text) { got.add(it) }
+        return got
+    }
+
+    private fun joined(parts: List<ByteArray>) = parts.fold(ByteArray(0)) { a, b -> a + b }
+
+    private val emoji = String(Character.toChars(0x1F600))
+
+    @Test
+    fun `256-byte parts are the old ones for text with one byte per character`() {
+        for (n in intArrayOf(1, 255, 256, 257, 512, 4000, 20000)) {
+            val t = text(n)
+            val got = legacyParts(t)
+            assertTrue(got.all { it.size == 256 })
+            assertArrayEquals("$n chars", legacyText(t), joined(got))
+        }
+        assertTrue(legacyParts("").isEmpty())
+    }
+
+    // Intended difference from the old layout. A character outside the basic
+    // plane is two chars but one byte. Cut every 256 chars and encoded piece
+    // by piece, the piece came out short and its padding sat in the middle of
+    // the text, where the module reads it as the end: the rest of a script
+    // after an emoji in a comment was lost. Encoding the whole text first
+    // keeps every byte in place, in both layouts.
+    @Test
+    fun `an emoji does not put padding inside the text`() {
+        val t = "desc: x\n// $emoji happy\n@init\ng=0.5;\n@sample\nspl0=spl0*g;\n"
+        val want = t.toByteArray(Charsets.US_ASCII)
+        assertEquals("one byte for the emoji", t.length - 1, want.size)
+        val small = joined(legacyParts(t))
+        assertArrayEquals(want, joined(largeText(t)))
+        assertArrayEquals(want, small.copyOf(want.size))
+        assertTrue(small.drop(want.size).all { it == 0.toByte() })
+    }
+
+    @Test
+    fun `an emoji in a long text keeps the bytes after it in both layouts`() {
+        val t = text(300) + emoji + text(900)
+        val want = t.toByteArray(Charsets.US_ASCII)
+        assertArrayEquals(want, joined(legacyParts(t)).copyOf(want.size))
+        assertArrayEquals(want, joined(largeText(t)))
+        // The geometry announced from the char count still holds all of it.
+        assertTrue(Math.ceil(t.length / 256.0).toInt() * 256 >= want.size)
+    }
+
+    @Test
+    fun `the old layout lost the text after an emoji`() {
+        // What this fixes, kept as a reference: the old cut-then-encode layout
+        // has a zero byte inside the text.
+        val t = text(100) + emoji + text(300)
+        val old = legacyText(t)
+        assertTrue(old.take(t.toByteArray(Charsets.US_ASCII).size).any { it == 0.toByte() })
+    }
 }
