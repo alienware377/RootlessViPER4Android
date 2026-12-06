@@ -180,17 +180,23 @@ abstract class JamesDspBaseEngine(val context: Context, val callbacks: JamesDspW
      * its reads left the keys already read forgotten and the rest remembered,
      * so only some cards were sent again.
      */
-    /**
-     * A Liveprog script was edited. Sends the slots that run [file] again, or
-     * all four when it is not known which one it was.
-     */
-    fun reloadLiveprog(file: String?) {
-        syncWithPreferences(LiveprogReload.namespaces(context, file) { keyName(it) })
-    }
-
     fun clearCache() {
         cacheClearRequested = true
     }
+
+    /**
+     * A Liveprog script was edited. Sends the slots that run [file] again, or
+     * all four when it is not known which one it was. Which slots run the
+     * file is worked out at the start of the sync, on the sync thread, since
+     * it reads preferences.
+     */
+    fun reloadLiveprog(file: String?) {
+        synchronized(liveprogReloads) { liveprogReloads.add(file) }
+        syncCoalescer.request()
+    }
+
+    /** Files named by [reloadLiveprog] and not yet looked at; null stands for "all slots". */
+    private val liveprogReloads = LinkedHashSet<String?>()
 
     @Volatile
     private var cacheClearRequested = false
@@ -201,10 +207,13 @@ abstract class JamesDspBaseEngine(val context: Context, val callbacks: JamesDspW
         })
     }
 
-    private suspend fun syncWithPreferencesAsync(forceUpdateNamespaces: Set<String> = emptySet()) {
-        Timber.d("Synchronizing with preferences... (forced: %s)", forceUpdateNamespaces.joinToString(";"))
-
+    private suspend fun syncWithPreferencesAsync(forced: Set<String> = emptySet()) {
         syncMutex.withLock {
+            val forceUpdateNamespaces = LinkedHashSet(forced)
+            val reloads = synchronized(liveprogReloads) { liveprogReloads.toList().also { liveprogReloads.clear() } }
+            reloads.forEach { forceUpdateNamespaces += LiveprogReload.namespaces(context, it) { res -> keyName(res) } }
+            Timber.d("Synchronizing with preferences... (forced: %s)", forceUpdateNamespaces.joinToString(";"))
+
             if (cacheClearRequested) {
                 cacheClearRequested = false
                 cache.clear()
