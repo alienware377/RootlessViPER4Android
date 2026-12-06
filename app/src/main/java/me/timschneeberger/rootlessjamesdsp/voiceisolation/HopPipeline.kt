@@ -62,6 +62,9 @@ internal class HopPipeline(
      */
     private val interpolator = SincResampler(modelSampleRate, sampleRate,
         phaseOffset = (voiceDelayUnits(1) % delayUnits).toInt())
+    /** Whole and fractional model-rate samples per device frame, for stepping the read position. */
+    private val modelPerDevice = (modelSampleRate / sampleRate).toLong()
+    private val modelPerDeviceRemainder = (modelSampleRate % sampleRate).toLong()
     private val dry = FloatArray(hopSize)
     private val voice = FloatArray(hopSize)
     private val keep = FloatArray(hopSize)
@@ -138,9 +141,6 @@ internal class HopPipeline(
         }
     }
 
-    private fun processSlice(buffer: FloatArray, first: Int, frames: Int, settings: VoiceIsolationSettings) {
-        // A NaN or a wild value would end up in the model's recurrent state and stay there.
-        var index = first
     /**
      * Whether [frames] more input frames would finish a hop, so that [process] runs the stage.
      * Only a hint for scheduling: a block of more than one slice answers yes.
@@ -150,6 +150,9 @@ internal class HopPipeline(
         return dryFilled + decimator.outputsReadyAfter(frames) >= hopSize
     }
 
+    private fun processSlice(buffer: FloatArray, first: Int, frames: Int, settings: VoiceIsolationSettings) {
+        // A NaN or a wild value would end up in the model's recurrent state and stay there.
+        var index = first
         for (frame in 0 until frames) {
             val sample = buffer[index]
             val safe = if (sample.isNaN()) 0f else sample.coerceIn(-INPUT_LIMIT, INPUT_LIMIT)
@@ -177,18 +180,42 @@ internal class HopPipeline(
         drainInterpolator()
 
         index = first
+        var position = outputFrames - leadFrames
+        // position * modelSampleRate / sampleRate, kept in step as the position rises instead of
+        // divided for every frame (it is only read once position is 0 or more).
+        var scaled = 0L
+        var scaledRemainder = 0L
+        if (position > 0) {
+            val product = position * modelSampleRate
+            scaled = product / sampleRate
+            scaledRemainder = product % sampleRate
+        }
+        // The hop a model-rate sample belongs to, likewise followed from one read to the next.
+        var lastMixed = -1L
+        var hopNumber = 0L
+        var hopOffset = 0L
         for (frame in 0 until frames) {
-            val position = outputFrames - leadFrames
             var out = 0f
             if (position >= 0) {
                 if (position < voiceFrames) {
                     // The model-rate sample this output is centred on gives its dry share and delay.
-                    val mixed = position * modelSampleRate / sampleRate - interpolator.delay
+                    val mixed = scaled - interpolator.delay
                     val keepDry: Float
                     val delay: Long
                     if (mixed >= 0) {
+                        if (lastMixed < 0) {
+                            hopNumber = mixed / hopSize
+                            hopOffset = mixed % hopSize
+                        } else {
+                            hopOffset += mixed - lastMixed
+                            while (hopOffset >= hopSize) {
+                                hopOffset -= hopSize
+                                hopNumber++
+                            }
+                        }
+                        lastMixed = mixed
                         keepDry = keepRing[(mixed and KEEP_MASK).toInt()]
-                        delay = voiceDelays[hopDelays[((mixed / hopSize) and HOP_DELAY_MASK).toInt()]]
+                        delay = voiceDelays[hopDelays[(hopNumber and HOP_DELAY_MASK).toInt()]]
                     } else {
                         keepDry = 1f
                         delay = voiceDelays[lastDelayHops]
@@ -200,9 +227,16 @@ internal class HopPipeline(
                 } else {
                     underruns++
                 }
+                scaled += modelPerDevice
+                scaledRemainder += modelPerDeviceRemainder
+                if (scaledRemainder >= sampleRate) {
+                    scaledRemainder -= sampleRate
+                    scaled++
+                }
             }
             buffer[index] = out
             outputFrames++
+            position++
             index += 2
         }
     }
