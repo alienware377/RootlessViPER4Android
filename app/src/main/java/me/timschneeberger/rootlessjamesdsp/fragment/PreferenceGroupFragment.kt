@@ -591,8 +591,20 @@ class PreferenceGroupFragment : PreferenceFragmentCompat(), KoinComponent {
                     liveprogFile?.setTitle(R.string.liveprog_file)
                 }
 
+                // What the card currently shows: script path, modified time and
+                // size. The summary below is asked for on every bind, and
+                // reading and hashing the script each time (up to 84 KB, on
+                // the main thread, four cards) is only worth it when the file
+                // or the choice changed.
+                var shownScript: Triple<String, Long, Long>? = null
+
                 fun updateLiveprog(newValue: String) {
-                    eelParser.load(FileLibraryPreference.createFullPathCompat(requireContext(), newValue))
+                    val fullPath = FileLibraryPreference.createFullPathCompat(requireContext(), newValue)
+                    val file = File(fullPath)
+                    val stamp = Triple(fullPath, file.lastModified(), file.length())
+                    if (stamp == shownScript) return
+                    shownScript = stamp
+                    eelParser.load(fullPath)
                     val count = eelParser.properties.size
                     val filePresent = eelParser.contents != null
                     val uiUpdate = {
