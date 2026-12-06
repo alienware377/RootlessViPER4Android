@@ -15,6 +15,7 @@ import android.os.Bundle
 import android.os.IBinder
 import android.os.ParcelFileDescriptor
 import android.os.Process
+import android.os.SystemClock
 import android.system.Os
 import android.util.Log
 import me.timschneeberger.rootlessjamesdsp.BuildConfig
@@ -276,6 +277,7 @@ class ShizukuCaptureUserService(private val context: Context) : IShizukuCaptureS
         val current = { running && generation == gen }
         val writer = CapturePipeWriter(out.fileDescriptor, req.stallTimeoutMs, current)
         var reason = "capture ended"
+        val zeroReads = ZeroReadWatch(SystemClock::elapsedRealtime)
         try {
             while (current()) {
                 buffer.clear()
@@ -284,7 +286,17 @@ class ShizukuCaptureUserService(private val context: Context) : IShizukuCaptureS
                     reason = "recorder error $read"
                     break
                 }
-                if (read == 0) continue
+                if (read == 0) {
+                    // A recorder that was stopped under us answers at once, forever
+                    val verdict = zeroReads.onZero()
+                    if (verdict is ZeroReadWatch.Verdict.GiveUp) {
+                        reason = ZeroReadWatch.REASON
+                        break
+                    }
+                    if (verdict is ZeroReadWatch.Verdict.Sleep) Thread.sleep(verdict.ms)
+                    continue
+                }
+                zeroReads.onData()
                 buffer.position(0)
                 buffer.limit(read)
                 if (!writer.writeAll(buffer)) {
@@ -294,6 +306,9 @@ class ShizukuCaptureUserService(private val context: Context) : IShizukuCaptureS
             }
         } catch (e: IOException) {
             reason = if (current()) "the app closed the capture pipe" else "stopped"
+        } catch (e: InterruptedException) {
+            // The teardown wakes a sleeping pump with an interrupt
+            reason = "stopped"
         } catch (e: Throwable) {
             reason = "capture failed: ${unwrap(e)}"
             Log.e(TAG, "pump failed", e)
