@@ -95,12 +95,12 @@ add_library(
 # declarations and mismatched function pointers to errors. The APK target gets
 # past this with -std=gnu11; apply the same to the C sources only, since the
 # wrapper itself is C++, and relax the specific checks upstream code trips.
-# Floating point is pinned as in the app target, so the module's maths cannot
-# drift from the app's if a toolchain changes its defaults.
+# Floating point is pinned for C and C++ alike, as in the app target, so the
+# module's maths cannot drift from the app's if a toolchain changes its defaults.
 target_compile_options(jamesdsp_hal PRIVATE -O2 -fvisibility=hidden
         $<$<COMPILE_LANGUAGE:C>:-std=gnu11>
-        $<$<COMPILE_LANGUAGE:C>:-fno-fast-math>
-        $<$<COMPILE_LANGUAGE:C>:-ffp-contract=on>
+        -fno-fast-math
+        -ffp-contract=on
         $<$<COMPILE_LANGUAGE:C>:-Wno-error=implicit-function-declaration>
         $<$<COMPILE_LANGUAGE:C>:-Wno-error=implicit-int>
         $<$<COMPILE_LANGUAGE:C>:-Wno-error=incompatible-function-pointer-types>)

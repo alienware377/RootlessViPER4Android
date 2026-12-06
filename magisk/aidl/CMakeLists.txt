@@ -105,11 +105,12 @@ function(rv4a_common target)
             ${SIGNALSMITH_INCLUDE})
     # The engine sources predate current clang defaults; the same relaxations
     # as the app's jamesdsp_hal target, applied to C only. The floating point
-    # flags match the app target so the module's maths cannot differ from it.
+    # flags are for C and C++ alike and match the app target, so the module's
+    # maths cannot differ from it.
     target_compile_options(${target} PRIVATE -O2 -ffunction-sections -fdata-sections
             $<$<COMPILE_LANGUAGE:C>:-std=gnu11>
-            $<$<COMPILE_LANGUAGE:C>:-fno-fast-math>
-            $<$<COMPILE_LANGUAGE:C>:-ffp-contract=on>
+            -fno-fast-math
+            -ffp-contract=on
             $<$<COMPILE_LANGUAGE:C>:-Wno-error=implicit-function-declaration>
             $<$<COMPILE_LANGUAGE:C>:-Wno-error=implicit-int>
             $<$<COMPILE_LANGUAGE:C>:-Wno-error=incompatible-function-pointer-types>
