@@ -1144,6 +1144,22 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
         }
     }
 
+    /**
+     * Tells the session list which apps to leave out or to take, and has it
+     * looked at again. The list is touched on the main thread only (the polling
+     * and the callbacks that rebuild the notification run there), so a rebuild
+     * on the capture thread hands this over instead of doing it itself.
+     */
+    private fun applySessionFilter(allowed: Array<Int>?, excluded: Array<Int>) {
+        val apply = Runnable {
+            if (isServiceDisposing) return@Runnable
+            sessionManager.sessionDatabase.setAllowedUids(allowed)
+            sessionManager.sessionDatabase.setExcludedUids(excluded)
+            sessionManager.pollOnce(false)
+        }
+        if (Looper.myLooper() == Looper.getMainLooper()) apply.run() else mainHandler.post(apply)
+    }
+
     /** Runs on the capture thread. Throws with a readable message on failure. */
     @RequiresApi(ShizukuCapturePolicy.MIN_SDK)
     private fun openShizukuSource(encodingFormat: Int, sampleRate: Int, bufferSize: Int, backlogFrames: Int): CaptureSource {
@@ -1154,15 +1170,10 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
         // Same bookkeeping as the screen capture path, for the notification
         // and idle detection. Apps that block screen capture are not left
         // out here: this method reaches them.
-        if (uids.match.isNotEmpty()) {
-            sessionManager.sessionDatabase.setAllowedUids(uids.match.toTypedArray())
-            sessionManager.sessionDatabase.setExcludedUids(arrayOf())
-        }
-        else {
-            sessionManager.sessionDatabase.setAllowedUids(null)
-            sessionManager.sessionDatabase.setExcludedUids(uids.exclude.toTypedArray())
-        }
-        sessionManager.pollOnce(false)
+        if (uids.match.isNotEmpty())
+            applySessionFilter(uids.match.toTypedArray(), arrayOf())
+        else
+            applySessionFilter(null, uids.exclude.toTypedArray())
         Timber.d("openShizukuSource: $uids")
 
         val request = ShizukuCaptureUserService.Request(
@@ -1338,9 +1349,7 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
                     "cannot be captured and were skipped; processing them would silence them")
         if (allowed.isNotEmpty()) {
             allowed.forEach { configBuilder.addMatchingUid(it) }
-            sessionManager.sessionDatabase.setAllowedUids(allowed.toTypedArray())
-            sessionManager.sessionDatabase.setExcludedUids(arrayOf())
-            sessionManager.pollOnce(false)
+            applySessionFilter(allowed.toTypedArray(), arrayOf())
             Timber.d("buildAudioRecord: Allowed UIDs only: ${allowed.joinToString("; ")}")
         }
         else {
@@ -1358,9 +1367,7 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
             excluded += Process.myUid()
 
             excluded.forEach { configBuilder.excludeUid(it) }
-            sessionManager.sessionDatabase.setAllowedUids(null)
-            sessionManager.sessionDatabase.setExcludedUids(excluded.toTypedArray())
-            sessionManager.pollOnce(false)
+            applySessionFilter(null, excluded.toTypedArray())
 
             Timber.d("buildAudioRecord: Excluded UIDs: ${excluded.joinToString("; ")}")
         }
