@@ -771,7 +771,18 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
                             source = null
                             shizukuClient?.stopCapture()
                             try { old.release() } catch (_: Exception) {}
-                            source = openShizukuSource(encodingFormat, sampleRate, bufferSize)
+                            val fresh = openShizukuSource(encodingFormat, sampleRate, bufferSize)
+                            if (isProcessorDisposing || generation != pipelineGeneration) {
+                                // A restart or stop arrived while the new route was
+                                // being made, after its own stopCapture() had run.
+                                // Closing our end alone would leave the route up and
+                                // make the helper report it as lost. (A newer
+                                // pipeline, if there is one, owns the helper now.)
+                                if (generation == pipelineGeneration) shizukuClient?.stopCapture()
+                                try { fresh.release() } catch (_: Exception) {}
+                                return@Thread
+                            }
+                            source = fresh
                         }
                         else {
                             source!!.release()
@@ -869,7 +880,11 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
                 else
                     stopSelf()
             } finally {
-                // Clean up recorder and track
+                // Clean up recorder and track. The route this thread owns goes
+                // first, unless a newer pipeline has already taken the helper:
+                // stopping then would drop its route instead.
+                if (shizukuCapture && generation == pipelineGeneration)
+                    shizukuClient?.stopCapture()
                 try { source?.release() } catch (e: Exception) { Timber.w(e) }
                 if(track.state != AudioTrack.STATE_UNINITIALIZED) {
                     track.stop()
