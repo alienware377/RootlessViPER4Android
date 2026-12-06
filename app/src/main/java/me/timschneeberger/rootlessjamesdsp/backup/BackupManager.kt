@@ -23,6 +23,7 @@ import org.koin.core.component.KoinComponent
 import org.koin.core.component.inject
 import timber.log.Timber
 import java.io.File
+import java.io.InputStream
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -111,68 +112,68 @@ class BackupManager(private val context: Context): KoinComponent {
         Timber.d("Restoring backup from $uri")
 
         context.contentResolver.openInputStream(uri)!!.source().gzip().buffer().inputStream().use { stream ->
-            val targetFolder = File(context.cacheDir, "restore")
-            val metadata = Tar.Reader(stream, ::isKnownFile).extract(targetFolder)
-            if(metadata == null) {
-                targetFolder.deleteRecursively()
-                throw UnsupportedOperationException(context.getString(R.string.backup_restore_error_format))
-            }
-
-            if(BuildConfig.VERSION_CODE < (metadata[META_MIN_VERSION_CODE]?.toIntOrNull() ?: 0)) {
-                targetFolder.deleteRecursively()
-                throw UnsupportedOperationException(context.getString(R.string.backup_restore_error_version_too_new))
-            }
-
-            // Sources an earlier version kept in dsp_filelibrary would be
-            // overwritten by the backup's copy of that file; move them out first
-            LibrarySources.absorbLegacy(context)
-
-            // Clean restore
-            if(!dirty) {
-                // Remove profiles
-                File(context.applicationInfo.dataDir + "/files/profiles").deleteRecursively()
-
-                // Remove shared dsp prefs
-                File(context.applicationInfo.dataDir + "/shared_prefs").listFiles { file: File ->
-                    (file.name.startsWith("dsp_") && file.extension == "xml") ||
-                        file.name == FILE_LIBRARY_SOURCES
-                }?.forEach { it.delete() }
-                // Remove external files
-                context.getExternalFilesDir(null)
-                    ?.absoluteFile
-                    ?.listFiles()
-                    ?.forEach { it.deleteRecursively() }
-                // The library folders are empty now, and only what the backup
-                // holds comes back. Have the next start copy the bundled files
-                // again; without this they stay gone until an app update.
-                context.setAssetsInstalledVersion(0)
-            }
-
-            var enableDeviceProfiles = false
-            targetFolder.listFiles()?.forEach { file ->
-                if(file.isDirectory && file.name == "shared_prefs")
-                    file.copyRecursively(File(context.applicationInfo.dataDir + "/shared_prefs"), true)
-                else if(file.isDirectory && file.name == "profiles") {
-                    enableDeviceProfiles = true
-                    file.copyRecursively(
-                        File(context.applicationInfo.dataDir + "/files/profiles"),
-                        true
-                    )
-                }
-                else if(file.isDirectory && FileLibraryPreference.types.any { file.name.startsWith(it.key) }) {
-                    file.copyRecursively(File(context.getExternalFilesDir(null)!!.absolutePath + "/" + file.name), true)
-                }
-            }
-
-            val loudnessLoaded = File(targetFolder, "shared_prefs/${Constants.PREF_LOUDNESS}.xml").isFile
-            targetFolder.deleteRecursively()
-
-            context.broadcastPresetLoadEvent(loudnessLoaded)
-            context.sendLocalBroadcast(Intent(Constants.ACTION_BACKUP_RESTORED))
-
-            if(enableDeviceProfiles)
-                preferences.set(R.string.key_device_profiles_enable, true)
+            Tar.withWorkFolder(context.cacheDir, "restore") { restoreFrom(stream, it, dirty) }
         }
+    }
+
+    private fun restoreFrom(stream: InputStream, targetFolder: File, dirty: Boolean) {
+        val metadata = Tar.Reader(stream, ::isKnownFile).extract(targetFolder)
+        if(metadata == null) {
+            throw UnsupportedOperationException(context.getString(R.string.backup_restore_error_format))
+        }
+
+        if(BuildConfig.VERSION_CODE < (metadata[META_MIN_VERSION_CODE]?.toIntOrNull() ?: 0)) {
+            throw UnsupportedOperationException(context.getString(R.string.backup_restore_error_version_too_new))
+        }
+
+        // Sources an earlier version kept in dsp_filelibrary would be
+        // overwritten by the backup's copy of that file; move them out first
+        LibrarySources.absorbLegacy(context)
+
+        // Clean restore
+        if(!dirty) {
+            // Remove profiles
+            File(context.applicationInfo.dataDir + "/files/profiles").deleteRecursively()
+
+            // Remove shared dsp prefs
+            File(context.applicationInfo.dataDir + "/shared_prefs").listFiles { file: File ->
+                (file.name.startsWith("dsp_") && file.extension == "xml") ||
+                    file.name == FILE_LIBRARY_SOURCES
+            }?.forEach { it.delete() }
+            // Remove external files
+            context.getExternalFilesDir(null)
+                ?.absoluteFile
+                ?.listFiles()
+                ?.forEach { it.deleteRecursively() }
+            // The library folders are empty now, and only what the backup
+            // holds comes back. Have the next start copy the bundled files
+            // again; without this they stay gone until an app update.
+            context.setAssetsInstalledVersion(0)
+        }
+
+        var enableDeviceProfiles = false
+        targetFolder.listFiles()?.forEach { file ->
+            if(file.isDirectory && file.name == "shared_prefs")
+                file.copyRecursively(File(context.applicationInfo.dataDir + "/shared_prefs"), true)
+            else if(file.isDirectory && file.name == "profiles") {
+                enableDeviceProfiles = true
+                file.copyRecursively(
+                    File(context.applicationInfo.dataDir + "/files/profiles"),
+                    true
+                )
+            }
+            else if(file.isDirectory && FileLibraryPreference.types.any { file.name.startsWith(it.key) }) {
+                file.copyRecursively(File(context.getExternalFilesDir(null)!!.absolutePath + "/" + file.name), true)
+            }
+        }
+
+        val loudnessLoaded = File(targetFolder, "shared_prefs/${Constants.PREF_LOUDNESS}.xml").isFile
+
+        context.broadcastPresetLoadEvent(loudnessLoaded)
+        context.sendLocalBroadcast(Intent(Constants.ACTION_BACKUP_RESTORED))
+
+        if(enableDeviceProfiles)
+            preferences.set(R.string.key_device_profiles_enable, true)
     }
 
     companion object {

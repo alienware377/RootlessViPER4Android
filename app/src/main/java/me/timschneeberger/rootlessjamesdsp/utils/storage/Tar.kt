@@ -16,10 +16,45 @@ import java.io.FileOutputStream
 import java.io.IOException
 import java.io.InputStream
 import java.io.OutputStream
+import java.util.concurrent.atomic.AtomicLong
 
 object Tar {
     private const val FILE_METADATA = "metadata"
     private const val METADATA_MODE = 420 // 0644
+    private const val STALE_WORK_FOLDER_MS = 6L * 60 * 60 * 1000
+    private val workFolderCounter = AtomicLong()
+
+    /**
+     * Runs [block] with a fresh, empty folder inside [parent] and removes it
+     * afterwards, whatever happens. Every call gets its own folder, so two
+     * loads at once cannot see each other's files and a failed one cannot
+     * leave anything behind for the next.
+     */
+    fun <T> withWorkFolder(parent: File, prefix: String, block: (File) -> T): T {
+        sweepStaleWorkFolders(parent, prefix)
+        val folder = File(
+            parent,
+            "$prefix-${System.currentTimeMillis()}-${workFolderCounter.incrementAndGet()}"
+        )
+        folder.deleteRecursively()
+        if (!folder.mkdirs() && !folder.isDirectory)
+            throw IOException("Cannot create ${folder.absolutePath}")
+        try {
+            return block(folder)
+        }
+        finally {
+            folder.deleteRecursively()
+        }
+    }
+
+    // Left behind only when the process died in the middle of a load. The
+    // plain folder name is what earlier versions used.
+    private fun sweepStaleWorkFolders(parent: File, prefix: String) {
+        File(parent, prefix).deleteRecursively()
+        val limit = System.currentTimeMillis() - STALE_WORK_FOLDER_MS
+        parent.listFiles { f -> f.isDirectory && f.name.startsWith("$prefix-") && f.lastModified() < limit }
+            ?.forEach { it.deleteRecursively() }
+    }
 
     /**
      * Create tar composer
@@ -125,11 +160,16 @@ object Tar {
         }
 
         fun extract(targetFolder: File) : Map<String, String>? {
-            if(targetFolder.exists())
-                targetFolder.delete()
+            // File.delete() leaves a folder that has files in it, which would
+            // let an earlier, half-read archive leak into this one.
+            if(!targetFolder.deleteRecursively()) {
+                Timber.e("Could not clear ${targetFolder.absolutePath}")
+                return null
+            }
             targetFolder.mkdirs()
 
             val metadataBytes = ByteArrayOutputStream()
+            var done = false
             try {
                 process { stream, name ->
                     var count: Int
@@ -149,6 +189,7 @@ object Tar {
                     }
                 }
                 metadataBytes.flush()
+                done = true
             }
             catch(ex: ErrnoException) {
                 Timber.e("Extraction failed; errno=${ex.errno}")
@@ -159,6 +200,11 @@ object Tar {
                 Timber.e("Extraction failed")
                 Timber.w(ex)
                 return null
+            }
+            finally {
+                // Whatever got written before a failure is not a usable result
+                if(!done)
+                    targetFolder.deleteRecursively()
             }
 
             return mutableMapOf<String, String>().apply {
