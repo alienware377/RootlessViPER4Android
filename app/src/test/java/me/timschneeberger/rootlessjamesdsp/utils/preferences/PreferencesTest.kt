@@ -15,11 +15,6 @@ import java.util.concurrent.atomic.AtomicInteger
 import kotlin.concurrent.thread
 
 class PreferencesTest {
-    private val booleanKeys = intArrayOf(
-        R.string.key_powered_on, R.string.key_geq_enable, R.string.key_peq_enable,
-        R.string.key_loudness_enable, R.string.key_smooth_volume_enable, R.string.key_tape_enable,
-    )
-
     /** A map-backed store with a working editor; the real one lives in the framework. */
     private class MapPrefs : SharedPreferences {
         val map = ConcurrentHashMap<String, Any>()
@@ -103,6 +98,10 @@ class PreferencesTest {
 
     @Test
     fun defaultsAreSafeToFetchFromSeveralThreads() {
+        // Every string resource stands in for a key, so the cache is filled with
+        // hundreds of entries by all threads at once and has to grow while they do.
+        val ids = CountingPrefsContext.idToValue.entries.distinctBy { it.value }.map { it.key }
+        assertTrue(ids.size > 500)
         val ctx = FakeContext()
         val prefs = TestPrefs(ctx)
         val threads = 8
@@ -113,10 +112,10 @@ class PreferencesTest {
             thread {
                 start.await()
                 try {
-                    repeat(300) { n ->
-                        val key = booleanKeys[(n + t) % booleanKeys.size]
-                        if (!prefs.getDefault<Boolean>(key)) wrong.incrementAndGet()
-                        if (!prefs.get<Boolean>(key)) wrong.incrementAndGet()
+                    // Each thread walks the keys from its own start, so they meet new keys together.
+                    for (n in ids.indices) {
+                        val id = ids[(n + t * ids.size / threads) % ids.size]
+                        if (!prefs.getDefault<Boolean>(id)) wrong.incrementAndGet()
                     }
                 } catch (e: Throwable) {
                     errors["thread $t"] = e
@@ -127,5 +126,10 @@ class PreferencesTest {
         workers.forEach { it.join() }
         assertTrue(errors.toString(), errors.isEmpty())
         assertEquals(0, wrong.get())
+
+        // No entry was lost to a race: every key is cached.
+        val field = Preferences.AbstractPreferences::class.java.getDeclaredField("defaultCache")
+        field.isAccessible = true
+        assertEquals(ids.size, (field.get(prefs) as Map<*, *>).size)
     }
 }
