@@ -13,6 +13,7 @@ import me.timschneeberger.rootlessjamesdsp.voiceisolation.VoiceIsolationLoader
 import me.timschneeberger.rootlessjamesdsp.voiceisolation.VoiceIsolationProcessor
 import me.timschneeberger.rootlessjamesdsp.voiceisolation.VoiceIsolationSettings
 import me.timschneeberger.rootlessjamesdsp.voiceisolation.VoiceIsolationStatus
+import me.timschneeberger.rootlessjamesdsp.voiceisolation.VoiceStatsLog
 import timber.log.Timber
 import kotlin.concurrent.thread
 
@@ -283,7 +284,9 @@ class JamesDspLocalEngine(context: Context, callbacks: JamesDspWrapper.JamesDspC
         val now = System.nanoTime()
         if (now - voiceIsolationLoggedAt < 10_000_000_000L) return
         voiceIsolationLoggedAt = now
-        Timber.d(stage.stats())
+        // The numbers are taken here; the text and the write happen on the log thread.
+        val stats = stage.snapshot()
+        VoiceStatsLog.post { Timber.d(stats.format()) }
     }
 
     // Effect config

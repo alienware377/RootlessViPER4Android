@@ -108,6 +108,10 @@ class PreferenceCache(
             type: KClass<T>
         ): T = read(getPreferences(context, namespace), context.getString(nameRes), default, type)
 
+        /** Reads from preferences the caller already opened, so one namespace costs one lookup. */
+        fun <T : Any> uncachedGet(prefs: SharedPreferences, name: String, default: T, type: KClass<T>): T =
+            read(prefs, name, default, type)
+
         inline fun <reified T : Any> uncachedGet(
             context: Context,
             namespace: String,
