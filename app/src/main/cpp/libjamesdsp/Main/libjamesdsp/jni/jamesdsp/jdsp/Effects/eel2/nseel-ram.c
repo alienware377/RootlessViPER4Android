@@ -32,6 +32,7 @@
 static int64_t scriptInt(float v)
 {
 	const float f = v + 0.0001f;
+	if (f != f) return 0; // NaN is 0, as the conversion gives on ARM
 	if (!(f >= -2147483648.0f)) return INT32_MIN;
 	if (f >= 2147483648.0f) return INT32_MAX;
 	return (int64_t)f;

@@ -960,11 +960,15 @@ static void GLUE_CALL_CODE(INT_PTR bp, INT_PTR cp, INT_PTR rt, size_t blockLen, 
       case EEL_BC_MEGABUF: eel_l_EEL_BC_MEGABUF:
         {
           float v = fp_pop() + NSEEL_CLOSEFACTOR;
-          if (v > -1.0f && v < (float)NSEEL_RAM_ITEMSPERBLOCK)
-            p1 = ((float*)rt) + (uint32_t)v;
+          if (!(v >= (float)NSEEL_RAM_ITEMSPERBLOCK))
+          {
+            // A negative index or NaN means slot 0, the way the conversion
+            // saturates on ARM, so a script gets the same on every CPU.
+            p1 = ((float*)rt) + (v > 0.0f ? (uint32_t)v : 0u);
+          }
           else
           {
-            // outside the script memory (or not a number): a cell that reads zero
+            // past the end of the script memory (or infinite): a cell that reads zero
             p1 = ((float*)rt) + NSEEL_RAM_ITEMSPERBLOCK;
             *p1 = 0.0f;
           }

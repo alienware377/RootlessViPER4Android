@@ -76,15 +76,23 @@ int main(int argc, char **argv)
 		"@init\np = 20000000;\n@sample\np[0] = 0.5; spl0 = p[0]; spl1 = 0.25;\n", 0.0f, 0.25f);
 	expect("last float of the memory still works",
 		"@init\nq = 16777215; q[0] = 0.75; r = 16777216; r[0] = 0.5;\n@sample\nspl0 = q[0]; spl1 = r[0];\n", 0.75f, 0.0f);
-	expect("negative index does not alias slot 0",
-		"@init\nz = 0; z[0] = 0.25; n = -5;\n@sample\nn[0] = 0.9; spl0 = z[0]; spl1 = n[0];\n", 0.25f, 0.0f);
+	expect("negative index means slot 0, as on ARM",
+		"@init\nz = 0; z[0] = 0.25; n = -5;\n@sample\nn[0] = 0.9; spl0 = z[0]; spl1 = n[0];\n", 0.9f, 0.9f);
 	expect("index just below zero still means slot 0",
 		"@init\nz = 0; z[0] = 0.25; m = -0.5;\n@sample\nm[0] = 0.6; spl0 = z[0]; spl1 = 0;\n", 0.6f, 0.0f);
-	expect("huge, infinite and not-a-number indexes",
-		"@init\ninf = 1e30 * 1e30; nan = inf - inf; a = 4000000000; b = 1e30; c = -1e30; d = -inf;\n"
+	expect("indexes past the end and infinity read zero",
+		"@init\ninf = 1e30 * 1e30; a = 4000000000; b = 1e30;\n"
 		"@sample\n"
-		"a[0] = 1; b[0] = 1; c[0] = 1; d[0] = 1; inf[0] = 1; nan[0] = 1;\n"
-		"spl0 = a[0] + b[0] + c[0] + d[0] + inf[0] + nan[0]; spl1 = 0.5;\n", 0.0f, 0.5f);
+		"a[0] = 1; b[0] = 1; inf[0] = 1;\n"
+		"spl0 = a[0] + b[0] + inf[0]; spl1 = 0.5;\n", 0.0f, 0.5f);
+	expect("huge negative, minus infinity and NaN mean slot 0, as on ARM",
+		"@init\ninf = 1e30 * 1e30; nan = inf - inf; z = 0; z[0] = 0.25; c = -1e30; d = -inf;\n"
+		"@sample\n"
+		"z[0] = 0.25; c[0] = 0.5; spl0 = z[0]; z[0] = 0.25; d[0] = 0.625; spl1 = z[0]; z[0] = 0.25; nan[0] = 0.75; spl1 = spl1 + z[0] * 0.25;\n", 0.5f, 0.625f + 0.1875f);
+	expect("fill and copy with a NaN or negative destination work on slot 0",
+		"@init\ninf = 1e30 * 1e30; nan = inf - inf; z = 0;\n"
+		"memset(nan, 0.5, 2); memset(z + 2, 0.25, 1);\n"
+		"@sample\nspl0 = z[0]; spl1 = z[1] + z[2];\n", 0.5f, 0.75f);
 	expect("index in an expression with an offset",
 		"@init\nbase = 16777000; i = 0;\n@sample\ni = 0; loop(300, (base + i)[0] = 0.5; i += 1;); spl0 = 0.125; spl1 = 0.25;\n", 0.125f, 0.25f);
 	expect("copy, fill and scan from outside the memory",
