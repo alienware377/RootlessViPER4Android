@@ -185,11 +185,20 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
     private val blockedAppDatabase by lazy { AppBlocklistDatabase.getDatabase(this, applicationScope) }
     private val blockedAppRepository by lazy { AppBlocklistRepository(blockedAppDatabase.appBlocklistDao()) }
     private val blockedApps by lazy { blockedAppRepository.blocklist.asLiveData() }
+    // The list the current recorder was built with. The database delivers its
+    // first value shortly after the service started, which is usually the
+    // list the recorder already has.
+    private val blockListTracker = BlockListTracker()
     private val blockedAppObserver = Observer<List<BlockedApp>?> {
-        Timber.d("blockedAppObserver: Database changed; ignored=${!isRunning}")
-        if(isRunning)
+        val rebuild = isRunning && blockListTracker.needsRebuild(it?.map { app -> app.uid }.orEmpty())
+        Timber.d("blockedAppObserver: Database changed; rebuild=$rebuild")
+        if(rebuild)
             requestRecreate()
     }
+
+    /** The app list for a recorder that is about to be built; remembered as what that recorder has. */
+    private fun blockedUids(): List<Int> =
+        blockListTracker.take { blockedApps.value?.map { it.uid }.orEmpty() }
 
     override fun onCreate() {
         super.onCreate()
@@ -1164,7 +1173,7 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
     @RequiresApi(ShizukuCapturePolicy.MIN_SDK)
     private fun openShizukuSource(encodingFormat: Int, sampleRate: Int, bufferSize: Int, backlogFrames: Int): CaptureSource {
         val client = shizukuClient ?: throw IllegalStateException("Shizuku capture is not connected")
-        val listed = blockedApps.value?.map { it.uid }.orEmpty()
+        val listed = blockedUids()
         val uids = ShizukuCapturePolicy.mixUids(allowlistMode, listed, Process.myUid())
 
         // Same bookkeeping as the screen capture path, for the notification
@@ -1342,7 +1351,7 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
         val restricted = if (excludeRestrictedSessions)
             sessionManager.sessionPolicyDatabase.getRestrictedUids().toSet()
         else emptySet()
-        val requested = if (allowlistMode) blockedApps.value?.map { it.uid }.orEmpty() else emptyList()
+        val requested = if (allowlistMode) blockedUids() else emptyList()
         val allowed = requested.filter { it != Process.myUid() && !restricted.contains(it) }
         if (allowlistMode && requested.size != allowed.size)
             Timber.w("buildAudioRecord: ${requested.size - allowed.size} allowlisted app(s) " +
@@ -1361,9 +1370,7 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
             }).toMutableList()
 
             if (!allowlistMode)
-                blockedApps.value?.map { it.uid }?.let {
-                    excluded += it
-                }
+                excluded += blockedUids()
             excluded += Process.myUid()
 
             excluded.forEach { configBuilder.excludeUid(it) }
