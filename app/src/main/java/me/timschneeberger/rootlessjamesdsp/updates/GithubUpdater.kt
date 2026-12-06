@@ -32,7 +32,6 @@ import me.timschneeberger.rootlessjamesdsp.utils.isPlugin
 import me.timschneeberger.rootlessjamesdsp.utils.isRoot
 import org.json.JSONArray
 import timber.log.Timber
-import java.io.File
 import java.net.HttpURLConnection
 import java.net.URL
 
@@ -107,7 +106,7 @@ object GithubUpdater {
             if (System.currentTimeMillis() - state.getLong(KEY_LAST_CHECK, 0L) < CHECK_EVERY_MS) return
         }
         Thread({
-            val newer = runCatching { fetchNewer(File(app.cacheDir, "updater/releases")) }
+            val newer = runCatching { fetchNewer() }
                 .onFailure { Timber.w(it, "update check failed") }
                 .getOrNull()
             // Only a check that reached GitHub counts: opening the app offline must not skip six hours.
@@ -144,45 +143,13 @@ object GithubUpdater {
             setRequestProperty("Accept", "application/vnd.github+json")
         }
 
-    private fun fetchNewer(store: File): List<Release> {
-        val text = releaseText(store) { etag ->
-            val conn = httpConnect(API)
-            etag?.let { conn.setRequestProperty("If-None-Match", it) }
-            try {
-                val code = conn.responseCode
-                if (code == 200) ReleaseReply(code, conn.getHeaderField("ETag")?.trim(),
-                    conn.inputStream.bufferedReader().use { it.readText() })
-                else ReleaseReply(code, null, null)
-            } finally { conn.disconnect() }
-        }
+    private fun fetchNewer(): List<Release> {
+        val conn = httpConnect(API)
+        val text = try {
+            if (conn.responseCode != 200) throw IllegalStateException("HTTP ${conn.responseCode}")
+            conn.inputStream.bufferedReader().use { it.readText() }
+        } finally { conn.disconnect() }
         return parseReleases(text, current)
-    }
-
-    internal class ReleaseReply(val code: Int, val etag: String?, val text: String?)
-
-    /**
-     * The release list as text. GitHub is sent the ETag of the copy kept in [store]
-     * and answers "not modified" with no body when nothing was published since, so
-     * a check that finds nothing new downloads and parses nothing new: the kept
-     * copy is the current list. [send] makes the request with the ETag, if any.
-     */
-    internal fun releaseText(store: File, send: (etag: String?) -> ReleaseReply): String {
-        val saved = runCatching { store.readText() }.getOrNull()
-        val etag = saved?.substringBefore('\n')?.trim()?.ifEmpty { null }
-        val body = saved?.substringAfter('\n', "").orEmpty()
-        val usable = etag != null && body.isNotBlank()
-        val r = send(if (usable) etag else null)
-        if (r.code == 304 && usable) return body
-        if (r.code != 200 || r.text == null) throw IllegalStateException("HTTP ${r.code}")
-        runCatching {
-            if (r.etag.isNullOrEmpty()) {
-                store.delete()
-            } else {
-                store.parentFile?.mkdirs()
-                store.writeText(r.etag + "\n" + r.text)
-            }
-        }
-        return r.text
     }
 
     /** The app releases in GitHub's release list newer than [have], newest first. */

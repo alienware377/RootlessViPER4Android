@@ -64,13 +64,21 @@ class AutoEqDataClientTest {
     }
 
     @Test
-    fun withNothingCachedTheMainBranchIsUsedUntilTheRetry() {
+    fun withNothingCachedTheMainBranchStandsInOnlyBrieflyAfterAFailure() {
         val root = tmp.newFolder("c3")
         val net = Net().apply { down = true }
-        val c = client(root, net) { 5_000_000_000L }
+        var now = 5_000_000_000L
+        val c = client(root, net) { now }
         assertEquals("master", c.commit())
         assertEquals("master", c.commit())
-        assertEquals(1, net.asked.size)
+        assertEquals("one attempt for the pick", 1, net.asked.size)
+
+        // Back online a minute later: the search service's commit, not master.
+        now += 60_000L
+        net.down = false
+        net.replies[AutoEqDataClient.VERSION_URL] = version(new)
+        assertEquals(new, c.commit())
+        assertEquals(2, net.asked.size)
     }
 
     @Test

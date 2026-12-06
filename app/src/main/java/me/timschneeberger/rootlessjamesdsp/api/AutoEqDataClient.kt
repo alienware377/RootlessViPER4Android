@@ -42,7 +42,7 @@ class AutoEqDataClient(
     /**
      * The AutoEq commit to read from. Remembered for a week on disk. The answer
      * is also kept in memory, for the same time when it is fresh and for an hour
-     * after a failed lookup: a pick asks for it up to three times, and on a
+     * after a failed lookup (30 seconds when there is no commit saved to fall back on): a pick asks for it up to three times, and on a
      * network that does not answer each ask would wait out its own timeout
      * although everything needed is cached under the older commit.
      */
@@ -66,8 +66,11 @@ class AutoEqDataClient(
         }.onFailure { Timber.w(it, "AutoEq version lookup failed") }.getOrNull()
 
         if (found == null) {
+            // With a commit on hand the failure is remembered for an hour. With none, the main
+            // branch stands in only for a moment, so one pick still asks once but the next
+            // one after reconnecting gets the commit the search service is built from.
             val use = cached ?: FALLBACK_REF
-            known[key] = Known(use, t + RETRY_MS)
+            known[key] = Known(use, t + if (cached != null) RETRY_MS else SHORT_RETRY_MS)
             return use
         }
         cacheRoot.mkdirs()
@@ -120,6 +123,7 @@ class AutoEqDataClient(
         private const val FALLBACK_REF = "master"
         private const val WEEK_MS = 7L * 24 * 3600 * 1000
         private const val RETRY_MS = 3600L * 1000
+        private const val SHORT_RETRY_MS = 30L * 1000
         private val COMMIT_RE = Regex("[0-9a-f]{40}")
         private val UNSAFE_RE = Regex("[^A-Za-z0-9._-]")
 
