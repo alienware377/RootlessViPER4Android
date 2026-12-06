@@ -34,6 +34,19 @@ object DelayMath {
         return if (age in MIN_MS..MAX_MS) age.coerceAtLeast(0.0) else null
     }
 
+    /**
+     * A guess at the capture side for the Shizuku pipe, which has no capture
+     * timestamps: the audio waiting behind the block that was just read, plus
+     * one write of the helper (the newest frames only reach the pipe when a
+     * whole write is complete). The submix and the helper's recorder buffer
+     * are left out, so this is a lower bound, good for comparing settings.
+     * Null when the backlog is not known.
+     */
+    fun pipeCaptureMs(backlogFrames: Int, chunkFrames: Int, sampleRate: Int): Double? {
+        if (sampleRate <= 0 || backlogFrames < 0) return null
+        return (backlogFrames + maxOf(chunkFrames, 0)) * 1000.0 / sampleRate
+    }
+
     /** Capture age plus output queue, or null when either is missing. */
     fun totalMs(captureMs: Double?, outputMs: Double?): Double? =
         if (captureMs == null || outputMs == null) null else captureMs + outputMs

@@ -36,6 +36,15 @@ class WavRecorder(
     @Volatile private var stopRequested = false
     @Volatile private var summary: Summary? = null
 
+    // The writer is only woken once a chunk is waiting (it also looks every
+    // PARK_NANOS), so it does one write per chunk instead of one per audio
+    // block. Cleared by the writer each time it comes round.
+    private val wakeAt = minOf(CHUNK_SAMPLES, ring.capacity / 2).coerceAtLeast(1)
+    @Volatile private var wakeSent = false
+    /** How often the audio thread woke the writer, for tests. */
+    @Volatile internal var wakes = 0
+        private set
+
     /** True from [start] until the writer has ended. */
     val isRunning: Boolean get() = accepting
 
@@ -50,13 +59,21 @@ class WavRecorder(
     /** Audio thread: takes a buffer of interleaved stereo float samples. */
     fun offerFloat(buf: FloatArray, len: Int, off: Int = 0) {
         if (!accepting) return
-        if (ring.offer(buf, off, len, dither)) LockSupport.unpark(thread)
+        if (ring.offer(buf, off, len, dither)) wakeWriter()
     }
 
     /** Audio thread: takes a buffer of interleaved stereo 16 bit samples. */
     fun offerShort(buf: ShortArray, len: Int, off: Int = 0) {
         if (!accepting) return
-        if (ring.offer(buf, off, len)) LockSupport.unpark(thread)
+        if (ring.offer(buf, off, len)) wakeWriter()
+    }
+
+    /** Audio thread: wakes the writer once a chunk has collected, and only once until it has looked. */
+    private fun wakeWriter() {
+        if (wakeSent || ring.available < wakeAt) return
+        wakeSent = true
+        wakes++
+        LockSupport.unpark(thread)
     }
 
     /**
@@ -74,12 +91,16 @@ class WavRecorder(
 
     private fun writeLoop() {
         val scratch = ShortArray(CHUNK_SAMPLES)
-        val bytes = ByteBuffer.allocate(CHUNK_SAMPLES * 2).order(ByteOrder.LITTLE_ENDIAN)
+        // Direct, so the channel writes it without a copy of its own
+        val bytes = ByteBuffer.allocateDirect(CHUNK_SAMPLES * 2).order(ByteOrder.LITTLE_ENDIAN)
         val shorts = bytes.asShortBuffer()
         var dataBytes = 0L
         var end = End.STOPPED
         try {
             while (true) {
+                // Before looking at the ring: a block that arrives after this
+                // point wakes the writer again
+                wakeSent = false
                 // Read the flag first: anything queued before it was set is still drained.
                 val stopping = stopRequested
                 var n = ring.poll(scratch, 0, scratch.size)
@@ -99,9 +120,9 @@ class WavRecorder(
                         dataBytes += n * 2L
                     }
                     if (end == End.SIZE_LIMIT) break
-                    continue
-                }
-                if (stopping) break
+                    // Another chunk is ready, or the last of it is being drained
+                    if (stopping || ring.available >= wakeAt) continue
+                } else if (stopping) break
                 LockSupport.parkNanos(this, PARK_NANOS)
             }
         } catch (e: IOException) {
@@ -131,6 +152,7 @@ class WavRecorder(
     private companion object {
         /** About 85 ms of stereo audio at 48 kHz per disk write. */
         const val CHUNK_SAMPLES = 8192
-        const val PARK_NANOS = 20_000_000L
+        /** The writer looks at the ring at least this often, so a quiet stream still reaches the disk. */
+        const val PARK_NANOS = 100_000_000L
     }
 }

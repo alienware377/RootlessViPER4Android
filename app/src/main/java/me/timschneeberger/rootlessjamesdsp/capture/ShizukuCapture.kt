@@ -34,18 +34,24 @@ object ShizukuCapture : KoinComponent {
         preferences.get<Boolean>(R.string.key_capture_shizuku_fallback)
 
     fun state(selected: Boolean = isSelected()): State {
+        // Anyone who does not use the method gets their answer without a
+        // single call into Shizuku; this runs on every tile tap and profile switch
+        val rootless = isRootless()
+        ShizukuCapturePolicy.settingState(selected, rootless, Build.VERSION.SDK_INT)?.let { return it }
+
         // Any Shizuku build (the stock one, Shizuku+, Shizuku Next and the
         // other forks) hands out the same binder, so a live binder is the one
         // test that works for all of them.
         val alive = ShizukuCompat.isRunning()
-        val preV11 = alive && !ShizukuCompat.isSupported()
+        // Same answer as ShizukuCompat.isSupported(), without pinging the binder again
+        val preV11 = alive && try { Shizuku.isPreV11() } catch (e: Throwable) { true }
         val granted = alive && !preV11 && try {
             Shizuku.checkSelfPermission() == PackageManager.PERMISSION_GRANTED
         } catch (e: Throwable) { false }
         val uid = if (alive && !preV11) try { Shizuku.getUid() } catch (e: Throwable) { -1 } else -1
         return ShizukuCapturePolicy.state(
             selected = selected,
-            isRootless = isRootless(),
+            isRootless = rootless,
             sdkInt = Build.VERSION.SDK_INT,
             binderAlive = alive,
             preV11 = preV11,

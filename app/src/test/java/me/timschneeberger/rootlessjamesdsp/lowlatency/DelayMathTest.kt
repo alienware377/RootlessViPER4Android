@@ -49,4 +49,17 @@ class DelayMathTest {
         assertNull(DelayMath.totalMs(null, 30.0))
         assertNull(DelayMath.totalMs(12.0, null))
     }
+
+    @Test
+    fun `the pipe's capture side is the backlog plus one write of the helper`() {
+        // 1440 frames waiting and 2048 per write at 48 kHz: 30 ms + 42.67 ms
+        assertEquals(72.667, DelayMath.pipeCaptureMs(1440, 2048, 48_000)!!, 0.001)
+        assertEquals(42.667, DelayMath.pipeCaptureMs(0, 2048, 48_000)!!, 0.001)
+    }
+
+    @Test
+    fun `the pipe's capture side is missing when the backlog is not known`() {
+        assertNull(DelayMath.pipeCaptureMs(-1, 2048, 48_000))
+        assertNull(DelayMath.pipeCaptureMs(100, 2048, 0))
+    }
 }

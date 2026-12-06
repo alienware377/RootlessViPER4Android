@@ -55,6 +55,9 @@ class PipelineIo(
     private var drainLimit = 0
     private var captureSettleUntilNs = 0L
     private var pipeSource: Any? = null
+    // What the pipe reader saw behind the last block, for the capture side of the delay figure
+    private var pipeBacklogFrames = -1
+    private var pipeChunkFrames = 0
     private var resyncs = 0
     private var skippedFrames = 0L
 
@@ -133,8 +136,15 @@ class PipelineIo(
      * skip the old timing and the output queue's recent history describe
      * audio that is gone, so both are cleared and the output side does not
      * cut more on top of what the reader already cut.
+     *
+     * [backlogFrames] is how much audio the pipe held behind this block (-1 when
+     * unknown) and [chunkFrames] how much the helper writes at a time. The pipe
+     * has no capture timestamps, so these stand in for them in the delay figure.
      */
-    fun readFromPipe(source: Any, frames: Int, skippedFrames: Long = 0) {
+    fun readFromPipe(
+        source: Any, frames: Int, skippedFrames: Long = 0,
+        backlogFrames: Int = -1, chunkFrames: Int = 0,
+    ) {
         val now = System.nanoTime()
         if (source !== pipeSource) {
             pipeSource = source
@@ -143,6 +153,8 @@ class PipelineIo(
             jitter.reset()
         }
         framesRead += frames + skippedFrames
+        pipeBacklogFrames = backlogFrames
+        pipeChunkFrames = chunkFrames
         if (skippedFrames > 0) {
             jitter.reset()
             governor?.noteInputSkip(now / 1_000_000L)
@@ -322,6 +334,8 @@ class PipelineIo(
             captureMs = DelayMath.captureAgeMs(
                 framesRead, DelayMath.unwrap(framesRead, recordStamp.framePosition), recordStamp.nanoTime, now, sampleRate
             )
+        } else if (recorder == null && pipeSource != null) {
+            captureMs = DelayMath.pipeCaptureMs(pipeBacklogFrames, pipeChunkFrames, sampleRate)
         }
         var outputMs: Double? = null
         if (now >= trackSettleUntilNs && track.getTimestamp(trackStamp)) {
