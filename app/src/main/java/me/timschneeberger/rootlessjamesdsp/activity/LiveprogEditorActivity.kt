@@ -102,11 +102,8 @@ class LiveprogEditorActivity : BaseActivity() {
             override fun handleOnBackPressed() {
                 if(isDirty) {
                     this@LiveprogEditorActivity.showYesNoAlert(R.string.editor_save_prompt_title, R.string.editor_save_prompt) {
-                        // Only a saved change needs the engine to look again.
-                        if(it) {
+                        if(it)
                             save()
-                            sendLocalBroadcast(LiveprogReload.intent(parser.path))
-                        }
                         finish()
                         return@showYesNoAlert
                     }
@@ -218,10 +215,18 @@ class LiveprogEditorActivity : BaseActivity() {
         isDirty = false
     }
 
-    private fun save() {
+    /**
+     * Writes the script. A saved change has to reach the engine, which keeps
+     * the script it compiled earlier, so the reload notice goes out here and
+     * every way of saving (toolbar, back prompt) is covered. [run] sends its
+     * own after it has switched the card on.
+     */
+    private fun save(notify: Boolean = true) {
         parser.contents = codeView.text.toString()
-        parser.save()
+        val saved = parser.save()
         isDirty = false
+        if (saved && notify)
+            sendLocalBroadcast(LiveprogReload.intent(parser.path))
     }
 
     @SuppressLint("SetTextI18n")
@@ -231,7 +236,7 @@ class LiveprogEditorActivity : BaseActivity() {
 
     @SuppressLint("ApplySharedPref", "CommitPrefEdits")
     private fun run() {
-        save()
+        save(notify = false)
 
         val path = parser.path
         path ?: return
