@@ -104,6 +104,8 @@ class JamesDspRemoteEngine(
         try {
             effect?.release()
             effect = createEffect()
+            // The module may have been replaced under a restarted audio HAL.
+            invalidateInstalledEngine()
             forgetSmoothVolume()
             attachSmoothVolume()
         }
@@ -642,9 +644,24 @@ class JamesDspRemoteEngine(
         private val EFFECT_TYPE_CUSTOM = UUID.fromString("f98765f4-c321-5de6-9a45-123459495ab2")
         private val EFFECT_JAMESDSP = UUID.fromString("f27317f4-c984-4de6-9a90-545759495bf2")
 
+        /**
+         * The name the installed engine reports. Asking is one call into the
+         * audio server for the list and one more for every effect on the
+         * phone, and the cards ask for it as they open, so a name that was
+         * found is kept. A module only changes with a reboot, which restarts
+         * this process; a restarted audio HAL is the other time it could, so
+         * rebooting an effect asks again. Not finding it is never kept.
+         */
+        private val installedName = CachedLookup<String> {
+            AudioEffect.queryEffects().orEmpty().firstOrNull { it.uuid == EFFECT_JAMESDSP }?.name
+        }
+
+        /** Forget the installed module's name, so the next question asks the audio server again. */
+        fun invalidateInstalledEngine() = installedName.invalidate()
+
         /** The name the installed engine reports, null when there is none. */
         fun installedEngineName(): String? = try {
-            AudioEffect.queryEffects().orEmpty().firstOrNull { it.uuid == EFFECT_JAMESDSP }?.name
+            installedName.get()
         } catch (e: Exception) {
             Timber.w(e, "installedEngineName: could not query effects")
             null
@@ -652,9 +669,7 @@ class JamesDspRemoteEngine(
 
         /** The version in the installed engine's name, 0 when there is none or it is not ours. */
         fun installedEngineVersion(): Int = try {
-            AudioEffect.queryEffects().orEmpty()
-                .firstOrNull { it.uuid == EFFECT_JAMESDSP }
-                ?.let { EngineName.version(it.name) } ?: 0
+            installedName.get()?.let { EngineName.version(it) } ?: 0
         } catch (e: Exception) {
             Timber.w(e, "installedEngineVersion: could not query effects")
             0
@@ -662,11 +677,8 @@ class JamesDspRemoteEngine(
 
         fun isPluginInstalled(): PluginState {
             return try {
-                AudioEffect
-                    .queryEffects()
-                    .orEmpty()
-                    .firstOrNull { it.uuid == EFFECT_JAMESDSP }
-                    ?.run {
+                installedName.get()
+                    ?.let { name ->
                         EngineName.state(name).also {
                             if (it == PluginState.Foreign)
                                 Timber.w("isPluginInstalled: a different engine answers to this uuid: '$name'")
