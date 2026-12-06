@@ -381,6 +381,30 @@ class PcmPipeReaderTest {
         assertEquals(0, reader.skipCount)
     }
 
+    // --- the scratch array ---
+
+    @Test
+    fun `small blocks still read through an array big enough to be pinned`() {
+        val reader = PcmPipeReader(Trickle(floats(1f, 2f, 3f, 4f), 3), ByteOrder.LITTLE_ENDIAN)
+        val out = FloatArray(2)
+        reader.read(out)
+        assertTrue(reader.scratchSize >= PcmPipeReader.MIN_SCRATCH_BYTES)
+        assertArrayEquals(floatArrayOf(1f, 2f), out, 0f)
+        reader.read(out)
+        assertArrayEquals(floatArrayOf(3f, 4f), out, 0f)
+    }
+
+    @Test
+    fun `a block bigger than the minimum gets its own size and keeps working`() {
+        val n = PcmPipeReader.MIN_SCRATCH_BYTES // floats, so four times the minimum in bytes
+        val data = FloatArray(n) { it.toFloat() }
+        val reader = PcmPipeReader(Trickle(floats(*data), 1000), ByteOrder.LITTLE_ENDIAN)
+        val out = FloatArray(n)
+        reader.read(out)
+        assertArrayEquals(data, out, 0f)
+        assertEquals(n * 4, reader.scratchSize)
+    }
+
     // --- how far behind the reader is ---
 
     @Test

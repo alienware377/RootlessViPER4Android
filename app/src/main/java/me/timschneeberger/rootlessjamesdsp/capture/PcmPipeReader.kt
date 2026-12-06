@@ -74,9 +74,16 @@ class PcmPipeReader(
     private var floats: FloatBuffer = FloatBuffer.allocate(0)
     private var shorts: ShortBuffer = ShortBuffer.allocate(0)
 
+    /** Size of the scratch array, for tests. */
+    internal val scratchSize: Int get() = bytes.size
+
     private fun ensure(size: Int) {
         if (bytes.size < size) {
-            bytes = ByteArray(size)
+            // Never smaller than ART's large object limit (12 KB). A small array
+            // can be moved by the garbage collector, so every read into it goes
+            // through a temporary copy in and out; a large one is pinned for
+            // free. Low latency blocks (2 to 4 KB) are the ones that gain.
+            bytes = ByteArray(maxOf(size, MIN_SCRATCH_BYTES))
             val view = ByteBuffer.wrap(bytes).order(order)
             floats = view.asFloatBuffer()
             shorts = view.asShortBuffer()
@@ -146,6 +153,8 @@ class PcmPipeReader(
     companion object {
         /** The helper records stereo. */
         const val FRAME_CHANNELS = 2
+
+        const val MIN_SCRATCH_BYTES = 16 * 1024
 
         /**
          * More than this many blocks waiting beyond the one about to be read
