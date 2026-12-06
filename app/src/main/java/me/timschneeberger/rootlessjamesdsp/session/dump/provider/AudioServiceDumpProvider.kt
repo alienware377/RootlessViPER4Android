@@ -18,17 +18,20 @@ class AudioServiceDumpProvider : ISessionDumpProvider {
         return process(context, dump)
     }
 
-    private fun process(context: Context, dump: String): ISessionInfoDump {
+    private fun process(context: Context, dump: String): ISessionInfoDump =
+        parse(dump, { context.getPackageNameFromUid(it) }, { AudioFlingerServiceDumpUtils.dump(context) })
 
-        // API 29 (No session id)
-        val playbackConfRegex29 = """ID:\d+.*u\/pid:(\d+)\/(\d+).*usage=(\w+).*content=(\w+)""".toRegex()
-        // API 30 (No session id)
-        val playbackConfRegex30 = """AudioPlaybackConfiguration.*u\/pid:(\d+)\/(\d+).*usage=(\w+).*content=(\w+)""".toRegex()
-        // API 31+
-        val playbackConfRegex31 = """AudioPlaybackConfiguration.*u\/pid:(\d+)\/(\d+).*usage=(\w+).*content=(\w+).*sessionId:(\d+)""".toRegex()
-
+    /**
+     * [packageOf] maps a uid to its package name, null when it has none. [flingerRefs] reads the
+     * session and pid table of the audio flinger.
+     */
+    internal fun parse(
+        dump: String,
+        packageOf: (Int) -> String?,
+        flingerRefs: () -> List<AudioFlingerServiceDumpUtils.Dataset>?
+    ): AudioServiceDump {
         val sidPidLookupMap = mutableMapOf<Int /* pid */, Int /* sid */>()
-        val globalSessionRefs = AudioFlingerServiceDumpUtils.dump(context)
+        val globalSessionRefs = flingerRefs()
         globalSessionRefs?.forEach {
             if(sidPidLookupMap.contains(it.pid))
             {
@@ -44,12 +47,13 @@ class AudioServiceDumpProvider : ISessionDumpProvider {
 
         val sessions = hashMapOf<Int, AudioSessionDumpEntry>()
 
-        var matches = playbackConfRegex31.findAll(dump)
+        // Each pattern is read through once; the older ones only when the newer finds nothing.
+        var matches = PLAYBACK_CONF_REGEX_31.findAll(dump).toList()
         // Fallbacks
-        if(matches.count() <= 0)
-            matches = playbackConfRegex30.findAll(dump)
-        if(matches.count() <= 0)
-            matches = playbackConfRegex29.findAll(dump)
+        if (matches.isEmpty())
+            matches = PLAYBACK_CONF_REGEX_30.findAll(dump).toList()
+        if (matches.isEmpty())
+            matches = PLAYBACK_CONF_REGEX_29.findAll(dump).toList()
 
         // Note: API 29 & 30 lack a session id
         matches.forEach next@ {
@@ -94,7 +98,7 @@ class AudioServiceDumpProvider : ISessionDumpProvider {
                     return@next
                 }
 
-                val pkg = context.getPackageNameFromUid(uid) ?: uid.toString()
+                val pkg = packageOf(uid) ?: uid.toString()
                 sessions[sid] = AudioSessionDumpEntry(uid, pkg, usage, content)
             } catch (ex: NumberFormatException) {
                 Timber.e("Failed to parse match")
@@ -121,5 +125,12 @@ class AudioServiceDumpProvider : ISessionDumpProvider {
 
     companion object {
         const val TARGET_SERVICE = "audio"
+
+        // API 29 (No session id)
+        private val PLAYBACK_CONF_REGEX_29 = """ID:\d+.*u\/pid:(\d+)\/(\d+).*usage=(\w+).*content=(\w+)""".toRegex()
+        // API 30 (No session id)
+        private val PLAYBACK_CONF_REGEX_30 = """AudioPlaybackConfiguration.*u\/pid:(\d+)\/(\d+).*usage=(\w+).*content=(\w+)""".toRegex()
+        // API 31+
+        private val PLAYBACK_CONF_REGEX_31 = """AudioPlaybackConfiguration.*u\/pid:(\d+)\/(\d+).*usage=(\w+).*content=(\w+).*sessionId:(\d+)""".toRegex()
     }
 }
