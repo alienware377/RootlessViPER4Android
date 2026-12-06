@@ -1,6 +1,7 @@
 package me.timschneeberger.rootlessjamesdsp.smoothvolume
 
 import android.accessibilityservice.AccessibilityService
+import android.accessibilityservice.AccessibilityServiceInfo
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
@@ -20,6 +21,10 @@ import timber.log.Timber
  * Accessibility services are not sent the repeats of a held key, so holding
  * one is timed here and speeds up the longer it is held (see
  * [SmoothVolumeMath.rampFor]).
+ *
+ * While nothing is held the system is not asked to send this service the keys
+ * at all (the filter flag is off), since each key would otherwise wait on this
+ * app's main thread for an answer that is always "not mine".
  */
 class VolumeKeyService : AccessibilityService() {
     private val handler = Handler(Looper.getMainLooper())
@@ -30,6 +35,10 @@ class VolumeKeyService : AccessibilityService() {
     private val taken = mutableSetOf<Int>()
     private var holdDirection = 0
     private var holdStart = 0L
+
+    /** Whether the system is currently asked to send keys here; null until connected. */
+    private var filtering: Boolean? = null
+    private val stateListener = SmoothVolumeController.Listener { updateFiltering() }
 
     private val ramp = object : Runnable {
         override fun run() {
@@ -45,8 +54,32 @@ class VolumeKeyService : AccessibilityService() {
 
     override fun onServiceConnected() {
         super.onServiceConnected()
-        controller?.keyServiceConnected = true
+        controller?.let {
+            it.addListener(stateListener)
+            it.keyServiceConnected = true
+        }
+        filtering = null
+        updateFiltering()
         Timber.i("Volume key service connected")
+    }
+
+    /**
+     * Asks the system for the keys while smooth volume holds, and stops asking
+     * when it lets go. Never while a taken key is still down: its release has
+     * to come here as well, or the system would be left with a key that never
+     * went up.
+     */
+    private fun updateFiltering() {
+        val want = controller?.active == true
+        if (want == filtering) return
+        if (!want && taken.isNotEmpty()) return
+        val info = serviceInfo ?: return
+        val flags = keyFilterFlags(info.flags, want)
+        if (flags != info.flags) {
+            info.flags = flags
+            serviceInfo = info
+        }
+        filtering = want
     }
 
     override fun onKeyEvent(event: KeyEvent): Boolean {
@@ -73,6 +106,8 @@ class VolumeKeyService : AccessibilityService() {
                     holdDirection = 0
                     handler.removeCallbacks(ramp)
                 }
+                // Let go while a release was being waited for: stop filtering now.
+                if (taken.isEmpty()) handler.post { updateFiltering() }
                 true
             }
             else -> code in taken
@@ -87,13 +122,19 @@ class VolumeKeyService : AccessibilityService() {
 
     override fun onUnbind(intent: android.content.Intent?): Boolean {
         stopRamp()
-        controller?.keyServiceConnected = false
+        controller?.let {
+            it.removeListener(stateListener)
+            it.keyServiceConnected = false
+        }
         return super.onUnbind(intent)
     }
 
     override fun onDestroy() {
         stopRamp()
-        controller?.keyServiceConnected = false
+        controller?.let {
+            it.removeListener(stateListener)
+            it.keyServiceConnected = false
+        }
         super.onDestroy()
     }
 
@@ -101,5 +142,12 @@ class VolumeKeyService : AccessibilityService() {
         holdDirection = 0
         taken.clear()
         handler.removeCallbacks(ramp)
+    }
+
+    companion object {
+        /** [flags] with the key filter turned on or off and everything else as it was. */
+        internal fun keyFilterFlags(flags: Int, filter: Boolean): Int =
+            if (filter) flags or AccessibilityServiceInfo.FLAG_REQUEST_FILTER_KEY_EVENTS
+            else flags and AccessibilityServiceInfo.FLAG_REQUEST_FILTER_KEY_EVENTS.inv()
     }
 }
