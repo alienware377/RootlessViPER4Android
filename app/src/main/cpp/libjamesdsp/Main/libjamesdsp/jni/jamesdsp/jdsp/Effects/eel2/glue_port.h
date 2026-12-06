@@ -109,6 +109,7 @@ enum {
   EEL_BC_GENERIC1PARM_RETD,
   EEL_BC_GENERIC2PARM_RETD,
   EEL_BC_GENERIC3PARM_RETD,
+  EEL_BC_COUNT
 };
 #define BC_DECL(x) static const EEL_BC_TYPE GLUE_##x[] = { EEL_BC_##x };
 #define BC_DECL_JMP(x) static const EEL_BC_TYPE GLUE_##x[1 + sizeof(GLUE_JMP_TYPE) / sizeof(EEL_BC_TYPE)] = { EEL_BC_##x };
@@ -420,142 +421,255 @@ static void GLUE_CALL_CODE(INT_PTR bp, INT_PTR cp, INT_PTR rt)
 #define fp_rewind(x) (_fpstacktop -= (x))
   float fpstack[GLUE_MAX_FPSTACK_SIZE];
   float *_fpstacktop=fpstack-1;
+#if defined(__GNUC__) && !defined(EEL_NO_THREADED_DISPATCH)
+#define EEL_THREADED_DISPATCH 1
+  // one jump per opcode handler instead of one shared by all of them;
+  // an opcode without a handler is skipped, as the switch does
+  static const void *const eel_dispatch[EEL_BC_COUNT] = {
+    &&eel_l_EEL_BC_NOP,
+    [EEL_BC_NOP] = &&eel_l_EEL_BC_NOP,
+    [EEL_BC_RET] = &&eel_l_EEL_BC_RET,
+    [EEL_BC_JMP_NC] = &&eel_l_EEL_BC_JMP_NC,
+    [EEL_BC_JMP_IF_P1_Z] = &&eel_l_EEL_BC_JMP_IF_P1_Z,
+    [EEL_BC_JMP_IF_P1_NZ] = &&eel_l_EEL_BC_JMP_IF_P1_NZ,
+    [EEL_BC_MOV_FPTOP_DV] = &&eel_l_EEL_BC_MOV_FPTOP_DV,
+    [EEL_BC_MOV_P1_DV] = &&eel_l_EEL_BC_MOV_P1_DV,
+    [EEL_BC_MOV_P2_DV] = &&eel_l_EEL_BC_MOV_P2_DV,
+    [EEL_BC_MOV_P3_DV] = &&eel_l_EEL_BC_MOV_P3_DV,
+    [EEL_BC__RESET_WTP] = &&eel_l_EEL_BC__RESET_WTP,
+    [EEL_BC_PUSH_P1] = &&eel_l_EEL_BC_PUSH_P1,
+    [EEL_BC_PUSH_P1PTR_AS_VALUE] = &&eel_l_EEL_BC_PUSH_P1PTR_AS_VALUE,
+    [EEL_BC_POP_P1] = &&eel_l_EEL_BC_POP_P1,
+    [EEL_BC_POP_P2] = &&eel_l_EEL_BC_POP_P2,
+    [EEL_BC_POP_P3] = &&eel_l_EEL_BC_POP_P3,
+    [EEL_BC_POP_VALUE_TO_ADDR] = &&eel_l_EEL_BC_POP_VALUE_TO_ADDR,
+    [EEL_BC_MOVE_STACK] = &&eel_l_EEL_BC_MOVE_STACK,
+    [EEL_BC_STORE_P1_TO_STACK_AT_OFFS] = &&eel_l_EEL_BC_STORE_P1_TO_STACK_AT_OFFS,
+    [EEL_BC_MOVE_STACKPTR_TO_P1] = &&eel_l_EEL_BC_MOVE_STACKPTR_TO_P1,
+    [EEL_BC_MOVE_STACKPTR_TO_P2] = &&eel_l_EEL_BC_MOVE_STACKPTR_TO_P2,
+    [EEL_BC_MOVE_STACKPTR_TO_P3] = &&eel_l_EEL_BC_MOVE_STACKPTR_TO_P3,
+    [EEL_BC_SET_P2_FROM_P1] = &&eel_l_EEL_BC_SET_P2_FROM_P1,
+    [EEL_BC_SET_P3_FROM_P1] = &&eel_l_EEL_BC_SET_P3_FROM_P1,
+    [EEL_BC_COPY_VALUE_AT_P1_TO_ADDR] = &&eel_l_EEL_BC_COPY_VALUE_AT_P1_TO_ADDR,
+    [EEL_BC_SET_P1_FROM_WTP] = &&eel_l_EEL_BC_SET_P1_FROM_WTP,
+    [EEL_BC_SET_P2_FROM_WTP] = &&eel_l_EEL_BC_SET_P2_FROM_WTP,
+    [EEL_BC_SET_P3_FROM_WTP] = &&eel_l_EEL_BC_SET_P3_FROM_WTP,
+    [EEL_BC_POP_FPSTACK_TO_PTR] = &&eel_l_EEL_BC_POP_FPSTACK_TO_PTR,
+    [EEL_BC_POP_FPSTACK_TOSTACK] = &&eel_l_EEL_BC_POP_FPSTACK_TOSTACK,
+    [EEL_BC_PUSH_VAL_AT_P1_TO_FPSTACK] = &&eel_l_EEL_BC_PUSH_VAL_AT_P1_TO_FPSTACK,
+    [EEL_BC_PUSH_VAL_AT_P2_TO_FPSTACK] = &&eel_l_EEL_BC_PUSH_VAL_AT_P2_TO_FPSTACK,
+    [EEL_BC_PUSH_VAL_AT_P3_TO_FPSTACK] = &&eel_l_EEL_BC_PUSH_VAL_AT_P3_TO_FPSTACK,
+    [EEL_BC_POP_FPSTACK_TO_WTP] = &&eel_l_EEL_BC_POP_FPSTACK_TO_WTP,
+    [EEL_BC_SET_P1_Z] = &&eel_l_EEL_BC_SET_P1_Z,
+    [EEL_BC_SET_P1_NZ] = &&eel_l_EEL_BC_SET_P1_NZ,
+    [EEL_BC_LOOP_LOADCNT] = &&eel_l_EEL_BC_LOOP_LOADCNT,
+    [EEL_BC_LOOP_END] = &&eel_l_EEL_BC_LOOP_END,
+    [EEL_BC_WHILE_SETUP] = &&eel_l_EEL_BC_WHILE_SETUP,
+    [EEL_BC_WHILE_BEGIN] = &&eel_l_EEL_BC_WHILE_BEGIN,
+    [EEL_BC_WHILE_END] = &&eel_l_EEL_BC_WHILE_END,
+    [EEL_BC_WHILE_CHECK_RV] = &&eel_l_EEL_BC_WHILE_CHECK_RV,
+    [EEL_BC_BNOT] = &&eel_l_EEL_BC_BNOT,
+    [EEL_BC_BNOTNOT] = &&eel_l_EEL_BC_BNOTNOT,
+    [EEL_BC_EQUAL] = &&eel_l_EEL_BC_EQUAL,
+    [EEL_BC_EQUAL_EXACT] = &&eel_l_EEL_BC_EQUAL_EXACT,
+    [EEL_BC_NOTEQUAL] = &&eel_l_EEL_BC_NOTEQUAL,
+    [EEL_BC_NOTEQUAL_EXACT] = &&eel_l_EEL_BC_NOTEQUAL_EXACT,
+    [EEL_BC_ABOVE] = &&eel_l_EEL_BC_ABOVE,
+    [EEL_BC_BELOWEQ] = &&eel_l_EEL_BC_BELOWEQ,
+    [EEL_BC_ADD] = &&eel_l_EEL_BC_ADD,
+    [EEL_BC_SUB] = &&eel_l_EEL_BC_SUB,
+    [EEL_BC_MUL] = &&eel_l_EEL_BC_MUL,
+    [EEL_BC_DIV] = &&eel_l_EEL_BC_DIV,
+    [EEL_BC_AND] = &&eel_l_EEL_BC_AND,
+    [EEL_BC_OR] = &&eel_l_EEL_BC_OR,
+    [EEL_BC_OR0] = &&eel_l_EEL_BC_OR0,
+    [EEL_BC_XOR] = &&eel_l_EEL_BC_XOR,
+    [EEL_BC_ADD_OP] = &&eel_l_EEL_BC_ADD_OP,
+    [EEL_BC_SUB_OP] = &&eel_l_EEL_BC_SUB_OP,
+    [EEL_BC_ADD_OP_FAST] = &&eel_l_EEL_BC_ADD_OP_FAST,
+    [EEL_BC_SUB_OP_FAST] = &&eel_l_EEL_BC_SUB_OP_FAST,
+    [EEL_BC_MUL_OP] = &&eel_l_EEL_BC_MUL_OP,
+    [EEL_BC_DIV_OP] = &&eel_l_EEL_BC_DIV_OP,
+    [EEL_BC_MUL_OP_FAST] = &&eel_l_EEL_BC_MUL_OP_FAST,
+    [EEL_BC_DIV_OP_FAST] = &&eel_l_EEL_BC_DIV_OP_FAST,
+    [EEL_BC_AND_OP] = &&eel_l_EEL_BC_AND_OP,
+    [EEL_BC_OR_OP] = &&eel_l_EEL_BC_OR_OP,
+    [EEL_BC_XOR_OP] = &&eel_l_EEL_BC_XOR_OP,
+    [EEL_BC_UMINUS] = &&eel_l_EEL_BC_UMINUS,
+    [EEL_BC_ASSIGN] = &&eel_l_EEL_BC_ASSIGN,
+    [EEL_BC_ASSIGN_FAST] = &&eel_l_EEL_BC_ASSIGN_FAST,
+    [EEL_BC_ASSIGN_FAST_FROMFP] = &&eel_l_EEL_BC_ASSIGN_FAST_FROMFP,
+    [EEL_BC_ASSIGN_FROMFP] = &&eel_l_EEL_BC_ASSIGN_FROMFP,
+    [EEL_BC_MOD] = &&eel_l_EEL_BC_MOD,
+    [EEL_BC_MOD_OP] = &&eel_l_EEL_BC_MOD_OP,
+    [EEL_BC_SHR] = &&eel_l_EEL_BC_SHR,
+    [EEL_BC_SHL] = &&eel_l_EEL_BC_SHL,
+    [EEL_BC_SQR] = &&eel_l_EEL_BC_SQR,
+    [EEL_BC_MIN] = &&eel_l_EEL_BC_MIN,
+    [EEL_BC_MAX] = &&eel_l_EEL_BC_MAX,
+    [EEL_BC_MIN_FP] = &&eel_l_EEL_BC_MIN_FP,
+    [EEL_BC_MAX_FP] = &&eel_l_EEL_BC_MAX_FP,
+    [EEL_BC_ABS] = &&eel_l_EEL_BC_ABS,
+    [EEL_BC_SIGN] = &&eel_l_EEL_BC_SIGN,
+    [EEL_BC_INVSQRT] = &&eel_l_EEL_BC_INVSQRT,
+    [EEL_BC_FXCH] = &&eel_l_EEL_BC_FXCH,
+    [EEL_BC_POP_FPSTACK] = &&eel_l_EEL_BC_POP_FPSTACK,
+    [EEL_BC_FCALL] = &&eel_l_EEL_BC_FCALL,
+    [EEL_BC_BOOLTOFP] = &&eel_l_EEL_BC_BOOLTOFP,
+    [EEL_BC_FPTOBOOL] = &&eel_l_EEL_BC_FPTOBOOL,
+    [EEL_BC_FPTOBOOL_REV] = &&eel_l_EEL_BC_FPTOBOOL_REV,
+    [EEL_BC_CFUNC_1PDD] = &&eel_l_EEL_BC_CFUNC_1PDD,
+    [EEL_BC_CFUNC_2PDD] = &&eel_l_EEL_BC_CFUNC_2PDD,
+    [EEL_BC_CFUNC_2PDDS] = &&eel_l_EEL_BC_CFUNC_2PDDS,
+    [EEL_BC_MEGABUF] = &&eel_l_EEL_BC_MEGABUF,
+    [EEL_BC_GENERIC1PARM] = &&eel_l_EEL_BC_GENERIC1PARM,
+    [EEL_BC_GENERIC2PARM] = &&eel_l_EEL_BC_GENERIC2PARM,
+    [EEL_BC_GENERIC3PARM] = &&eel_l_EEL_BC_GENERIC3PARM,
+    [EEL_BC_GENERIC1PARM_RETD] = &&eel_l_EEL_BC_GENERIC1PARM_RETD,
+    [EEL_BC_GENERIC2PARM_RETD] = &&eel_l_EEL_BC_GENERIC2PARM_RETD,
+    [EEL_BC_GENERIC3PARM_RETD] = &&eel_l_EEL_BC_GENERIC3PARM_RETD,
+  };
+#define EEL_NEXT() do { inst = *(EEL_BC_TYPE *)iptr; iptr += sizeof(EEL_BC_TYPE); \
+    goto *eel_dispatch[(uint32_t)inst < (uint32_t)EEL_BC_COUNT ? (uint32_t)inst : 0]; } while (0)
+#else
+#define EEL_NEXT() break
+#endif
   for (;;)
   {
     EEL_BC_TYPE inst = *(EEL_BC_TYPE *)iptr;
     iptr += sizeof(EEL_BC_TYPE);
     switch (inst)
     {
-      case EEL_BC_FXCH:
+      case EEL_BC_FXCH: eel_l_EEL_BC_FXCH:
         {
           float a = fp_top;
           fp_top=fp_top2;
           fp_top2=a;
         }
-      break;
-      case EEL_BC_POP_FPSTACK: fp_rewind(1); break;
-      case EEL_BC_NOP: break;
-      case EEL_BC_RET: 
+      EEL_NEXT();
+      case EEL_BC_POP_FPSTACK: eel_l_EEL_BC_POP_FPSTACK: fp_rewind(1); EEL_NEXT();
+      case EEL_BC_NOP: eel_l_EEL_BC_NOP: EEL_NEXT();
+      case EEL_BC_RET: eel_l_EEL_BC_RET: 
         if (EEL_BC_STACK_POP() > __stack+EEL_BC_STACKSIZE) 
         {
           return;
         }
         iptr = *(void **)(stackptr - EEL_BC_STACK_POP_SIZE);
-      break;
-      case EEL_BC_JMP_NC: 
+      EEL_NEXT();
+      case EEL_BC_JMP_NC: eel_l_EEL_BC_JMP_NC: 
         iptr += sizeof(GLUE_JMP_TYPE)+*(GLUE_JMP_TYPE *)iptr;
-      break;
-      case EEL_BC_JMP_IF_P1_Z:
+      EEL_NEXT();
+      case EEL_BC_JMP_IF_P1_Z: eel_l_EEL_BC_JMP_IF_P1_Z:
         iptr += p1 ? sizeof(GLUE_JMP_TYPE) : sizeof(GLUE_JMP_TYPE)+*(GLUE_JMP_TYPE *)iptr;
-      break;
-      case EEL_BC_JMP_IF_P1_NZ:
+      EEL_NEXT();
+      case EEL_BC_JMP_IF_P1_NZ: eel_l_EEL_BC_JMP_IF_P1_NZ:
         iptr += p1 ? sizeof(GLUE_JMP_TYPE)+*(GLUE_JMP_TYPE *)iptr : sizeof(GLUE_JMP_TYPE);
-      break;
-      case EEL_BC_MOV_FPTOP_DV:
+      EEL_NEXT();
+      case EEL_BC_MOV_FPTOP_DV: eel_l_EEL_BC_MOV_FPTOP_DV:
         fp_push(**(float **)iptr);
         iptr += sizeof(void*);
-      break;
-      case EEL_BC_MOV_P1_DV:
+      EEL_NEXT();
+      case EEL_BC_MOV_P1_DV: eel_l_EEL_BC_MOV_P1_DV:
         p1 = *(void **)iptr;
         iptr += sizeof(void*);
-      break;
-      case EEL_BC_MOV_P2_DV:
+      EEL_NEXT();
+      case EEL_BC_MOV_P2_DV: eel_l_EEL_BC_MOV_P2_DV:
         p2 = *(void **)iptr;
         iptr += sizeof(void*);
-      break;
-      case EEL_BC_MOV_P3_DV:
+      EEL_NEXT();
+      case EEL_BC_MOV_P3_DV: eel_l_EEL_BC_MOV_P3_DV:
         p3 = *(void **)iptr;
         iptr += sizeof(void*);
-      break;
-      case EEL_BC__RESET_WTP:
+      EEL_NEXT();
+      case EEL_BC__RESET_WTP: eel_l_EEL_BC__RESET_WTP:
         wtp = *(void **)iptr;
         iptr += sizeof(void*);
-      break;    
-      case EEL_BC_PUSH_P1:
+      EEL_NEXT();
+      case EEL_BC_PUSH_P1: eel_l_EEL_BC_PUSH_P1:
         EEL_BC_STACK_PUSH(void *, p1);
-      break;
-      case EEL_BC_PUSH_P1PTR_AS_VALUE:
+      EEL_NEXT();
+      case EEL_BC_PUSH_P1PTR_AS_VALUE: eel_l_EEL_BC_PUSH_P1PTR_AS_VALUE:
         EEL_BC_STACK_PUSH(float, *p1);
-      break;
-      case EEL_BC_POP_P1:
+      EEL_NEXT();
+      case EEL_BC_POP_P1: eel_l_EEL_BC_POP_P1:
         p1 = *(float **) stackptr;
         EEL_BC_STACK_POP();
-      break;
-      case EEL_BC_POP_P2:
+      EEL_NEXT();
+      case EEL_BC_POP_P2: eel_l_EEL_BC_POP_P2:
         p2 = *(float **) stackptr;
         EEL_BC_STACK_POP();
-      break;
-      case EEL_BC_POP_P3:
+      EEL_NEXT();
+      case EEL_BC_POP_P3: eel_l_EEL_BC_POP_P3:
         p3 = *(float **) stackptr;
         EEL_BC_STACK_POP();
-      break;
-      case EEL_BC_POP_VALUE_TO_ADDR:
+      EEL_NEXT();
+      case EEL_BC_POP_VALUE_TO_ADDR: eel_l_EEL_BC_POP_VALUE_TO_ADDR:
         **(float**)iptr = *(float *)stackptr;
         EEL_BC_STACK_POP();
         iptr += sizeof(void*);
-      break;
-      case EEL_BC_MOVE_STACK:
+      EEL_NEXT();
+      case EEL_BC_MOVE_STACK: eel_l_EEL_BC_MOVE_STACK:
         stackptr += *(int32_t *)iptr;
         iptr += sizeof(int32_t);
-      break;
-      case EEL_BC_STORE_P1_TO_STACK_AT_OFFS:
+      EEL_NEXT();
+      case EEL_BC_STORE_P1_TO_STACK_AT_OFFS: eel_l_EEL_BC_STORE_P1_TO_STACK_AT_OFFS:
         *(void **) (stackptr + *(int32_t *)iptr) = p1;
         iptr += sizeof(int32_t);
-      break;
-      case EEL_BC_MOVE_STACKPTR_TO_P1:
+      EEL_NEXT();
+      case EEL_BC_MOVE_STACKPTR_TO_P1: eel_l_EEL_BC_MOVE_STACKPTR_TO_P1:
         p1 = (float *)stackptr;
-      break;
-      case EEL_BC_MOVE_STACKPTR_TO_P2:
+      EEL_NEXT();
+      case EEL_BC_MOVE_STACKPTR_TO_P2: eel_l_EEL_BC_MOVE_STACKPTR_TO_P2:
         p2 = (float *)stackptr;
-      break;
-      case EEL_BC_MOVE_STACKPTR_TO_P3:
+      EEL_NEXT();
+      case EEL_BC_MOVE_STACKPTR_TO_P3: eel_l_EEL_BC_MOVE_STACKPTR_TO_P3:
         p3 = (float *)stackptr;
-      break;
-      case EEL_BC_SET_P2_FROM_P1:
+      EEL_NEXT();
+      case EEL_BC_SET_P2_FROM_P1: eel_l_EEL_BC_SET_P2_FROM_P1:
         p2=p1;
-      break;
-      case EEL_BC_SET_P3_FROM_P1:
+      EEL_NEXT();
+      case EEL_BC_SET_P3_FROM_P1: eel_l_EEL_BC_SET_P3_FROM_P1:
         p3=p1;
-      break;
-      case EEL_BC_COPY_VALUE_AT_P1_TO_ADDR:
+      EEL_NEXT();
+      case EEL_BC_COPY_VALUE_AT_P1_TO_ADDR: eel_l_EEL_BC_COPY_VALUE_AT_P1_TO_ADDR:
         **(float **)iptr = *p1;
         iptr += sizeof(void*);
-      break;
-      case EEL_BC_SET_P1_FROM_WTP:
+      EEL_NEXT();
+      case EEL_BC_SET_P1_FROM_WTP: eel_l_EEL_BC_SET_P1_FROM_WTP:
         p1 = wtp;
-      break;
-      case EEL_BC_SET_P2_FROM_WTP:
+      EEL_NEXT();
+      case EEL_BC_SET_P2_FROM_WTP: eel_l_EEL_BC_SET_P2_FROM_WTP:
         p2 = wtp;
-      break;
-      case EEL_BC_SET_P3_FROM_WTP:
+      EEL_NEXT();
+      case EEL_BC_SET_P3_FROM_WTP: eel_l_EEL_BC_SET_P3_FROM_WTP:
         p3 = wtp;
-      break;
-      case EEL_BC_POP_FPSTACK_TO_PTR:
+      EEL_NEXT();
+      case EEL_BC_POP_FPSTACK_TO_PTR: eel_l_EEL_BC_POP_FPSTACK_TO_PTR:
         **((float **)iptr) = fp_pop();
         iptr += sizeof(void *);
-      break;
-      case EEL_BC_POP_FPSTACK_TOSTACK:
+      EEL_NEXT();
+      case EEL_BC_POP_FPSTACK_TOSTACK: eel_l_EEL_BC_POP_FPSTACK_TOSTACK:
         EEL_BC_STACK_PUSH(float, fp_pop());
-      break;
-      case EEL_BC_PUSH_VAL_AT_P1_TO_FPSTACK: 
+      EEL_NEXT();
+      case EEL_BC_PUSH_VAL_AT_P1_TO_FPSTACK: eel_l_EEL_BC_PUSH_VAL_AT_P1_TO_FPSTACK: 
         fp_push(*p1);
-      break;
-      case EEL_BC_PUSH_VAL_AT_P2_TO_FPSTACK: 
+      EEL_NEXT();
+      case EEL_BC_PUSH_VAL_AT_P2_TO_FPSTACK: eel_l_EEL_BC_PUSH_VAL_AT_P2_TO_FPSTACK: 
         fp_push(*p2);
-      break;
-      case EEL_BC_PUSH_VAL_AT_P3_TO_FPSTACK: 
+      EEL_NEXT();
+      case EEL_BC_PUSH_VAL_AT_P3_TO_FPSTACK: eel_l_EEL_BC_PUSH_VAL_AT_P3_TO_FPSTACK: 
         fp_push(*p3);
-      break;
-      case EEL_BC_POP_FPSTACK_TO_WTP:
+      EEL_NEXT();
+      case EEL_BC_POP_FPSTACK_TO_WTP: eel_l_EEL_BC_POP_FPSTACK_TO_WTP:
         *wtp++ = fp_pop();
-      break;
-      case EEL_BC_SET_P1_Z:
+      EEL_NEXT();
+      case EEL_BC_SET_P1_Z: eel_l_EEL_BC_SET_P1_Z:
         p1=NULL;
-      break;
-      case EEL_BC_SET_P1_NZ:
+      EEL_NEXT();
+      case EEL_BC_SET_P1_NZ: eel_l_EEL_BC_SET_P1_NZ:
         p1 = EEL_BC_TRUE;
-      break;
-      case EEL_BC_LOOP_LOADCNT:
+      EEL_NEXT();
+      case EEL_BC_LOOP_LOADCNT: eel_l_EEL_BC_LOOP_LOADCNT:
         if ((EEL_BC_STACK_PUSH(int32_t, (int32_t)fp_pop())) < 1)
         {
           EEL_BC_STACK_POP();
@@ -566,8 +680,8 @@ static void GLUE_CALL_CODE(INT_PTR bp, INT_PTR cp, INT_PTR rt)
           iptr += sizeof(GLUE_JMP_TYPE);
           EEL_BC_STACK_PUSH(void *, wtp);
         }
-      break;
-      case EEL_BC_LOOP_END:
+      EEL_NEXT();
+      case EEL_BC_LOOP_END: eel_l_EEL_BC_LOOP_END:
         wtp = *(void **) (stackptr);
         if (--(*(int32_t *)(stackptr+EEL_BC_STACK_POP_SIZE)) <= 0)
         {
@@ -578,14 +692,14 @@ static void GLUE_CALL_CODE(INT_PTR bp, INT_PTR cp, INT_PTR rt)
         {
           iptr += sizeof(GLUE_JMP_TYPE)+*(GLUE_JMP_TYPE *)iptr; // back to the start!
         }
-      break;
-      case EEL_BC_WHILE_SETUP:
+      EEL_NEXT();
+      case EEL_BC_WHILE_SETUP: eel_l_EEL_BC_WHILE_SETUP:
         EEL_BC_STACK_PUSH(int32_t, NSEEL_NATIVE_FLT_MAX_INT);
-      break;
-      case EEL_BC_WHILE_BEGIN:
+      EEL_NEXT();
+      case EEL_BC_WHILE_BEGIN: eel_l_EEL_BC_WHILE_BEGIN:
         EEL_BC_STACK_PUSH(void *, wtp);
-      break;
-      case EEL_BC_WHILE_END:
+      EEL_NEXT();
+      case EEL_BC_WHILE_END: eel_l_EEL_BC_WHILE_END:
         wtp = *(float **) stackptr;
         EEL_BC_STACK_POP();
 		if (--(*(int32_t *)stackptr) <= 0)
@@ -595,8 +709,8 @@ static void GLUE_CALL_CODE(INT_PTR bp, INT_PTR cp, INT_PTR rt)
 		}
 		else
 			iptr += sizeof(GLUE_JMP_TYPE);
-      break;
-      case EEL_BC_WHILE_CHECK_RV:
+      EEL_NEXT();
+      case EEL_BC_WHILE_CHECK_RV: eel_l_EEL_BC_WHILE_CHECK_RV:
         if (p1)
           iptr += sizeof(GLUE_JMP_TYPE)+*(GLUE_JMP_TYPE *)iptr; // loop
         else
@@ -605,220 +719,220 @@ static void GLUE_CALL_CODE(INT_PTR bp, INT_PTR cp, INT_PTR rt)
 			EEL_BC_STACK_POP();
           iptr += sizeof(GLUE_JMP_TYPE);
         }
-      break; 
-      case EEL_BC_BNOT:
+      EEL_NEXT();
+      case EEL_BC_BNOT: eel_l_EEL_BC_BNOT:
         p1 = p1 ? NULL : EEL_BC_TRUE;
-      break;
-      case EEL_BC_BNOTNOT:
+      EEL_NEXT();
+      case EEL_BC_BNOTNOT: eel_l_EEL_BC_BNOTNOT:
         p1 = p1 ? EEL_BC_TRUE : NULL;
-      break;
-      case EEL_BC_EQUAL:
+      EEL_NEXT();
+      case EEL_BC_EQUAL: eel_l_EEL_BC_EQUAL:
         p1 = fabsf(fp_top - fp_top2) < NSEEL_CLOSEFACTOR ? EEL_BC_TRUE : NULL;
         fp_rewind(2);
-      break;
-      case EEL_BC_EQUAL_EXACT:
+      EEL_NEXT();
+      case EEL_BC_EQUAL_EXACT: eel_l_EEL_BC_EQUAL_EXACT:
         p1 = fp_top == fp_top2 ? EEL_BC_TRUE : NULL;
         fp_rewind(2);
-      break;
-      case EEL_BC_NOTEQUAL:
+      EEL_NEXT();
+      case EEL_BC_NOTEQUAL: eel_l_EEL_BC_NOTEQUAL:
         p1 = fabsf(fp_top - fp_top2) >= NSEEL_CLOSEFACTOR ? EEL_BC_TRUE : NULL;
         fp_rewind(2);
-      break;
-      case EEL_BC_NOTEQUAL_EXACT:
+      EEL_NEXT();
+      case EEL_BC_NOTEQUAL_EXACT: eel_l_EEL_BC_NOTEQUAL_EXACT:
         p1 = fp_top != fp_top2 ? EEL_BC_TRUE : NULL;
         fp_rewind(2);
-      break;
-      case EEL_BC_ABOVE:
+      EEL_NEXT();
+      case EEL_BC_ABOVE: eel_l_EEL_BC_ABOVE:
         p1 = fp_top < fp_top2 ? EEL_BC_TRUE : NULL;
         fp_rewind(2);
-      break;
-      case EEL_BC_BELOWEQ:
+      EEL_NEXT();
+      case EEL_BC_BELOWEQ: eel_l_EEL_BC_BELOWEQ:
         p1 = fp_top >= fp_top2 ? EEL_BC_TRUE : NULL;
         fp_rewind(2);
-      break;
-      case EEL_BC_ADD:
+      EEL_NEXT();
+      case EEL_BC_ADD: eel_l_EEL_BC_ADD:
         fp_top2 += fp_top;
         fp_rewind(1);
-      break;
-      case EEL_BC_SUB:
+      EEL_NEXT();
+      case EEL_BC_SUB: eel_l_EEL_BC_SUB:
         fp_top2 -= fp_top;
         fp_rewind(1);
-      break;
-      case EEL_BC_MUL:
+      EEL_NEXT();
+      case EEL_BC_MUL: eel_l_EEL_BC_MUL:
         fp_top2 *= fp_top;
         fp_rewind(1);
-      break;
-      case EEL_BC_DIV:
+      EEL_NEXT();
+      case EEL_BC_DIV: eel_l_EEL_BC_DIV:
         fp_top2 /= fp_top;
         fp_rewind(1);
-      break;
-      case EEL_BC_AND:
+      EEL_NEXT();
+      case EEL_BC_AND: eel_l_EEL_BC_AND:
         fp_top2 = (float) (((int32_t)fp_top) & (int32_t)(fp_top2));
         fp_rewind(1);
-      break;
-      case EEL_BC_OR:
+      EEL_NEXT();
+      case EEL_BC_OR: eel_l_EEL_BC_OR:
         fp_top2 = (float) (((int32_t)fp_top) | (int32_t)(fp_top2));
         fp_rewind(1);
-      break;
-      case EEL_BC_OR0:
+      EEL_NEXT();
+      case EEL_BC_OR0: eel_l_EEL_BC_OR0:
         fp_top = (float) ((int32_t)(fp_top));
-      break;
-      case EEL_BC_XOR:
+      EEL_NEXT();
+      case EEL_BC_XOR: eel_l_EEL_BC_XOR:
         fp_top2 = (float) (((int32_t)fp_top) ^ (int32_t)(fp_top2));
         fp_rewind(1);
-      break;
-      case EEL_BC_ADD_OP:
+      EEL_NEXT();
+      case EEL_BC_ADD_OP: eel_l_EEL_BC_ADD_OP:
         *(p1 = p2) = *p2 + fp_pop();
-      break;
-      case EEL_BC_SUB_OP:
+      EEL_NEXT();
+      case EEL_BC_SUB_OP: eel_l_EEL_BC_SUB_OP:
         *(p1 = p2) = *p2 - fp_pop();
-      break;
-      case EEL_BC_ADD_OP_FAST:
+      EEL_NEXT();
+      case EEL_BC_ADD_OP_FAST: eel_l_EEL_BC_ADD_OP_FAST:
         *(p1 = p2) += fp_pop();        
-      break;
-      case EEL_BC_SUB_OP_FAST:
+      EEL_NEXT();
+      case EEL_BC_SUB_OP_FAST: eel_l_EEL_BC_SUB_OP_FAST:
         *(p1 = p2) -= fp_pop();
-      break;
-      case EEL_BC_MUL_OP:
+      EEL_NEXT();
+      case EEL_BC_MUL_OP: eel_l_EEL_BC_MUL_OP:
         *(p1 = p2) = *p2 * fp_pop();
-      break;
-      case EEL_BC_DIV_OP:
+      EEL_NEXT();
+      case EEL_BC_DIV_OP: eel_l_EEL_BC_DIV_OP:
         *(p1 = p2) = *p2 / fp_pop();
-      break;
-      case EEL_BC_MUL_OP_FAST:
+      EEL_NEXT();
+      case EEL_BC_MUL_OP_FAST: eel_l_EEL_BC_MUL_OP_FAST:
         *(p1 = p2) *= fp_pop();
-      break;
-      case EEL_BC_DIV_OP_FAST:
+      EEL_NEXT();
+      case EEL_BC_DIV_OP_FAST: eel_l_EEL_BC_DIV_OP_FAST:
         *(p1 = p2) /= fp_pop();
-      break;
-      case EEL_BC_AND_OP:
+      EEL_NEXT();
+      case EEL_BC_AND_OP: eel_l_EEL_BC_AND_OP:
         p1 = p2;
         *p2 = (float) (((int32_t)*p2) & (int32_t)fp_pop());
-      break;
-      case EEL_BC_OR_OP:
+      EEL_NEXT();
+      case EEL_BC_OR_OP: eel_l_EEL_BC_OR_OP:
         p1 = p2;
         *p2 = (float) (((int32_t)*p2) | (int32_t)fp_pop());
-      break;
-      case EEL_BC_XOR_OP:
+      EEL_NEXT();
+      case EEL_BC_XOR_OP: eel_l_EEL_BC_XOR_OP:
         p1 = p2;
         *p2 = (float) (((int32_t)*p2) ^ (int32_t)fp_pop());
-      break;
-      case EEL_BC_UMINUS:
+      EEL_NEXT();
+      case EEL_BC_UMINUS: eel_l_EEL_BC_UMINUS:
         fp_top = -fp_top;
-      break;
-      case EEL_BC_ASSIGN:
+      EEL_NEXT();
+      case EEL_BC_ASSIGN: eel_l_EEL_BC_ASSIGN:
         *p2 = *p1;
         p1 = p2;
-      break;
-      case EEL_BC_ASSIGN_FAST:
+      EEL_NEXT();
+      case EEL_BC_ASSIGN_FAST: eel_l_EEL_BC_ASSIGN_FAST:
         *p2 = *p1;
         p1 = p2;
-      break;
-      case EEL_BC_ASSIGN_FAST_FROMFP:
+      EEL_NEXT();
+      case EEL_BC_ASSIGN_FAST_FROMFP: eel_l_EEL_BC_ASSIGN_FAST_FROMFP:
         *p2 = fp_pop();
         p1 = p2;
-      break;
-      case EEL_BC_ASSIGN_FROMFP:
+      EEL_NEXT();
+      case EEL_BC_ASSIGN_FROMFP: eel_l_EEL_BC_ASSIGN_FROMFP:
         *p2 = fp_pop();
         p1 = p2;
-      break;
-      case EEL_BC_MOD:
+      EEL_NEXT();
+      case EEL_BC_MOD: eel_l_EEL_BC_MOD:
         {
           int32_t a = (int32_t) (fp_pop());
           fp_top = a ? (float) ((int32_t)fp_top % a) : 0.0f;
         }
-      break;
-      case EEL_BC_MOD_OP:
+      EEL_NEXT();
+      case EEL_BC_MOD_OP: eel_l_EEL_BC_MOD_OP:
         {
           int32_t a = (int32_t) (fp_pop());
           *p2 = a ? (float) ((int32_t)*p2 % a) : 0.0f;
           p1=p2;
         }
-      break;
-      case EEL_BC_SHR:
+      EEL_NEXT();
+      case EEL_BC_SHR: eel_l_EEL_BC_SHR:
         fp_top2 = (float) (((int32_t)fp_top2) >> (int32_t)fp_top);
         fp_rewind(1);
-      break;
-      case EEL_BC_SHL:
+      EEL_NEXT();
+      case EEL_BC_SHL: eel_l_EEL_BC_SHL:
         fp_top2 = (float) (((int32_t)fp_top2) << (int32_t)fp_top);
         fp_rewind(1);
-      break;
-      case EEL_BC_SQR:
+      EEL_NEXT();
+      case EEL_BC_SQR: eel_l_EEL_BC_SQR:
         fp_top *= fp_top;
-      break;
-      case EEL_BC_MIN:
+      EEL_NEXT();
+      case EEL_BC_MIN: eel_l_EEL_BC_MIN:
         if (*p1 > *p2) p1 = p2;
-      break;
-      case EEL_BC_MAX:
+      EEL_NEXT();
+      case EEL_BC_MAX: eel_l_EEL_BC_MAX:
         if (*p1 < *p2) p1 = p2;
-      break;
-      case EEL_BC_MIN_FP:
+      EEL_NEXT();
+      case EEL_BC_MIN_FP: eel_l_EEL_BC_MIN_FP:
         {
           float a=fp_pop();
           if (a<fp_top) fp_top=a;
         }
-      break;
-      case EEL_BC_MAX_FP:
+      EEL_NEXT();
+      case EEL_BC_MAX_FP: eel_l_EEL_BC_MAX_FP:
         {
           float a=fp_pop();
           if (a>fp_top) fp_top=a;
         }
-      break;
-      case EEL_BC_ABS:
+      EEL_NEXT();
+      case EEL_BC_ABS: eel_l_EEL_BC_ABS:
         fp_top = fabsf(fp_top);
-      break;
-      case EEL_BC_SIGN:
+      EEL_NEXT();
+      case EEL_BC_SIGN: eel_l_EEL_BC_SIGN:
         if (fp_top<0.0f) fp_top=-1.0f;
         else if (fp_top>0.0f) fp_top=1.0f;
-      break;
-      case EEL_BC_INVSQRT:
+      EEL_NEXT();
+      case EEL_BC_INVSQRT: eel_l_EEL_BC_INVSQRT:
         {
           float y = (float)fp_top;
           int32_t i  = 0x5f3759df - ( (* (int32_t *) &y) >> 1 );
           y  = *(float *) &i;
           fp_top  = y * ( 1.5f - ( (fp_top * 0.5f) * y * y ) );
         }
-      break;
-      case EEL_BC_FCALL:
+      EEL_NEXT();
+      case EEL_BC_FCALL: eel_l_EEL_BC_FCALL:
         {
           char *newiptr = *(char **)iptr;
           EEL_BC_STACK_PUSH(void *, (iptr += sizeof(void *)));
           iptr = newiptr;
         }
-      break;
-      case EEL_BC_BOOLTOFP:
+      EEL_NEXT();
+      case EEL_BC_BOOLTOFP: eel_l_EEL_BC_BOOLTOFP:
         fp_push(p1 ? 1.0f : 0.0f);
-      break;
-      case EEL_BC_FPTOBOOL:
+      EEL_NEXT();
+      case EEL_BC_FPTOBOOL: eel_l_EEL_BC_FPTOBOOL:
         p1 = fabsf(fp_pop()) >= NSEEL_CLOSEFACTOR ? EEL_BC_TRUE : NULL;
-      break;
-      case EEL_BC_FPTOBOOL_REV:
+      EEL_NEXT();
+      case EEL_BC_FPTOBOOL_REV: eel_l_EEL_BC_FPTOBOOL_REV:
         p1 = fabsf(fp_pop()) < NSEEL_CLOSEFACTOR ? EEL_BC_TRUE : NULL;
-      break;
-      case EEL_BC_CFUNC_1PDD:
+      EEL_NEXT();
+      case EEL_BC_CFUNC_1PDD: eel_l_EEL_BC_CFUNC_1PDD:
         {
           float (*f)(float) = *(float (**)(float)) iptr;
           fp_top = f(fp_top);
           iptr += sizeof(void *);
         }
-      break;
-      case EEL_BC_CFUNC_2PDD:
+      EEL_NEXT();
+      case EEL_BC_CFUNC_2PDD: eel_l_EEL_BC_CFUNC_2PDD:
         {
           float (*f)(float,float) = *(float (**)(float,float))iptr;
           fp_top2 = f(fp_top2,fp_top);
           fp_rewind(1);
           iptr += sizeof(void *);
         }
-      break;
-      case EEL_BC_CFUNC_2PDDS:
+      EEL_NEXT();
+      case EEL_BC_CFUNC_2PDDS: eel_l_EEL_BC_CFUNC_2PDDS:
         {
           float (*f)(float,float) = *(float (**)(float,float))iptr;
           *p2 = f(*p2,fp_pop());
           p1 = p2;
           iptr += sizeof(void *);
         }
-      break;
-      case EEL_BC_MEGABUF:
+      EEL_NEXT();
+      case EEL_BC_MEGABUF: eel_l_EEL_BC_MEGABUF:
         {
           float v = fp_pop() + NSEEL_CLOSEFACTOR;
           if (v > -1.0f && v < (float)NSEEL_RAM_ITEMSPERBLOCK)
@@ -830,51 +944,52 @@ static void GLUE_CALL_CODE(INT_PTR bp, INT_PTR cp, INT_PTR rt)
             *p1 = 0.0f;
           }
         }
-      break;
-      case EEL_BC_GENERIC1PARM:
+      EEL_NEXT();
+      case EEL_BC_GENERIC1PARM: eel_l_EEL_BC_GENERIC1PARM:
         {
           float *(*f)(void *,float*) = *(float *(**)(void *, float *)) (iptr+sizeof(void *));
           p1 = f(*(void **)iptr,p1);
           iptr += sizeof(void *)*2;
         }
-      break;
-      case EEL_BC_GENERIC2PARM:
+      EEL_NEXT();
+      case EEL_BC_GENERIC2PARM: eel_l_EEL_BC_GENERIC2PARM:
         {
           float *(*f)(void *,float*,float*) = *(float *(**)(void *, float *, float *)) (iptr+sizeof(void *));
           p1 = f(*(void **)iptr,p2, p1);
           iptr += sizeof(void *)*2;
         }
-      break;
-      case EEL_BC_GENERIC3PARM:
+      EEL_NEXT();
+      case EEL_BC_GENERIC3PARM: eel_l_EEL_BC_GENERIC3PARM:
         {
           float *(*f)(void *,float*,float*,float*) = *(float *(**)(void *, float *, float *, float *)) (iptr+sizeof(void *));
           p1 = f(*(void **)iptr,p3, p2, p1);
           iptr += sizeof(void *)*2;
         }
-      break;
-      case EEL_BC_GENERIC1PARM_RETD:
+      EEL_NEXT();
+      case EEL_BC_GENERIC1PARM_RETD: eel_l_EEL_BC_GENERIC1PARM_RETD:
         {
           float (*f)(void *,float*) = *(float (**)(void *, float *)) (iptr+sizeof(void *));
           fp_push(f(*(void **)iptr,p1));
           iptr += sizeof(void *)*2;
         }
-      break;
-      case EEL_BC_GENERIC2PARM_RETD:
+      EEL_NEXT();
+      case EEL_BC_GENERIC2PARM_RETD: eel_l_EEL_BC_GENERIC2PARM_RETD:
         {
           float (*f)(void *,float*,float*) = *(float (**)(void *, float *, float *)) (iptr+sizeof(void *));
           fp_push(f(*(void **)iptr,p2, p1));
           iptr += sizeof(void *)*2;
         }
-      break;
-      case EEL_BC_GENERIC3PARM_RETD:
+      EEL_NEXT();
+      case EEL_BC_GENERIC3PARM_RETD: eel_l_EEL_BC_GENERIC3PARM_RETD:
         {
           float (*f)(void *,float*,float*,float*) = *(float (**)(void *, float *, float *, float *)) (iptr+sizeof(void *));
           fp_push(f(*(void **)iptr,p3, p2, p1));
           iptr += sizeof(void *)*2;
         }
-      break;
+      EEL_NEXT();
     }
   }
+#undef EEL_NEXT
 #undef fp_top
 #undef fp_top2
 #undef fp_pop
