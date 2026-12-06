@@ -265,19 +265,16 @@ static void prepareLib(JamesDSPLib *j, const Setup *s, float *l, float *r)
 	DynamicEqEnable(j);
 }
 
-/* Everything the effect keeps except gainDb, which is only meaningful on the
-   sample that redesigns (the new code does not refresh it in between). */
-static int sameState(const DynamicEq *a, const DynamicEq *b, int atRedesign)
+/* Everything the effect keeps, gainDb included: it carries from one call to
+   the next, and a band that is switched off and back on designs its filter
+   from it. */
+static int sameState(const DynamicEq *a, const DynamicEq *b)
 {
 	if (a->numBands != b->numBands || a->redesign != b->redesign || a->fs != b->fs)
 		return 0;
 	for (int k = 0; k < a->numBands; k++)
-	{
-		DynEqBand x = a->band[k], y = b->band[k];
-		if (!atRedesign) x.gainDb = y.gainDb = 0.0f;
-		if (memcmp(&x, &y, sizeof(x)) != 0)
+		if (memcmp(&a->band[k], &b->band[k], sizeof(DynEqBand)) != 0)
 			return 0;
-	}
 	return 1;
 }
 
@@ -300,13 +297,55 @@ static void runSetup(const Setup *s, int sig)
 		DynamicEqProcess(&gNew, (size_t)n);
 		if (memcmp(refL, newL, n * sizeof(float)) || memcmp(refR, newR, n * sizeof(float)))
 			ok = 0;
-		else if (!sameState(&gRef.dynamicEq, &gNew.dynamicEq, gRef.dynamicEq.redesign == 0))
+		else if (!sameState(&gRef.dynamicEq, &gNew.dynamicEq))
 			ok = 0;
 		pos += n; total += n; blocks++;
 	}
 	samplesRun += total;
 	printf("  %-26s %-20s %s\n", s->name, kSigName[sig], ok ? "identical" : "DIFFERENT");
 	if (!ok) failures++;
+}
+
+/* Bands that are switched off (range 0) and on again between blocks whose
+   length does not line up with the redesign interval. The settings change
+   goes to both copies. After every block the output and all state must match,
+   and since the off band keeps whatever gainDb it had, the filter it gets
+   when it comes back depends on that value being the old one exactly. */
+static void runToggle(int sig)
+{
+	static const int sizes[] = { 240, 441, 100, 37, 1000, 33, 239, 480 };
+	const Setup *s = &kSetups[1];
+	float vals[4][DYNEQ_VALUES_PER_BAND];
+	memcpy(vals, s->vals, sizeof(vals));
+	prepareLib(&gRef, s, refL, refR);
+	prepareLib(&gNew, s, newL, newR);
+	long pos = 0, total = 0;
+	int blocks = 0, outBad = 0, stateBad = 0;
+	while (total < 300000 && !outBad)
+	{
+		const int n = sizes[blocks % (int)(sizeof(sizes) / sizeof(sizes[0]))];
+		/* Band 1 is off for two blocks in five, band 2 for one in three. */
+		const int off1 = (blocks % 5 == 1 || blocks % 5 == 2);
+		const int off2 = (blocks % 3 == 0);
+		vals[1][6] = off1 ? 0.0f : s->vals[1][6];
+		vals[2][6] = off2 ? 0.0f : s->vals[2][6];
+		DynamicEqSetBands(&gRef, &vals[0][0], s->bands);
+		DynamicEqSetBands(&gNew, &vals[0][0], s->bands);
+		makeBlock(sig, pos, n);
+		memcpy(refL, srcL, n * sizeof(float)); memcpy(refR, srcR, n * sizeof(float));
+		memcpy(newL, srcL, n * sizeof(float)); memcpy(newR, srcR, n * sizeof(float));
+		refProcess(&gRef, (size_t)n);
+		DynamicEqProcess(&gNew, (size_t)n);
+		if (memcmp(refL, newL, n * sizeof(float)) || memcmp(refR, newR, n * sizeof(float)))
+			outBad = 1;
+		else if (!sameState(&gRef.dynamicEq, &gNew.dynamicEq))
+			stateBad = 1;
+		pos += n; total += n; blocks++;
+	}
+	samplesRun += total;
+	printf("  %-26s %-20s %s\n", "bands switched off and on", kSigName[sig],
+	       outBad ? "DIFFERENT (output)" : stateBad ? "DIFFERENT (state only)" : "identical");
+	if (outBad || stateBad) failures++;
 }
 
 static double nowNs(void)
@@ -353,6 +392,8 @@ int main(void)
 	for (size_t i = 0; i < sizeof(kSetups) / sizeof(kSetups[0]); i++)
 		for (int sig = 0; sig < SIG_COUNT; sig++)
 			runSetup(&kSetups[i], sig);
+	for (int sig = 0; sig < SIG_COUNT; sig++)
+		runToggle(sig);
 	printf("\n%ld samples per channel compared in total\n", samplesRun);
 	timing();
 	printf("%s\n", failures ? "FAIL" : "PASS");

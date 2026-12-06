@@ -316,6 +316,20 @@ void DynamicEqProcess(JamesDSPLib *jdsp, size_t n)
 			right[i] = dryR + (wetR - dryR) * d->mix;
 		}
 	}
+
+	/* gainDb outlives the call: a band switched off keeps it, and the filter
+	   it gets when it comes back is designed from it. Unless the last sample
+	   was the redesign one, it holds a stale target, so bring it to where the
+	   follower stands now. */
+	if (n > 0 && d->redesign != 0)
+	{
+		for (int k = 0; k < d->numBands; k++)
+		{
+			DynEqBand *b = &d->band[k];
+			if (b->rangeDb != 0.0f)
+				b->gainDb = dynEqTargetDb(b);
+		}
+	}
 }
 
 void DynamicEqEnable(JamesDSPLib *jdsp)
