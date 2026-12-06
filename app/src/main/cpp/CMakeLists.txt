@@ -79,7 +79,8 @@ target_link_libraries( # Specifies the target library.
 # Not linked into the APK: this builds the same DSP core as a HAL audio effect
 # so a Magisk module can install it into /system/lib*/soundfx, which is what
 # makes root mode run this fork's engine rather than the stock one. Excluded
-# from the default build so ordinary APK builds are unaffected.
+# from the default build, and app/build.gradle.kts lists the targets the APK
+# takes, because Gradle would otherwise build and package this one as well.
 # ---------------------------------------------------------------------------
 add_library(
         jamesdsp_hal
