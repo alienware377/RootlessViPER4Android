@@ -779,8 +779,8 @@
     <string name="audio_format_low_latency_on">On. Sound is processed in small blocks to cut the delay. If it crackles, turn this off or raise the buffer size</string>
     <string name="audio_format_delay_title">Measured delay</string>
     <string name="audio_format_delay_idle">Not measured yet. Start processing and play some audio</string>
-    <string name="audio_format_delay_total">About %1$d ms from the app to your ears (capture %2$d ms, output %3$d ms). Output buffer %4$d frames, %5$d dropouts</string>
-    <string name="audio_format_delay_output_only">Output side about %1$d ms. Capture timing is not available with this device or capture method. Output buffer %2$d frames, %3$d dropouts</string>
+    <string name="audio_format_delay_total">At least %1$d ms (capture %2$d ms, output %3$d ms). The part before capture is not counted, so use this to compare on and off. Output buffer %4$d frames, %5$d dropouts</string>
+    <string name="audio_format_delay_output_only">Output side at least %1$d ms. Capture timing is not available with this device or capture method. Output buffer %2$d frames, %3$d dropouts</string>
     <string name="audio_format_optimization_header">Convolver module optimizations</string>
     <string name="audio_format_optimization_refresh">Refresh benchmarking data</string>
     <string name="audio_format_optimization_benchmark">Use benchmarks to optimize performance</string>

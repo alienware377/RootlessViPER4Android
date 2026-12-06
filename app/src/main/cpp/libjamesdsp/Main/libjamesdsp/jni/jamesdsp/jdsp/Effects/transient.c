@@ -48,6 +48,8 @@
    ten or more. Without this the effect behaves like a very slow compressor on
    sustained material, which is precisely what it is meant not to be. */
 #define TRANS_DEADZONE_DB    2.5f
+/* Follower ratio under which the dead zone has certainly not been cleared. */
+#define TRANS_GUARD          1.30f
 
 static float transCoef(float ms, float fs)
 {
@@ -211,8 +213,14 @@ void TransientProcess(JamesDSPLib *jdsp, size_t n)
 				   same level and contributes nothing. */
 				const float fast = b->envAtkFast > 1e-7f ? b->envAtkFast : 1e-7f;
 				const float slow = b->envAtkSlow > 1e-7f ? b->envAtkSlow : 1e-7f;
-				const float d = 20.0f * log10f(fast / slow) - TRANS_DEADZONE_DB;
-				if (d > 0.0f) gainDb += b->attack * d;
+				/* Below TRANS_GUARD the gap cannot clear the dead zone, so the
+				   log is not worth taking. The guard sits well under the
+				   2.5 dB ratio (1.334), so this never decides a close call. */
+				if (fast >= slow * TRANS_GUARD)
+				{
+					const float d = 20.0f * log10f(fast / slow) - TRANS_DEADZONE_DB;
+					if (d > 0.0f) gainDb += b->attack * d;
+				}
 			}
 			if (b->sustain != 0.0f)
 			{
@@ -220,8 +228,11 @@ void TransientProcess(JamesDSPLib *jdsp, size_t n)
 				   after the fast one has dropped - the tail of a note. */
 				const float fast = b->envSusFast > 1e-7f ? b->envSusFast : 1e-7f;
 				const float slow = b->envSusSlow > 1e-7f ? b->envSusSlow : 1e-7f;
-				const float d = 20.0f * log10f(slow / fast) - TRANS_DEADZONE_DB;
-				if (d > 0.0f) gainDb += b->sustain * d;
+				if (slow >= fast * TRANS_GUARD)
+				{
+					const float d = 20.0f * log10f(slow / fast) - TRANS_DEADZONE_DB;
+					if (d > 0.0f) gainDb += b->sustain * d;
+				}
 			}
 
 			if (gainDb > t->rangeDb) gainDb = t->rangeDb;

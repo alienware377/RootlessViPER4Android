@@ -204,6 +204,11 @@ class RootAudioProcessorService : BaseAudioProcessorService(), KoinComponent,
         blockedApps.removeObserver(blockedAppObserver)
         audioManager.unregisterAudioPlaybackCallback(audioPlaybackCallback)
 
+        // Its playback, media session and dump callbacks would otherwise outlive the service and
+        // keep polling and attaching effects with nobody left to process them.
+        sessionDumpManager?.destroy()
+        sessionDumpManager = null
+
         // Notify app about service termination and unregister
         sendLocalBroadcast(Intent(Constants.ACTION_SERVICE_STOPPED))
 
@@ -245,6 +250,8 @@ class RootAudioProcessorService : BaseAudioProcessorService(), KoinComponent,
     private fun setupEnhancedProcessing() {
         app.rootSessionDatabase.clearSessions()
 
+        // Entering this twice must not leave the first manager registered.
+        sessionDumpManager?.destroy()
         sessionDumpManager = RootSessionDumpManager(this)
         sessionDumpManager?.setOnSessionDump(app.rootSessionDatabase::update)
         sessionDumpManager?.setOnDumpMethodChanged(app.rootSessionDatabase::clearSessions)

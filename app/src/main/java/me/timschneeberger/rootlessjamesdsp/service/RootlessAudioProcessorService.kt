@@ -474,7 +474,7 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
                 ACTION_PREFERENCES_UPDATED -> engine.syncWithPreferences()
                 // A head set finished preparing in the background.
                 Constants.ACTION_BINAURAL_SET_READY -> engine.syncWithPreferences(arrayOf(Constants.PREF_BINAURAL))
-                ACTION_SERVICE_RELOAD_LIVEPROG -> engine.syncWithPreferences(arrayOf(Constants.PREF_LIVEPROG, Constants.PREF_LIVEPROG2, Constants.PREF_LIVEPROG3, Constants.PREF_LIVEPROG4))
+                ACTION_SERVICE_RELOAD_LIVEPROG -> engine.reloadLiveprog(intent.getStringExtra(Constants.EXTRA_LIVEPROG_FILE))
                 ACTION_SERVICE_HARD_REBOOT_CORE -> restartRecording()
                 ACTION_SERVICE_SOFT_REBOOT_CORE -> requestAudioRecordRecreation()
             }
@@ -768,7 +768,7 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
         try {
             if (!shizukuCapture)
                 initialSource = PlaybackCaptureSource(
-                    buildCaptureWithFallback(encodingFormat, sampleRate, captureBytes, bufferSizeBytes)
+                    buildCaptureWithFallback(encodingFormat, sampleRate, captureBytes, configuredBufferSize * bytesPerSample)
                 )
             track = buildAudioTrack(encodingFormat, sampleRate, trackBytes, plan != null)
         }
@@ -916,7 +916,7 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
                             }
 
                             // Recreate recorder with new AudioPlaybackRecordingConfiguration
-                            source = PlaybackCaptureSource(buildCaptureWithFallback(encodingFormat, sampleRate, captureBytes, bufferSizeBytes))
+                            source = PlaybackCaptureSource(buildCaptureWithFallback(encodingFormat, sampleRate, captureBytes, configuredBufferSize * bytesPerSample))
                         }
                         Timber.d("Recorder recreated")
                     }

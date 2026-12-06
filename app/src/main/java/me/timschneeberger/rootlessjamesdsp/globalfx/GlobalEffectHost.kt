@@ -179,15 +179,34 @@ class GlobalEffectHost(
 
     // ---- on the effect thread -----------------------------------------------
 
+    /** Everything a plan is made from; the same values always make the same plan. */
+    private data class PlanInputs(
+        val eq: EqInputs,
+        val dynamics: DynamicsInputs,
+        val sampleRate: Int,
+        val frameMs: Float,
+        val autoPreamp: Boolean,
+    )
+
+    private val planMemo = PlanMemo<PlanInputs, DpPlan>()
+
     private fun buildPlan(): DpPlan {
         val audioManager = context.getSystemService<AudioManager>()
         val fs = audioManager?.let { AudioSampleRateDetector.getActiveOutputSampleRate(it) } ?: 48000
-        val frame = GlobalMode.frameMs(context)
-        val n = DpEqFitter.blockSize(frame, fs)
-        val target = EqTargetBuilder.build(
-            GlobalSettingsReader.eqInputs(context), DpEqFitter.binFrequencies(n, fs), fs.toDouble())
-        return DpPlanMapper.map(target, GlobalSettingsReader.dynamicsInputs(context), fs, frame,
-            autoPreamp = GlobalMode.autoPreamp(context))
+        val inputs = PlanInputs(
+            eq = GlobalSettingsReader.eqInputs(context),
+            dynamics = GlobalSettingsReader.dynamicsInputs(context),
+            sampleRate = fs,
+            frameMs = GlobalMode.frameMs(context),
+            autoPreamp = GlobalMode.autoPreamp(context),
+        )
+        // A change on a card global mode does not use leaves all of this as
+        // it was, and then there is nothing to fit.
+        return planMemo.get(inputs) {
+            val n = DpEqFitter.blockSize(inputs.frameMs, fs)
+            val target = EqTargetBuilder.build(inputs.eq, DpEqFitter.binFrequencies(n, fs), fs.toDouble())
+            DpPlanMapper.map(target, inputs.dynamics, fs, inputs.frameMs, autoPreamp = inputs.autoPreamp)
+        }
     }
 
     private fun syncNow() {

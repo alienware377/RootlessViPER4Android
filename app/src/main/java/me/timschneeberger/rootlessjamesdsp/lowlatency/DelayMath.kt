@@ -14,6 +14,13 @@ object DelayMath {
     private const val MIN_MS = -5.0
 
     /**
+     * A frame position that may be a 32 bit count that has wrapped, put on the
+     * same 64 bit count as [reference], a frame count that is within about a
+     * day of it. A position that is already 64 bit comes back unchanged.
+     */
+    fun unwrap(reference: Long, position: Long): Long = reference - (reference - position).toInt()
+
+    /**
      * How long ago the newest frame read from the capture was captured.
      *
      * Frame [capturedFrame] was captured at [capturedAtNs]; [framesRead] frames

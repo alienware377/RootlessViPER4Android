@@ -160,4 +160,42 @@ class QueueGovernorTest {
         }
         assertEquals(0, dropped)
     }
+
+    @Test
+    fun `steady dropouts grow the cushion step by step until they stop`() {
+        val g = governor()
+        var underruns = 0
+        var t = 0L
+        // A dropout every half second, for six seconds. A growth is allowed every
+        // settle period (1.5 s) however many dropouts come in between.
+        while (t < 6000) {
+            t += 500
+            g.onBlock(t, 0, ++underruns, plan.blockFrames, 0, out)
+        }
+        assertEquals(4, g.growCount)
+        assertEquals(plan.startMarginFrames + 4 * plan.stepFrames, g.marginFrames)
+        // They stop: nothing more happens.
+        val settled = g.marginFrames
+        while (t < 20_000) {
+            t += 8
+            g.onBlock(t, g.marginFrames, underruns, plan.blockFrames, 0, out)
+        }
+        assertEquals(settled, g.marginFrames)
+    }
+
+    @Test
+    fun `a stall is not taken as a cushion failure`() {
+        val g = governor()
+        // The thread is away, the track runs dry (dropout counted), then the capture resyncs.
+        g.noteInputSkip(5000)
+        g.onBlock(5008, 0, 1, plan.blockFrames, 900, out)
+        assertEquals(plan.startMarginFrames, g.marginFrames)
+        assertEquals(0, out.silenceFrames)
+        // A dropout right after the resync is still the stall settling.
+        g.onBlock(5016, 0, 2, plan.blockFrames, 900, out)
+        assertEquals(plan.startMarginFrames, g.marginFrames)
+        // A real dropout later grows it as usual.
+        g.onBlock(5008 + QueueGovernor.SETTLE_MS + 10, 0, 3, plan.blockFrames, 0, out)
+        assertEquals(plan.startMarginFrames + plan.stepFrames, g.marginFrames)
+    }
 }

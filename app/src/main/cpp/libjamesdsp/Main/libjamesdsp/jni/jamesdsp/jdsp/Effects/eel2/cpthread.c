@@ -1,5 +1,6 @@
 #include "cpthread.h"
 #include <time.h>
+#include <errno.h>
 #ifdef _WIN32
 // Create thread
 int pthread_create(pthread_t *thread, const pthread_attr_t *attr, void *(*start_routine)(void *), void *arg)
@@ -49,6 +50,13 @@ int pthread_mutex_lock(pthread_mutex_t *mutex)
         return 1;
     EnterCriticalSection(mutex);
     return 0;
+}
+// 0 when taken, EBUSY when another thread holds it
+int pthread_mutex_trylock(pthread_mutex_t *mutex)
+{
+    if (mutex == NULL)
+        return 1;
+    return TryEnterCriticalSection(mutex) ? 0 : EBUSY;
 }
 int pthread_mutex_unlock(pthread_mutex_t *mutex)
 {

@@ -24,6 +24,9 @@
 #include <stdio.h>
 #include <ctype.h>
 #include <float.h>
+#ifndef _WIN32
+#include <sys/mman.h>
+#endif
 #include "eelCommon.h"
 #include "glue_port.h"
 #include <assert.h>
@@ -7817,12 +7820,44 @@ void NSEEL_init_memRegion(NSEEL_VMCTX _ctx)
 		InitRegion_context(ctx->region_context);
 	}
 }
+// The script memory is 64 MiB. It comes from the kernel as zero pages that
+// cost nothing until a script writes to them, and clearing it hands the pages
+// back instead of writing zeros over all of it (which made every slot that was
+// ever compiled cost the full 64 MiB of resident memory).
+static float *ramMap(void)
+{
+	const size_t bytes = (size_t)NSEEL_RAM_ITEMSPERBLOCK * sizeof(float);
+#ifdef _WIN32
+	return (float*)calloc(NSEEL_RAM_ITEMSPERBLOCK, sizeof(float));
+#else
+	void *p = mmap(NULL, bytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+	return p == MAP_FAILED ? NULL : (float*)p;
+#endif
+}
+void NSEEL_VM_clearRam(NSEEL_VMCTX _ctx)
+{
+	compileContext *ctx = (compileContext*)_ctx;
+	if (!ctx || !ctx->ram_state)
+		return;
+	const size_t bytes = (size_t)NSEEL_RAM_ITEMSPERBLOCK * sizeof(float);
+#ifndef _WIN32
+	if (madvise(ctx->ram_state, bytes, MADV_DONTNEED) == 0)
+		return;
+#endif
+	memset(ctx->ram_state, 0, bytes);
+}
 NSEEL_VMCTX NSEEL_VM_alloc() // return a handle
 {
 	// Context
 	compileContext *ctx = (compileContext*)calloc(1, sizeof(compileContext));
 	if (ctx)
 	{
+		ctx->ram_state = ramMap();
+		if (!ctx->ram_state)
+		{
+			free(ctx);
+			return NULL;
+		}
 		ctx->caller_this = ctx;
 		ctx->scanner = ctx;
 		ctx->onString = addStringCallback;
@@ -7851,6 +7886,12 @@ void NSEEL_VM_free(NSEEL_VMCTX _ctx) // free when done with a VM and ALL of its 
 		freeBlocks(&ctx->blocks_head);  // free blocks
 		freeBlocks(&ctx->blocks_head_data);  // free blocks
 		ctx->scanner = 0;
+#ifdef _WIN32
+		free(ctx->ram_state);
+#else
+		if (ctx->ram_state)
+			munmap(ctx->ram_state, (size_t)NSEEL_RAM_ITEMSPERBLOCK * sizeof(float));
+#endif
 		free(ctx);
 	}
 }

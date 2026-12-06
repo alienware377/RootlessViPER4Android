@@ -86,7 +86,7 @@ static int LiveProgLoadCodeSlot(JamesDSPLib *jdsp, int slot, char *codeTextInit,
 	compileContext *ctx = (compileContext*)pg->vm;
 	NSEEL_VM_freevars(pg->vm);
 	NSEEL_init_memRegion(pg->vm);
-	memset(ctx->ram_state, 0, sizeof(ctx->ram_state));
+	NSEEL_VM_clearRam(pg->vm);
 	pg->vmFs = NSEEL_VM_regvar(pg->vm, "srate");
 	*pg->vmFs = jdsp->fs;
 	pg->input1 = NSEEL_VM_regvar(pg->vm, "spl0");

@@ -60,7 +60,9 @@ class PipelineIo(
 
     // Output side
     private var framesWritten = 0L
-    private var headBase = 0
+    // The 32 bit head position, followed as a 64 bit count so a wrap after a day or so is not mistaken for a restart.
+    private var lastHead = 0
+    private var headPlayed = 0L
     private var startPending = false
     private var trackSettleUntilNs = 0L
     private var appliedBufferFrames = 0
@@ -180,6 +182,11 @@ class PipelineIo(
             n = pull(AudioRecord.READ_BLOCKING)
             if (n > 0) framesRead += n / 2
             resyncs++
+            // The frames that overflowed during the stall are gone, so the arrival timing
+            // jumped by the stall, and the stall is what made the track run dry. Neither
+            // says anything about how big the cushion should be.
+            jitter.reset()
+            gov.noteInputSkip(System.nanoTime() / 1_000_000L)
             Timber.d("lowlat: resync after ${away / 1_000_000} ms away, skipped $skippedFrames frames so far")
         }
 
@@ -204,7 +211,8 @@ class PipelineIo(
     private fun beginTrackCount(track: AudioTrack) {
         outputLag.restarted()
         framesWritten = 0
-        headBase = track.playbackHeadPosition
+        lastHead = track.playbackHeadPosition
+        headPlayed = 0
         trackSettleUntilNs = System.nanoTime() + SETTLE_NS
     }
 
@@ -289,14 +297,13 @@ class PipelineIo(
 
     /** Frames in the track that have not been played yet, or -1 when the reading makes no sense. */
     private fun queueLevel(track: AudioTrack): Int {
-        val head = track.playbackHeadPosition.toLong() and 0xFFFFFFFFL
-        var played = head - (headBase.toLong() and 0xFFFFFFFFL)
-        if (played < 0) {
-            // The position started over from zero.
-            headBase = 0
-            played = head
-        }
-        val level = framesWritten - played
+        val head = track.playbackHeadPosition
+        val step = (head - lastHead).toLong() and 0xFFFFFFFFL
+        // Between two readings the head moves forward by a little; a wrap is a small
+        // step too, while a position that started over from zero looks like a huge one.
+        headPlayed = if (step >= 0x80000000L) head.toLong() and 0xFFFFFFFFL else headPlayed + step
+        lastHead = head
+        val level = framesWritten - headPlayed
         return if (level in 0..(trackCapacityFrames.toLong().coerceAtLeast(1) * 2)) level.toInt() else -1
     }
 
@@ -312,11 +319,15 @@ class PipelineIo(
         if (recorder != null && now >= captureSettleUntilNs &&
             recorder.getTimestamp(recordStamp, AudioTimestamp.TIMEBASE_MONOTONIC) == AudioRecord.SUCCESS
         ) {
-            captureMs = DelayMath.captureAgeMs(framesRead, recordStamp.framePosition, recordStamp.nanoTime, now, sampleRate)
+            captureMs = DelayMath.captureAgeMs(
+                framesRead, DelayMath.unwrap(framesRead, recordStamp.framePosition), recordStamp.nanoTime, now, sampleRate
+            )
         }
         var outputMs: Double? = null
         if (now >= trackSettleUntilNs && track.getTimestamp(trackStamp)) {
-            outputMs = RootlessOutputLag.queuedMs(framesWritten, trackStamp.framePosition, trackStamp.nanoTime, now, sampleRate)
+            outputMs = RootlessOutputLag.queuedMs(
+                framesWritten, DelayMath.unwrap(framesWritten, trackStamp.framePosition), trackStamp.nanoTime, now, sampleRate
+            )
         }
         captureMs?.let { captureAvgMs = smooth(captureAvgMs, it) }
         outputMs?.let { outputAvgMs = smooth(outputAvgMs, it) }
