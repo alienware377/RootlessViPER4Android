@@ -25,6 +25,7 @@
 //           will actually see
 //
 // Other modes, for numbers across builds (compile this file against each tree):
+//   convpart_x86 design               how long a curve change or an impulse response load holds the engine lock
 //   convpart_x86 perf                 ns per frame, init 4096 and 128, 240 and 4096 frames
 //   convpart_x86 dump <file> <init> <n>   write output for a fixed signal
 //   convpart_x86 diff <a> <b>         largest absolute difference between two dumps
@@ -316,6 +317,40 @@ static void perf(void)
 				inits[i], ns[j], t[0], t[1], t[1] - t[0]);
 		}
 }
+
+// How long each of these holds the engine lock (they run entirely under it).
+static void design(void)
+{
+	JamesDSPLib *d = make(4096, 48000.0f);
+	long pos = 0;
+	run(d, 240, 8, &pos, 0, 0);
+	double geq = 1e30, fir = 1e30, ir = 1e30;
+	static float imp[96000 * 2];
+	for (int i = 0; i < 96000; i++)
+	{
+		const float e = expf(-(float)i / 24000.0f);
+		imp[2 * i] = e * (float)sin(0.3 * i) * 0.01f;
+		imp[2 * i + 1] = e * (float)sin(0.31 * i) * 0.01f;
+	}
+	for (int rep = 0; rep < 9; rep++)
+	{
+		double t0 = now();
+		ArbitraryResponseEqualizerStringParser(d, rep & 1 ? "GraphicEQ: 100 6; 1000 -3; 8000 2" : "GraphicEQ: 100 -2; 1000 4; 8000 -6");
+		double t1 = now();
+		double f[15], g[15];
+		memcpy(f, FREQ, sizeof(f));
+		for (int i = 0; i < 15; i++) g[i] = ((rep + i) % 7) - 3.0;
+		MultimodalEqualizerAxisInterpolation(d, 0, 0, f, g);
+		double t2 = now();
+		Convolver1DLoadImpulseResponse(d, imp, 2, 96000, 1);
+		double t3 = now();
+		if (t1 - t0 < geq) geq = t1 - t0;
+		if (t2 - t1 < fir) fir = t2 - t1;
+		if (t3 - t2 < ir) ir = t3 - t2;
+	}
+	printf("lock hold (best of 9, x86): graphic EQ curve %.2f ms, FIR EQ curve %.2f ms, 2 s stereo impulse response %.2f ms\n", geq * 1e3, fir * 1e3, ir * 1e3);
+	destroy(d);
+}
 static int dump(const char *path, int initN, int n)
 {
 	const int B = 100;
@@ -356,6 +391,7 @@ int main(int argc, char **argv)
 {
 	JamesDSPGlobalMemoryAllocation();
 	if (argc >= 2 && !strcmp(argv[1], "perf")) { perf(); return 0; }
+	if (argc >= 2 && !strcmp(argv[1], "design")) { design(); return 0; }
 	if (argc >= 5 && !strcmp(argv[1], "dump")) return dump(argv[2], atoi(argv[3]), atoi(argv[4]));
 	if (argc >= 4 && !strcmp(argv[1], "diff")) return diffFiles(argv[2], argv[3]);
 	testNull();
