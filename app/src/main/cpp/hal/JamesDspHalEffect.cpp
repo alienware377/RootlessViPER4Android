@@ -20,12 +20,27 @@
 #include "EffectParams.h"
 
 #include <android/log.h>
+#include <sys/system_properties.h>
 
 #define LOG_TAG "RV4A-HAL"
 #define LOGE(...) __android_log_print(ANDROID_LOG_ERROR, LOG_TAG, __VA_ARGS__)
 #define LOGW(...) __android_log_print(ANDROID_LOG_WARN,  LOG_TAG, __VA_ARGS__)
 #define LOGI(...) __android_log_print(ANDROID_LOG_INFO,  LOG_TAG, __VA_ARGS__)
-#define LOGD(...) __android_log_print(ANDROID_LOG_DEBUG, LOG_TAG, __VA_ARGS__)
+
+/* liblog writes DEBUG lines unless something filters them, and SET_PARAM
+   logs one per call (a full sync is a few hundred) with the effect lock held,
+   the lock the mixer thread waits on. So they stay off unless
+   `setprop log.tag.RV4A-HAL D` (or V) asks for them. The property read is a
+   lookup in shared memory, far cheaper than the write to logd. */
+static bool rv4a_debug_log()
+{
+    char v[PROP_VALUE_MAX];
+    if (__system_property_get("log.tag." LOG_TAG, v) <= 0 &&
+        __system_property_get("persist.log.tag." LOG_TAG, v) <= 0)
+        return false;
+    return v[0] == 'V' || v[0] == 'v' || v[0] == 'D' || v[0] == 'd';
+}
+#define LOGD(...) do { if (rv4a_debug_log()) __android_log_print(ANDROID_LOG_DEBUG, LOG_TAG, __VA_ARGS__); } while (0)
 
 /* Buffers the audio server hands us vary by device and route; the engine sizes
    its internals from the block size given at init, so process in chunks no
