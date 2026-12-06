@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+    Resources that are looked up by name at run time, which the resource
+    shrinker cannot see.
+
+    - Preferences.getDefault builds "default_<key>" for bool, string and
+      integer, and the Liveprog slots and the global mode's ignored rows build
+      "key_..." strings.
+    - Firebase (the full flavour) reads its project values and Crashlytics its
+      build ids with getIdentifier.
+-->
+<resources xmlns:tools="http://schemas.android.com/tools"
+    tools:keep="@bool/default_*,@integer/default_*,@string/default_*,@string/key_*,@string/google_app_id,@string/gcm_defaultSenderId,@string/google_api_key,@string/google_crash_reporting_api_key,@string/google_storage_bucket,@string/default_web_client_id,@string/firebase_database_url,@string/project_id,@string/com_google_firebase_crashlytics_mapping_file_id,@array/com_google_firebase_crashlytics_build_ids_*"
+    tools:shrinkMode="safe" />
