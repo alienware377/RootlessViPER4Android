@@ -622,8 +622,11 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
         }
     }
 
-    private class ShizukuPipeSource(pipe: ParcelFileDescriptor) : CaptureSource {
-        private val reader = PcmPipeReader(ParcelFileDescriptor.AutoCloseInputStream(pipe))
+    private class ShizukuPipeSource(pipe: ParcelFileDescriptor, minBacklogFrames: Int) : CaptureSource {
+        private val reader = PcmPipeReader(
+            ParcelFileDescriptor.AutoCloseInputStream(pipe),
+            minBacklogFrames = minBacklogFrames
+        )
         override val keepsReadingWhileIdle = true
         private var loggedSkips = 0
         private var lastLogMs = 0L
@@ -971,7 +974,9 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
             stallTimeoutMs = SHIZUKU_STALL_TIMEOUT_MS,
             usages = ShizukuCaptureUserService.Request.DEFAULT_USAGES,
         )
-        return ShizukuPipeSource(client.start(request, uids))
+        // Bursts of up to a submix period (about 1024 frames) are normal; only
+        // a backlog of well over that is a delay worth skipping
+        return ShizukuPipeSource(client.start(request, uids), sampleRate * SHIZUKU_MIN_BACKLOG_MS / 1000)
     }
 
     /** Drops the route and removes the helper. Safe to call more than once. */
@@ -1177,6 +1182,8 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
         /** How long the app may leave the pipe full before the helper drops the route. */
         private const val SHIZUKU_STALL_TIMEOUT_MS = 1500L
         private const val SKIP_LOG_INTERVAL_MS = 10_000L
+        /** Backlog the pipe reader leaves alone, in milliseconds of audio. */
+        private const val SHIZUKU_MIN_BACKLOG_MS = 120
 
         /** True while this service runs (or is starting) a Shizuku capture. For the notification. */
         @Volatile

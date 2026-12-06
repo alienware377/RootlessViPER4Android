@@ -33,6 +33,14 @@ import java.nio.ShortBuffer
 class PcmPipeReader(
     private val input: InputStream,
     private val order: ByteOrder = ByteOrder.nativeOrder(),
+    /**
+     * Never treat less than this many frames of backlog as being behind. The
+     * helper writes in bursts (at least 256 frames per write, and the submix
+     * hands out periods of about 1024 frames), which for a small processing
+     * block is many blocks at once. Counting blocks alone would throw away
+     * most of every burst.
+     */
+    private val minBacklogFrames: Int = 0,
 ) {
     /** Frames dropped to catch up with live audio, over the life of this reader. */
     @Volatile
@@ -62,7 +70,7 @@ class PcmPipeReader(
     /** Drops old audio if far more than one block is waiting. [frameBytes] is one stereo frame. */
     private fun trimBacklog(blockBytes: Int, frameBytes: Int) {
         val waiting = try { input.available() } catch (e: IOException) { return }
-        var left = backlogToDiscard(waiting, blockBytes, frameBytes)
+        var left = backlogToDiscard(waiting, blockBytes, frameBytes, minBacklogFrames.toLong() * frameBytes)
         if (left <= 0) return
         val dropped = left
         // Not blocking: the bytes are already in the pipe. The scratch array is
@@ -128,18 +136,21 @@ class PcmPipeReader(
         /**
          * How many bytes to drop, given [available] bytes waiting in the pipe
          * and a read of [blockBytes] about to take its share. Nothing while
-         * the backlog (what waits beyond that read) is within
-         * [MAX_BACKLOG_BLOCKS] blocks. Past that, enough is dropped to leave
-         * one block of backlog, so the catch-up is a rare, single skip rather
-         * than a nibble on every read. Always a whole number of frames, so
-         * the stereo pairs stay together.
+         * the backlog (what waits beyond that read) is within the larger of
+         * [MAX_BACKLOG_BLOCKS] blocks and [minBacklogBytes]. Past that, enough
+         * is dropped to leave the larger of one block and half of
+         * [minBacklogBytes], so the catch-up is a rare, single skip rather
+         * than a nibble every time drift crosses the line. Always a whole
+         * number of frames, so the stereo pairs stay together.
          */
-        fun backlogToDiscard(available: Int, blockBytes: Int, frameBytes: Int): Int {
+        fun backlogToDiscard(available: Int, blockBytes: Int, frameBytes: Int, minBacklogBytes: Long = 0): Int {
             if (blockBytes <= 0 || frameBytes <= 0) return 0
-            val backlog = available - blockBytes
-            if (backlog <= MAX_BACKLOG_BLOCKS.toLong() * blockBytes) return 0
-            val excess = backlog - blockBytes
-            return excess - excess % frameBytes
+            val backlog = available.toLong() - blockBytes
+            val limit = maxOf(MAX_BACKLOG_BLOCKS.toLong() * blockBytes, minBacklogBytes)
+            if (backlog <= limit) return 0
+            val keep = maxOf(blockBytes.toLong(), minBacklogBytes / 2)
+            val excess = backlog - keep
+            return (excess - excess % frameBytes).toInt()
         }
     }
 }
