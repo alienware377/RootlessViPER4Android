@@ -4,6 +4,8 @@ import android.content.Context
 import android.content.SharedPreferences
 import android.net.Uri
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.provider.OpenableColumns
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.lifecycle.lifecycleScope
@@ -21,7 +23,6 @@ import me.timschneeberger.rootlessjamesdsp.api.AutoEqDataClient
 import me.timschneeberger.rootlessjamesdsp.api.SquigClient
 import me.timschneeberger.rootlessjamesdsp.contract.AutoEqPick
 import me.timschneeberger.rootlessjamesdsp.contract.AutoEqPickContract
-import me.timschneeberger.rootlessjamesdsp.matcheq.AutoEqIndex
 import me.timschneeberger.rootlessjamesdsp.matcheq.AutoEqTarget
 import me.timschneeberger.rootlessjamesdsp.matcheq.AutoEqTargets
 import me.timschneeberger.rootlessjamesdsp.matcheq.CurveParser
@@ -67,6 +68,10 @@ class MatchEqFragment : PreferenceFragmentCompat() {
             uri?.let { loadTargetFile(it) }
         }
 
+    // Several keys change in one edit; refresh once after the last of them.
+    private val handler = Handler(Looper.getMainLooper())
+    private val refreshLater = Runnable { refresh() }
+
     private val listener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
         if (key == null) return@OnSharedPreferenceChangeListener
         when (key) {
@@ -77,7 +82,10 @@ class MatchEqFragment : PreferenceFragmentCompat() {
             getString(R.string.key_matcheq_target),
             getString(R.string.key_matcheq_target_name),
             getString(R.string.key_matcheq_target_squig_name),
-            getString(R.string.key_matcheq_squig_db) -> refresh()
+            getString(R.string.key_matcheq_squig_db) -> {
+                handler.removeCallbacks(refreshLater)
+                handler.post(refreshLater)
+            }
             getString(R.string.key_matcheq_bass) ->
                 findPreference<MaterialSeekbarPreference>(key)?.setValue(
                     MatchEqStore.prefs(requireContext()).getFloat(key, 0f))
@@ -120,11 +128,13 @@ class MatchEqFragment : PreferenceFragmentCompat() {
     override fun onResume() {
         super.onResume()
         MatchEqStore.prefs(requireContext()).registerOnSharedPreferenceChangeListener(listener)
+        handler.removeCallbacks(refreshLater)
         refresh()
     }
 
     override fun onPause() {
         MatchEqStore.prefs(requireContext()).unregisterOnSharedPreferenceChangeListener(listener)
+        handler.removeCallbacks(refreshLater)
         super.onPause()
     }
 
@@ -259,7 +269,7 @@ class MatchEqFragment : PreferenceFragmentCompat() {
         }
         busy {
             val commit = client.commit()
-            val entry = AutoEqIndex.find(client.index(commit), name, pick.source)
+            val entry = client.find(commit, name, pick.source)
             if (entry == null) {
                 withContext(Dispatchers.Main) { host?.message(getString(R.string.matcheq_not_in_index)) }
                 return@busy

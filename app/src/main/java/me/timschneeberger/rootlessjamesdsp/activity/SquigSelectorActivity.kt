@@ -24,6 +24,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
@@ -184,7 +185,7 @@ class SquigSelectorActivity : BaseActivity() {
         val snapshot = scope().mapNotNull { db -> books[db]?.let { db to it } }
         searchJob = lifecycleScope.launch {
             delay(120)
-            val hits = withContext(Dispatchers.Default) { Squig.search(snapshot, q) }
+            val hits = withContext(Dispatchers.Default) { Squig.search(snapshot, q) { ensureActive() } }
             adapter.hits = hits
             adapter.notifyDataSetChanged()
             binding.resultList.scrollToPosition(0)
