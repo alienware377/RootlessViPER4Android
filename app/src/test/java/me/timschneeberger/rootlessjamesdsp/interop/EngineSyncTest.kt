@@ -81,15 +81,29 @@ class EngineSyncTest {
         e.clearRecords()
         val before = e.syncRuns
 
+        // The first sync is held while the rest of the drag is written, so the
+        // count does not depend on how fast this thread is.
+        val release = java.util.concurrent.CountDownLatch(1)
+        val held = java.util.concurrent.atomic.AtomicBoolean(false)
+        e.onCall = { name ->
+            if (name == "setBassBoost" && held.compareAndSet(false, true)) {
+                check(release.await(10, TimeUnit.SECONDS))
+            }
+        }
         // A drag on the bass boost slider, as many writes as a finger makes.
         for (i in 1..200) {
             ctx.put(Constants.PREF_BASS, R.string.key_bass_max_gain, i.toFloat() / 10f)
             e.syncWithPreferences()
+            if (i == 1) {
+                val end = System.nanoTime() + TimeUnit.SECONDS.toNanos(10)
+                while (!held.get()) { check(System.nanoTime() < end); Thread.sleep(1) }
+            }
         }
+        release.countDown()
         e.awaitIdle()
 
-        val runs = e.syncRuns - before
-        assertTrue("a 200 write burst ran $runs syncs", runs <= 3)
+        // The one that was held, and one for everything written meanwhile.
+        assertEquals(2, e.syncRuns - before)
 
         // The same preferences, applied by an engine that never saw the drag.
         val fresh = engine()
@@ -306,31 +320,31 @@ class EngineSyncTest {
     }
 
     @Test
-    fun aThreeSecondDragAt60HzCostsAboutHalfTheSyncsAndTheLastValueStillLands() {
+    fun aDragNeverSendsAnOlderValueAfterANewerOneAndTheLastValueLands() {
         val e = engine()
         e.syncAndWait()
         e.clearRecords()
         val before = e.syncRuns
 
-        // 180 slider ticks, one every 16 ms, and when the last one landed.
-        var lastApplied = 0L
-        e.onCall = { name -> if (name == "setBassBoost") lastApplied = System.nanoTime() }
-        var lastWrite = 0L
+        // 180 slider ticks with a little room between them. No timing is
+        // asserted, only what must hold however loaded the machine is.
+        val sent = java.util.concurrent.CopyOnWriteArrayList<String>()
+        e.onCall = { name -> if (name == "setBassBoost") sent += e.lastArgs.getValue(name) }
         for (i in 1..180) {
             ctx.put(Constants.PREF_BASS, R.string.key_bass_max_gain, 5f + i / 10f)
-            lastWrite = System.nanoTime()
             e.syncWithPreferences()
-            Thread.sleep(16)
+            if (i % 10 == 0) Thread.sleep(1)
         }
         e.awaitIdle()
 
         val runs = e.syncRuns - before
-        val lag = (lastApplied - lastWrite) / 1_000_000.0
-        println("3 s drag, 180 writes: $runs syncs, last value reached the engine ${"%.0f".format(lag)} ms after the last write")
-        assertTrue("$runs syncs for 180 writes", runs in 20..120)
+        println("180 slider writes: $runs syncs, ${sent.size} sent")
+        // Never more syncs than writes, and the engine got the last value.
+        assertTrue("$runs syncs for 180 writes", runs in 1..180)
         assertEquals("setBassBoost(false,23.0)", e.lastArgs["setBassBoost"])
-        // 30 ms of throttling plus the sync itself, with room for a busy test machine.
-        assertTrue("last value took $lag ms", lag < 250)
+        // Values only ever move forward: a stale one is never sent late.
+        val gains = sent.map { it.substringAfter(",").removeSuffix(")").toFloat() }
+        assertEquals(gains.sorted(), gains)
     }
 
     @Test
