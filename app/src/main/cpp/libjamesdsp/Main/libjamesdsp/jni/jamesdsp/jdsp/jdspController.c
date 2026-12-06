@@ -1088,6 +1088,11 @@ uint32_t RingBufferingStereo(RingBuffer *fifo[2], const float *buffer1, const fl
 	}
 	return lenOut;
 }
+/* Taps per phase of the rate converters. JamesDSPInit used 64 and
+   JamesDSPSetSampleRate 32, so a stream got a different filter, and a different
+   CPU cost, depending on how the engine reached its rate. Both apps create the
+   engine at 48 kHz and move it, so 32 is what has always run on devices. */
+#define JDSP_ASRC_TAPS 32
 void InitIntegerASRCHandler(IntegerASRCHandler *asrc, unsigned long long workingFs, unsigned long long inFs, unsigned int polyphaseFIRTaps, char minphase, SRCResampler *inst1, SRCResampler *inst2)
 {
 	double ratio = (double)workingFs / (double)inFs;
@@ -1665,7 +1670,7 @@ void JamesDSPInit(JamesDSPLib *jdsp, int n, float sample_rate)
 	jdsp->processInt24PackedDeinterleaved = pintp24;
 	jdsp->processInternal = JamesDSPProcessCheckBenchmarkReady;
 	//
-	const unsigned int asrc_taps = 64;
+	const unsigned int asrc_taps = JDSP_ASRC_TAPS;
 	char isminphase = 1;
 	if (sample_rate < 44100.0f || sample_rate > 48000.0f)
 	{
@@ -1937,7 +1942,7 @@ void JamesDSPSetSampleRate(JamesDSPLib *jdsp, float new_sample_rate, int forceRe
 		FreeIntegerASRCHandler(&jdsp->asrc[0]);
 		FreeIntegerASRCHandler(&jdsp->asrc[1]);
 	}
-	const unsigned int asrc_taps = 32;
+	const unsigned int asrc_taps = JDSP_ASRC_TAPS;
 	char isminphase = 1;
 	if (new_sample_rate < 44100.0f || new_sample_rate > 48000.0f)
 	{
