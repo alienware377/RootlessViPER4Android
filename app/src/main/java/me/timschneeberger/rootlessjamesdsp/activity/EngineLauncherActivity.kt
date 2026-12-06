@@ -23,6 +23,8 @@ import me.timschneeberger.rootlessjamesdsp.utils.SdkCheck
 import me.timschneeberger.rootlessjamesdsp.utils.extensions.ContextExtensions.registerLocalReceiver
 import me.timschneeberger.rootlessjamesdsp.utils.extensions.ContextExtensions.toast
 import me.timschneeberger.rootlessjamesdsp.utils.extensions.ContextExtensions.unregisterLocalReceiver
+import me.timschneeberger.rootlessjamesdsp.utils.extensions.PermissionExtensions.hasProjectMediaAppOp
+import me.timschneeberger.rootlessjamesdsp.utils.notifications.ServiceNotificationHelper
 import me.timschneeberger.rootlessjamesdsp.utils.isRoot
 import me.timschneeberger.rootlessjamesdsp.utils.sdkAbove
 import timber.log.Timber
@@ -41,6 +43,7 @@ class EngineLauncherActivity : BaseActivity() {
     private lateinit var capturePermissionLauncher: ActivityResultLauncher<Intent>
     private val handler = Handler(Looper.getMainLooper())
     private var waitingForShizuku = false
+    private val silentStart by lazy { intent.getBooleanExtra(EXTRA_SILENT_START, false) }
 
     override val disableAppTheme: Boolean = true
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -88,9 +91,7 @@ class EngineLauncherActivity : BaseActivity() {
                     ShizukuCapturePolicy.StartAction.UseStandard -> startStandard()
                     ShizukuCapturePolicy.StartAction.FallBackToStandard -> {
                         Timber.i("Shizuku capture unavailable ($state), using screen capture")
-                        toast(getString(R.string.capture_shizuku_failed_fallback_toast,
-                            ShizukuCapture.describe(this, state)))
-                        startStandard()
+                        fallBackToStandard(ShizukuCapture.describe(this, state))
                     }
                     ShizukuCapturePolicy.StartAction.GiveUp -> {
                         toast(getString(R.string.capture_shizuku_failed_toast,
@@ -105,6 +106,26 @@ class EngineLauncherActivity : BaseActivity() {
     override fun onDestroy() {
         stopWaiting()
         super.onDestroy()
+    }
+
+    /** True when screen capture can start without a consent dialog. */
+    private fun hasSilentStandardRoute() =
+        (app.mediaProjectionStartIntent != null && !SdkCheck.isUpsideDownCake) || hasProjectMediaAppOp()
+
+    /**
+     * Shizuku did not work out. A start nobody is watching (a device profile
+     * switching processing on) must not turn into a consent dialog out of
+     * nowhere, so without a silent route it leaves a notification instead.
+     */
+    private fun fallBackToStandard(reason: String) {
+        if (silentStart && !hasSilentStandardRoute()) {
+            Timber.w("Silent start: Shizuku failed ($reason) and screen capture would need a prompt")
+            ServiceNotificationHelper.pushShizukuCaptureLostNotification(this, reason)
+            finish()
+            return
+        }
+        toast(getString(R.string.capture_shizuku_failed_fallback_toast, reason))
+        startStandard()
     }
 
     private fun startStandard() {
@@ -165,8 +186,7 @@ class EngineLauncherActivity : BaseActivity() {
                         ShizukuCapture.fallbackAllowed()
                     )
                     if (action == ShizukuCapturePolicy.LossAction.FallBackToStandard) {
-                        toast(getString(R.string.capture_shizuku_failed_fallback_toast, reason))
-                        startStandard()
+                        fallBackToStandard(reason)
                     }
                     else {
                         toast(getString(R.string.capture_shizuku_failed_toast, reason))
@@ -180,6 +200,9 @@ class EngineLauncherActivity : BaseActivity() {
     companion object {
         /** Skip Shizuku, go straight to the screen capture prompt. */
         const val EXTRA_FORCE_STANDARD_CAPTURE = "forceStandardCapture"
+
+        /** Nobody is watching: never fall back to a consent dialog. */
+        const val EXTRA_SILENT_START = "silentStart"
 
         private const val BINDER_WAIT_MS = 1500L
         private const val RESULT_TIMEOUT_MS = 15000L
