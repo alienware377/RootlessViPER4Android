@@ -30,19 +30,23 @@ class AudioServiceDumpProvider : ISessionDumpProvider {
         packageOf: (Int) -> String?,
         flingerRefs: () -> List<AudioFlingerServiceDumpUtils.Dataset>?
     ): AudioServiceDump {
-        val sidPidLookupMap = mutableMapOf<Int /* pid */, Int /* sid */>()
-        val globalSessionRefs = flingerRefs()
-        globalSessionRefs?.forEach {
-            if(sidPidLookupMap.contains(it.pid))
-            {
-                Timber.w("SID/PID map: Duplicated PID (pid=${it.pid}; sid=${it.sid})")
-            }
-            else
-            {
-                Timber.d("SID/PID map: AudioFlinger: pid=${it.pid}; sid=${it.sid}")
-            }
+        // Only the older Android versions leave the session id out of this dump. The flinger
+        // dump that fills the gap is a second system call, so it is read when a line needs it.
+        val sidPidLookupMap by lazy {
+            val map = mutableMapOf<Int /* pid */, Int /* sid */>()
+            flingerRefs()?.forEach {
+                if(map.contains(it.pid))
+                {
+                    Timber.w("SID/PID map: Duplicated PID (pid=${it.pid}; sid=${it.sid})")
+                }
+                else
+                {
+                    Timber.d("SID/PID map: AudioFlinger: pid=${it.pid}; sid=${it.sid}")
+                }
 
-            sidPidLookupMap[it.pid] = it.sid
+                map[it.pid] = it.sid
+            }
+            map
         }
 
         val sessions = hashMapOf<Int, AudioSessionDumpEntry>()

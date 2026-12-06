@@ -213,6 +213,28 @@ class DumpParsersTest {
     }
 
     @Test
+    fun flingerIsOnlyReadWhenALineHasNoSessionId() {
+        val provider = AudioServiceDumpProvider()
+        val refs = AudioFlingerServiceDumpUtils.process(flinger29)
+        var reads = 0
+        val read = { reads++; refs }
+
+        provider.parse(audio31, packageOf, read)       // Android 12 and later: ids are in the dump
+        provider.parse(audioNone, packageOf, read)     // nothing playing
+        provider.parse("", packageOf, read)
+        assertEquals(0, reads)
+
+        provider.parse(audio30, packageOf, read)       // Android 11: ids come from the flinger
+        assertEquals(1, reads)
+        provider.parse(audio29, packageOf, read)
+        assertEquals(2, reads)
+
+        // A mixed dump asks once, however many lines need it.
+        provider.parse(audio30 + audio30, packageOf, read)
+        assertEquals(3, reads)
+    }
+
+    @Test
     fun flingerTableParserMatchesTheOldOne() {
         for ((i, d) in flingerDumps.withIndex()) {
             val expected = legacyFlinger(d)
