@@ -208,6 +208,16 @@ android {
         noCompress += "packed"
     }
 
+    packaging {
+        jniLibs {
+            // The libraries are deflated in the APK and unpacked for the device's
+            // own ABI on install. The one universal APK carries four ABIs, and
+            // stored (the default from Android 10) every one of them would sit in
+            // the download and on the phone although only one is ever loaded.
+            useLegacyPackaging = true
+        }
+    }
+
     buildFeatures {
         viewBinding = true
         // The Shizuku capture helper talks to the app over a binder interface
