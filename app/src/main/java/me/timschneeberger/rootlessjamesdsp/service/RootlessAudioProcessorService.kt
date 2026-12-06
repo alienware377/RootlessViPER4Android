@@ -127,7 +127,11 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
 
     // Saves the processed audio to a file while the user has a recording going
     private val recording by lazy {
-        ProcessedRecording(this) { scheduleStatusNotification() }
+        ProcessedRecording(this) {
+            scheduleStatusNotification()
+            // A sleeping idle wait has to see a recording start or end
+            idleGate.poke()
+        }
     }
 
     // The status notification follows the session list, which changes in bursts
@@ -927,7 +931,7 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
                     // plays it, so "no known session" (a player the session list
                     // has not caught up with, or one it ignores) would swallow
                     // real audio. The silence gate below saves the work instead.
-                    if(isProcessorIdle && suspendOnIdle && !src.keepsReadingWhileIdle)
+                    if(isProcessorIdle && SilenceGate.maySkipSilence(suspendOnIdle, RecordingState.isActive) && !src.keepsReadingWhileIdle)
                     {
                         if(track.state == AudioTrack.STATE_INITIALIZED &&
                             track.playState != AudioTrack.PLAYSTATE_STOPPED)
@@ -938,7 +942,8 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
                         // thread is told to stop (an interrupt ends the wait too)
                         try {
                             idleGate.awaitWhile {
-                                isProcessorIdle && suspendOnIdle && !recreateRecorderRequested &&
+                                isProcessorIdle && SilenceGate.maySkipSilence(suspendOnIdle, RecordingState.isActive) &&
+                                        !recreateRecorderRequested &&
                                         !stop.requested && !isProcessorDisposing
                             }
                         }
@@ -963,7 +968,7 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
                         // A short read only fills part of the buffer; the rest must not
                         // replay what the block before left there
                         shortBuffer.fill(0, readGuard.validSamples, shortBuffer.size)
-                        var silent = suspendOnIdle
+                        var silent = SilenceGate.maySkipSilence(suspendOnIdle, RecordingState.isActive)
                         if (silent) {
                             for (v in shortBuffer) if (v.toInt() != 0) { silent = false; break }
                         }
@@ -978,7 +983,7 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
                     else {
                         if (!hasAudio(src.read(floatBuffer, pipe), floatBuffer.size)) continue
                         floatBuffer.fill(0f, readGuard.validSamples, floatBuffer.size)
-                        var silent = suspendOnIdle
+                        var silent = SilenceGate.maySkipSilence(suspendOnIdle, RecordingState.isActive)
                         if (silent) {
                             for (v in floatBuffer) if (v > 1e-7f || v < -1e-7f) { silent = false; break }
                         }

@@ -20,6 +20,16 @@ internal class SilenceGate(private val thresholdSecs: Double = 20.0) {
 
     companion object {
         /**
+         * Whether silent stretches may be skipped (gated or idle-suspended)
+         * at all. A recording is fed from the output step, so a skipped
+         * stretch would be missing from the file and a 60 second pause would
+         * save as 20 seconds. While one is running the loop keeps going and
+         * the silence is recorded as silence.
+         */
+        fun maySkipSilence(suspendOnIdle: Boolean, recordingActive: Boolean): Boolean =
+            suspendOnIdle && !recordingActive
+
+        /**
          * Whether the loop may start the output track again at the top of a
          * pass. A gated track was stopped on purpose and has nothing queued;
          * starting it here would only make it underrun until real audio

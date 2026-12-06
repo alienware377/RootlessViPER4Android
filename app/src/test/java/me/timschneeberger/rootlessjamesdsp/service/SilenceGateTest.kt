@@ -34,4 +34,12 @@ class SilenceGateTest {
         assertTrue(SilenceGate.mayStartTrack(gated = false, trackPlaying = false))
         assertFalse(SilenceGate.mayStartTrack(gated = false, trackPlaying = true))
     }
+
+    @Test
+    fun `silence is only skipped when power saving is on and nothing is being recorded`() {
+        assertTrue(SilenceGate.maySkipSilence(suspendOnIdle = true, recordingActive = false))
+        assertFalse(SilenceGate.maySkipSilence(suspendOnIdle = true, recordingActive = true))
+        assertFalse(SilenceGate.maySkipSilence(suspendOnIdle = false, recordingActive = false))
+        assertFalse(SilenceGate.maySkipSilence(suspendOnIdle = false, recordingActive = true))
+    }
 }
