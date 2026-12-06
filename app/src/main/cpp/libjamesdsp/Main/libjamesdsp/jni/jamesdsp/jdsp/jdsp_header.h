@@ -1503,6 +1503,9 @@ typedef struct dspsys
 	// User-defined processing order
 	int chainOrder[JDSP_EFX_MAX];
 	int chainCount;
+	// The audio thread's copy of the order for the block it runs (see jdspChainSnapshot)
+	int chainCache[JDSP_EFX_MAX];
+	int chainCacheCount, chainCacheValid;
 	// Arbitrary magnitude response
 	int arbitraryMagEnabled, arbMagForceRefresh;
 	arbitraryMagnitude arbMag;
