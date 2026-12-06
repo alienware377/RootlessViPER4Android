@@ -60,6 +60,32 @@ static void expect(const char *name, const char *src, float el, float er)
 	CHECK(ok && okl && okr, "%s: got %g %g, wanted %g %g", name, l, r, el, er);
 }
 
+// Loads `first`, runs it, then loads `second` into the same slot and checks the last frame of that.
+static void expectAfter(const char *name, const char *first, const char *second, float el, float er)
+{
+	printf("RUN %s\n", name);
+	fflush(stdout);
+	JamesDSPLib *d = (JamesDSPLib *)calloc(1, sizeof(JamesDSPLib));
+	JamesDSPInit(d, 128, 48000);
+	LiveProgEnableSlot(d, 0);
+	float in[128], out[128];
+	for (int i = 0; i < 64; i++) { in[2 * i] = 0.5f; in[2 * i + 1] = 0.25f; }
+	char *s1 = strdup(first);
+	int rc1 = LiveProgStringParserSlot(d, 0, s1);
+	free(s1);
+	d->processFloatMultiplexd(d, in, out, 64);
+	char *s2 = strdup(second);
+	int rc2 = LiveProgStringParserSlot(d, 0, s2);
+	free(s2);
+	for (int b = 0; b < 3; b++)
+		d->processFloatMultiplexd(d, in, out, 64);
+	float l = out[126], r = out[127];
+	JamesDSPFree(d);
+	free(d);
+	CHECK(rc1 == 1 && rc2 == 1 && fabsf(l - el) < 1e-6f && fabsf(r - er) < 1e-6f,
+		"%s: got %g %g, wanted %g %g", name, l, r, el, er);
+}
+
 int main(int argc, char **argv)
 {
 	JamesDSPGlobalMemoryAllocation();
@@ -108,6 +134,10 @@ int main(int argc, char **argv)
 		"@init\nx = 16777000;\n@sample\nfft(x, 1024); fft_real(x, 32768); spl0 = 0.375; spl1 = 0.5;\n", 0.375f, 0.5f);
 	expect("matrix and filter helpers from outside the memory",
 		"@init\nx = 3000000000; z = 0;\n@sample\nt = det(x, 3, 3); transpose(x, 2, 2, x); inv(x, 2, 2, x); spl0 = 0.25; spl1 = 0.5;\n", 0.25f, 0.5f);
+
+	expectAfter("scratch floats are clean after a reload",
+		"@init\nx = 3000000000; m = 100; m[0] = 1; m[1] = 2; m[2] = 3; m[3] = 4;\ntranspose(m, 2, 2, x);\n@sample\nspl0 = 0.5; spl1 = 0.5;\n",
+		"@init\nx = 3000000000;\n@sample\nspl0 = det(x, 2, 2) == 0 ? 0.25 : 0.1; spl1 = 0.5;\n", 0.25f, 0.5f);
 
 	printf("== handles ==\n");
 	expect("convolver handle that does not exist",

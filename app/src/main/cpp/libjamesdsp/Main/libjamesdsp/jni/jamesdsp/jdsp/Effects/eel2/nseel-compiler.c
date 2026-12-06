@@ -7915,7 +7915,9 @@ void NSEEL_VM_clearRam(NSEEL_VMCTX _ctx)
 	compileContext *ctx = (compileContext*)_ctx;
 	if (!ctx || !ctx->ram_state)
 		return;
-	const size_t bytes = (size_t)NSEEL_RAM_ITEMSPERBLOCK * sizeof(float);
+	// the scratch floats after the memory too, so nothing a script left there
+	// reaches the next one
+	const size_t bytes = ((size_t)NSEEL_RAM_ITEMSPERBLOCK + NSEEL_RAM_SCRATCHITEMS) * sizeof(float);
 #ifndef _WIN32
 	if (madvise(ctx->ram_state, bytes, MADV_DONTNEED) == 0)
 		return;
