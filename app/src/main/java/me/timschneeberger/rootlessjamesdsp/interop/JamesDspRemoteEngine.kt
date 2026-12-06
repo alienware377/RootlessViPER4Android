@@ -106,6 +106,8 @@ class JamesDspRemoteEngine(
         } catch (e: Exception) {
             Timber.e("Failed to create JamesDSP effect")
             Timber.e(e)
+            // The module may be gone, or have switched itself off.
+            invalidateInstalledEngine()
             throw IllegalStateException(e)
         }
     }
