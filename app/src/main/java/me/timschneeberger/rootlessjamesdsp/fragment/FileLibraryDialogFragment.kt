@@ -509,6 +509,11 @@ class FileLibraryDialogFragment : ListPreferenceDialogFragmentCompat(), TargetFr
 
     private fun refresh() {
         fileLibPreference.refresh()
+        showList()
+    }
+
+    /** Builds the list again from the file list already read. */
+    private fun showList() {
         dialog.listView.adapter = createAdapter()
 
         onTagClicked(currentTag, currentTagScripts)
@@ -717,7 +722,8 @@ class FileLibraryDialogFragment : ListPreferenceDialogFragmentCompat(), TargetFr
             override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
             override fun afterTextChanged(e: android.text.Editable?) {
                 libSearch = e?.toString() ?: ""
-                if (!libEditMode) refresh()
+                // The files did not change, only what is shown of them
+                if (!libEditMode) showList()
             }
         })
         binding.libHideAll.setOnClickListener {

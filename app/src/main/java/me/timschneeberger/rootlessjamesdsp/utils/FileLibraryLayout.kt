@@ -62,11 +62,13 @@ class FileLibraryLayout(context: Context, prefKey: String) {
      * tokens whose files were deleted are dropped. Headers always survive.
      */
     fun sync(existing: List<String>) {
-        val known = tokens.filter { isHeader(it) || existing.contains(it) }.toMutableList()
-        val unseen = existing.filter { !tokens.contains(it) }
-        tokens = (unseen + known).toMutableList()
-        hidden.retainAll(existing.toSet())
-        save()
+        val onDisk = existing.toHashSet()
+        val merged = mergeTokens(tokens, existing)
+        val changed = merged != tokens || hidden.any { it !in onDisk }
+        tokens = merged.toMutableList()
+        hidden.retainAll(onDisk)
+        // Called every time the list is built, usually with nothing new
+        if (changed || !prefs.contains(storeKey)) save()
     }
 
     fun isHeader(token: String) = token.startsWith(HEADER)
@@ -117,5 +119,16 @@ class FileLibraryLayout(context: Context, prefKey: String) {
         save()
     }
 
-    companion object { private const val HEADER = "\u0001G:" }
+    companion object {
+        internal const val HEADER = "\u0001G:"
+
+        /** The token list [sync] arrives at, in one pass over each list. */
+        internal fun mergeTokens(tokens: List<String>, existing: List<String>): List<String> {
+            val onDisk = existing.toHashSet()
+            val seen = tokens.toHashSet()
+            val known = tokens.filter { it.startsWith(HEADER) || it in onDisk }
+            val unseen = existing.filter { it !in seen }
+            return unseen + known
+        }
+    }
 }
