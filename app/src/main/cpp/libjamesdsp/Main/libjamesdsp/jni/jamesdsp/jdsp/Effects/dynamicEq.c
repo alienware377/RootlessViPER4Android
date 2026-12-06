@@ -177,6 +177,43 @@ void DynamicEqSetParam(JamesDSPLib *jdsp, float mixPct, int msMode)
 	jdsp_unlock(jdsp);
 }
 
+/* Where the band wants its gain, from the follower as it stands. Only needed
+   on the sample that feeds the redesign below, since that is the one point
+   that reads the result. */
+static float dynEqTargetDb(const DynEqBand *b)
+{
+	/* -120 dB floor: silence would otherwise send the log to -inf and
+	   an expander band to its full boost on a digital black passage. */
+	const float envDb = 20.0f * log10f(b->env > 1e-6f ? b->env : 1e-6f);
+	float target = 0.0f;
+	const float over = envDb - b->thresholdDb;
+	if (b->mode == DYNEQ_MODE_COMPRESS)
+	{
+		/* Cut once it climbs past the threshold. */
+		if (over > 0.0f)
+			target = -over * (1.0f - 1.0f / b->ratio);
+	}
+	else
+	{
+		/* Lift what falls below it. */
+		if (over < 0.0f)
+			target = -over * (1.0f - 1.0f / b->ratio);
+	}
+	/* rangeDb carries the sign the band was set up with, so clamp toward it
+	   rather than assuming a direction. */
+	if (b->rangeDb < 0.0f)
+	{
+		if (target < b->rangeDb) target = b->rangeDb;
+		if (target > 0.0f) target = 0.0f;
+	}
+	else
+	{
+		if (target > b->rangeDb) target = b->rangeDb;
+		if (target < 0.0f) target = 0.0f;
+	}
+	return target;
+}
+
 void DynamicEqProcess(JamesDSPLib *jdsp, size_t n)
 {
 	DynamicEq *d = &jdsp->dynamicEq;
@@ -191,6 +228,9 @@ void DynamicEqProcess(JamesDSPLib *jdsp, size_t n)
 	{
 		const float dryL = left[i], dryR = right[i];
 		float l, r, mono;
+		/* The counter ticks after the band loop, so this is the sample that
+		   ends the interval. */
+		const int redesignNow = d->redesign + 1 >= DYNEQ_REDESIGN;
 
 		if (d->msMode == MS_MODE_STEREO)
 		{
@@ -226,36 +266,8 @@ void DynamicEqProcess(JamesDSPLib *jdsp, size_t n)
 			const float c = mag > b->env ? b->attC : b->relC;
 			b->env = mag + c * (b->env - mag);
 
-			/* -120 dB floor: silence would otherwise send the log to -inf and
-			   an expander band to its full boost on a digital black passage. */
-			const float envDb = 20.0f * log10f(b->env > 1e-6f ? b->env : 1e-6f);
-			float target = 0.0f;
-			const float over = envDb - b->thresholdDb;
-			if (b->mode == DYNEQ_MODE_COMPRESS)
-			{
-				/* Cut once it climbs past the threshold. */
-				if (over > 0.0f)
-					target = -over * (1.0f - 1.0f / b->ratio);
-			}
-			else
-			{
-				/* Lift what falls below it. */
-				if (over < 0.0f)
-					target = -over * (1.0f - 1.0f / b->ratio);
-			}
-			/* rangeDb carries the sign the user asked for, so clamp toward it
-			   rather than assuming a direction. */
-			if (b->rangeDb < 0.0f)
-			{
-				if (target < b->rangeDb) target = b->rangeDb;
-				if (target > 0.0f) target = 0.0f;
-			}
-			else
-			{
-				if (target > b->rangeDb) target = b->rangeDb;
-				if (target < 0.0f) target = 0.0f;
-			}
-			b->gainDb = target;
+			if (redesignNow)
+				b->gainDb = dynEqTargetDb(b);
 
 			l = dynEqRunBiquad(l, b->b0, b->b1, b->b2, b->a1, b->a2,
 			                   &b->z1[0], &b->z2[0]);
