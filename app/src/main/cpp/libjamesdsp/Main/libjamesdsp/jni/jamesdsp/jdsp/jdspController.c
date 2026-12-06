@@ -718,49 +718,69 @@ static void jdspSmoothVolumeStage(JamesDSPLib *jdsp, size_t n)
 	jdsp->smoothVolume.fresh = 0;
 	jdsp_unlock(jdsp);
 }
-// Process
-void JamesDSPProcess(JamesDSPLib *jdsp, size_t n)
+// The output stage that runs on every block: post gain, then the limiter.
+// The fields it reads are copied into locals once per block, since the stores
+// to the sample buffers might alias the limiter's floats as far as the
+// compiler can tell, which made it reload them for every sample.
+static void jdspOutputStage(JamesDSPLib *jdsp, size_t n)
 {
-	// Run the effects in the user-defined order
-	const int chainCount = jdspChainSnapshot(jdsp);
-	for (int chainIndex = 0; chainIndex < chainCount; chainIndex++)
-		jdspDispatchEffect(jdsp, jdsp->chainCache[chainIndex], n);
-	// Output
-	for (size_t i = 0; i < n; i++)
+	float *const left = jdsp->tmpBuffer[0];
+	float *const right = jdsp->tmpBuffer[1];
+	const float postGain = jdsp->postGain;
+	JLimiter *const lim = &jdsp->limiter;
+	const float threshold = lim->threshold;
+	const float relCoef = lim->relCoef;
+	switch (lim->mode)
 	{
-		float xL = jdsp->tmpBuffer[0][i] * jdsp->postGain;
-		float xR = jdsp->tmpBuffer[1][i] * jdsp->postGain;
-		// A non-finite sample latched the default limiter for good: once its
-		// envelope is Inf the gain is 0 (silence) and once it is NaN every
-		// sample is NaN, and nothing but a new engine reset it. Drop it here,
-		// before any limiter mode sees it.
-		if (!isfinite(xL)) xL = 0.0f;
-		if (!isfinite(xR)) xR = 0.0f;
-		if (jdsp->limiter.mode == 2)
+	case 2:
+		// Limiter off
+		for (size_t i = 0; i < n; i++)
 		{
-			// Limiter off
-			jdsp->tmpBuffer[0][i] = xL;
-			jdsp->tmpBuffer[1][i] = xR;
+			float xL = left[i] * postGain;
+			float xR = right[i] * postGain;
+			// A non-finite sample latched the default limiter for good: once its
+			// envelope is Inf the gain is 0 (silence) and once it is NaN every
+			// sample is NaN, and nothing but a new engine reset it. Drop it here,
+			// before any limiter mode sees it.
+			if (!isfinite(xL)) xL = 0.0f;
+			if (!isfinite(xR)) xR = 0.0f;
+			left[i] = xL;
+			right[i] = xR;
 		}
-		else if (jdsp->limiter.mode == 1)
+		break;
+	case 1:
+		// Soft saturation (loudness maximizer style)
+		for (size_t i = 0; i < n; i++)
 		{
-			// Soft saturation (loudness maximizer style)
-			float th = jdsp->limiter.threshold;
-			jdsp->tmpBuffer[0][i] = th * tanhf(xL / th);
-			jdsp->tmpBuffer[1][i] = th * tanhf(xR / th);
+			float xL = left[i] * postGain;
+			float xR = right[i] * postGain;
+			if (!isfinite(xL)) xL = 0.0f;
+			if (!isfinite(xR)) xR = 0.0f;
+			float th = threshold;
+			left[i] = th * tanhf(xL / th);
+			right[i] = th * tanhf(xR / th);
 		}
-		else if (jdsp->limiter.mode == 3)
+		break;
+	case 3:
+	{
+		/* ViPER classic: the original V4A SoftwareLimiter behaviour.
+		   A 256-sample lookahead lets the smoothed attack duck just in
+		   time; the windowed maximum keeps low frequencies from rippling
+		   the gain; the final clamp hard-catches the residue, which is
+		   the subtle transient "bite" V4A was known for. */
+		int vIdx = lim->vIdx;
+		float vAtt = lim->vAtt;
+		float vGain = lim->vGain;
+		for (size_t i = 0; i < n; i++)
 		{
-			/* ViPER classic: the original V4A SoftwareLimiter behaviour.
-			   A 256-sample lookahead lets the smoothed attack duck just in
-			   time; the windowed maximum keeps low frequencies from rippling
-			   the gain; the final clamp hard-catches the residue, which is
-			   the subtle transient "bite" V4A was known for. */
-			JLimiter *lim = &jdsp->limiter;
+			float xL = left[i] * postGain;
+			float xR = right[i] * postGain;
+			if (!isfinite(xL)) xL = 0.0f;
+			if (!isfinite(xR)) xR = 0.0f;
 			float r1 = fabsf(xL);
 			float r2 = fabsf(xR);
 			float m = r1 > r2 ? r1 : r2;
-			int leaf = 256 + lim->vIdx;
+			int leaf = 256 + vIdx;
 			lim->vTree[leaf] = m;
 			for (leaf >>= 1; leaf >= 1; leaf >>= 1)
 			{
@@ -769,55 +789,80 @@ void JamesDSPProcess(JamesDSPLib *jdsp, size_t n)
 				lim->vTree[leaf] = a > b ? a : b;
 			}
 			float wmax = lim->vTree[1];
-			float gate = lim->threshold;
+			float gate = threshold;
 			float target = (wmax > gate) ? (gate / wmax) : 1.0f;
-			lim->vAtt = target * 0.0999f + lim->vAtt * 0.8999f;
-			float rel = lim->vGain + (1.0f - lim->relCoef) * (1.0f - lim->vGain);
-			lim->vGain = lim->vAtt < rel ? lim->vAtt : rel;
-			int rd = (lim->vIdx + 1) & 255;
+			vAtt = target * 0.0999f + vAtt * 0.8999f;
+			float rel = vGain + (1.0f - relCoef) * (1.0f - vGain);
+			vGain = vAtt < rel ? vAtt : rel;
+			int rd = (vIdx + 1) & 255;
 			float dL = lim->vLook[0][rd];
 			float dR = lim->vLook[1][rd];
-			lim->vLook[0][lim->vIdx] = xL;
-			lim->vLook[1][lim->vIdx] = xR;
-			lim->vIdx = rd;
-			float oL = dL * lim->vGain;
-			float oR = dR * lim->vGain;
+			lim->vLook[0][vIdx] = xL;
+			lim->vLook[1][vIdx] = xR;
+			vIdx = rd;
+			float oL = dL * vGain;
+			float oR = dR * vGain;
 			float om = fabsf(oL) > fabsf(oR) ? fabsf(oL) : fabsf(oR);
 			if (om >= gate)
 			{
 				float dm = fabsf(dL) > fabsf(dR) ? fabsf(dL) : fabsf(dR);
 				float g2 = (dm > 1e-9f) ? (gate / dm) : 1.0f;
-				lim->vGain = g2;
+				vGain = g2;
 				oL = dL * g2;
 				oR = dR * g2;
 			}
-			jdsp->tmpBuffer[0][i] = oL;
-			jdsp->tmpBuffer[1][i] = oR;
+			left[i] = oL;
+			right[i] = oR;
 		}
-		else
+		lim->vIdx = vIdx;
+		lim->vAtt = vAtt;
+		lim->vGain = vGain;
+		break;
+	}
+	default:
+	{
+		float envOverThreshold = lim->envOverThreshold;
+		for (size_t i = 0; i < n; i++)
 		{
+			float xL = left[i] * postGain;
+			float xR = right[i] * postGain;
+			if (!isfinite(xL)) xL = 0.0f;
+			if (!isfinite(xR)) xR = 0.0f;
 			float rect1 = fabsf(xL);
 			float rect2 = fabsf(xR);
 			float maxLR = max(rect1, rect2);
-			if (maxLR < jdsp->limiter.threshold)
-				maxLR = jdsp->limiter.threshold;
-			if (maxLR > jdsp->limiter.envOverThreshold)
-				jdsp->limiter.envOverThreshold = maxLR;
+			if (maxLR < threshold)
+				maxLR = threshold;
+			if (maxLR > envOverThreshold)
+				envOverThreshold = maxLR;
 			else
-				jdsp->limiter.envOverThreshold = maxLR + jdsp->limiter.relCoef * (jdsp->limiter.envOverThreshold - maxLR);
-			float gR = jdsp->limiter.threshold / jdsp->limiter.envOverThreshold;
-			jdsp->tmpBuffer[0][i] = xL * gR;
-			jdsp->tmpBuffer[1][i] = xR * gR;
+				envOverThreshold = maxLR + relCoef * (envOverThreshold - maxLR);
+			float gR = threshold / envOverThreshold;
+			left[i] = xL * gR;
+			right[i] = xR * gR;
 			/* This sample is limited by the full envelope above; only what is
 			   remembered for the next ones is capped, at 36 dB over the
 			   threshold. Uncapped, the decay back from one huge sample took
 			   the release time times its log: 1.4 s of silence after a 1e10
 			   glitch upstream, seconds more for bigger ones. Up to +36 dB
 			   nothing changes. */
-			if (jdsp->limiter.envOverThreshold > jdsp->limiter.threshold * 64.0f)
-				jdsp->limiter.envOverThreshold = jdsp->limiter.threshold * 64.0f;
+			if (envOverThreshold > threshold * 64.0f)
+				envOverThreshold = threshold * 64.0f;
 		}
+		lim->envOverThreshold = envOverThreshold;
+		break;
 	}
+	}
+}
+// Process
+void JamesDSPProcess(JamesDSPLib *jdsp, size_t n)
+{
+	// Run the effects in the user-defined order
+	const int chainCount = jdspChainSnapshot(jdsp);
+	for (int chainIndex = 0; chainIndex < chainCount; chainIndex++)
+		jdspDispatchEffect(jdsp, jdsp->chainCache[chainIndex], n);
+	// Output
+	jdspOutputStage(jdsp, n);
 	// Smooth volume, after the limiter so it never changes what the limiter
 	// does; it only scales what came out.
 	jdspSmoothVolumeStage(jdsp, n);
@@ -829,98 +874,7 @@ void JamesDSPProcessCheckBenchmarkReady(JamesDSPLib *jdsp, size_t n)
 	for (int chainIndex = 0; chainIndex < chainCount; chainIndex++)
 		jdspDispatchEffect(jdsp, jdsp->chainCache[chainIndex], n);
 	// Output
-	for (size_t i = 0; i < n; i++)
-	{
-		float xL = jdsp->tmpBuffer[0][i] * jdsp->postGain;
-		float xR = jdsp->tmpBuffer[1][i] * jdsp->postGain;
-		// A non-finite sample latched the default limiter for good: once its
-		// envelope is Inf the gain is 0 (silence) and once it is NaN every
-		// sample is NaN, and nothing but a new engine reset it. Drop it here,
-		// before any limiter mode sees it.
-		if (!isfinite(xL)) xL = 0.0f;
-		if (!isfinite(xR)) xR = 0.0f;
-		if (jdsp->limiter.mode == 2)
-		{
-			// Limiter off
-			jdsp->tmpBuffer[0][i] = xL;
-			jdsp->tmpBuffer[1][i] = xR;
-		}
-		else if (jdsp->limiter.mode == 1)
-		{
-			// Soft saturation (loudness maximizer style)
-			float th = jdsp->limiter.threshold;
-			jdsp->tmpBuffer[0][i] = th * tanhf(xL / th);
-			jdsp->tmpBuffer[1][i] = th * tanhf(xR / th);
-		}
-		else if (jdsp->limiter.mode == 3)
-		{
-			/* ViPER classic: the original V4A SoftwareLimiter behaviour.
-			   A 256-sample lookahead lets the smoothed attack duck just in
-			   time; the windowed maximum keeps low frequencies from rippling
-			   the gain; the final clamp hard-catches the residue, which is
-			   the subtle transient "bite" V4A was known for. */
-			JLimiter *lim = &jdsp->limiter;
-			float r1 = fabsf(xL);
-			float r2 = fabsf(xR);
-			float m = r1 > r2 ? r1 : r2;
-			int leaf = 256 + lim->vIdx;
-			lim->vTree[leaf] = m;
-			for (leaf >>= 1; leaf >= 1; leaf >>= 1)
-			{
-				float a = lim->vTree[leaf << 1];
-				float b = lim->vTree[(leaf << 1) | 1];
-				lim->vTree[leaf] = a > b ? a : b;
-			}
-			float wmax = lim->vTree[1];
-			float gate = lim->threshold;
-			float target = (wmax > gate) ? (gate / wmax) : 1.0f;
-			lim->vAtt = target * 0.0999f + lim->vAtt * 0.8999f;
-			float rel = lim->vGain + (1.0f - lim->relCoef) * (1.0f - lim->vGain);
-			lim->vGain = lim->vAtt < rel ? lim->vAtt : rel;
-			int rd = (lim->vIdx + 1) & 255;
-			float dL = lim->vLook[0][rd];
-			float dR = lim->vLook[1][rd];
-			lim->vLook[0][lim->vIdx] = xL;
-			lim->vLook[1][lim->vIdx] = xR;
-			lim->vIdx = rd;
-			float oL = dL * lim->vGain;
-			float oR = dR * lim->vGain;
-			float om = fabsf(oL) > fabsf(oR) ? fabsf(oL) : fabsf(oR);
-			if (om >= gate)
-			{
-				float dm = fabsf(dL) > fabsf(dR) ? fabsf(dL) : fabsf(dR);
-				float g2 = (dm > 1e-9f) ? (gate / dm) : 1.0f;
-				lim->vGain = g2;
-				oL = dL * g2;
-				oR = dR * g2;
-			}
-			jdsp->tmpBuffer[0][i] = oL;
-			jdsp->tmpBuffer[1][i] = oR;
-		}
-		else
-		{
-			float rect1 = fabsf(xL);
-			float rect2 = fabsf(xR);
-			float maxLR = max(rect1, rect2);
-			if (maxLR < jdsp->limiter.threshold)
-				maxLR = jdsp->limiter.threshold;
-			if (maxLR > jdsp->limiter.envOverThreshold)
-				jdsp->limiter.envOverThreshold = maxLR;
-			else
-				jdsp->limiter.envOverThreshold = maxLR + jdsp->limiter.relCoef * (jdsp->limiter.envOverThreshold - maxLR);
-			float gR = jdsp->limiter.threshold / jdsp->limiter.envOverThreshold;
-			jdsp->tmpBuffer[0][i] = xL * gR;
-			jdsp->tmpBuffer[1][i] = xR * gR;
-			/* This sample is limited by the full envelope above; only what is
-			   remembered for the next ones is capped, at 36 dB over the
-			   threshold. Uncapped, the decay back from one huge sample took
-			   the release time times its log: 1.4 s of silence after a 1e10
-			   glitch upstream, seconds more for bigger ones. Up to +36 dB
-			   nothing changes. */
-			if (jdsp->limiter.envOverThreshold > jdsp->limiter.threshold * 64.0f)
-				jdsp->limiter.envOverThreshold = jdsp->limiter.threshold * 64.0f;
-		}
-	}
+	jdspOutputStage(jdsp, n);
 	// Smooth volume, after the limiter so it never changes what the limiter
 	// does; it only scales what came out.
 	jdspSmoothVolumeStage(jdsp, n);
@@ -1140,11 +1094,17 @@ static void JamesDSPRunBlock(JamesDSPLib *jdsp, size_t n)
 	/* The output stage drops non-finite samples, but the resampler runs after
 	   it: with the limiter off, a huge but finite sample overflowed its sums
 	   to Inf and NaN on the way back to the device rate. Nothing non-finite
-	   leaves the engine; in root mode it would go straight into the mixer. */
-	for (size_t i = 0; i < n; i++)
+	   leaves the engine; in root mode it would go straight into the mixer.
+	   Without the resampler the output stage is the last thing to touch the
+	   samples (the smooth volume only turns them down), and every limiter mode
+	   turns finite input into finite output, so there is nothing to catch. */
+	if (jdsp->enableASRC)
 	{
-		if (!isfinite(jdsp->tmpBuffer[0][i])) jdsp->tmpBuffer[0][i] = 0.0f;
-		if (!isfinite(jdsp->tmpBuffer[1][i])) jdsp->tmpBuffer[1][i] = 0.0f;
+		for (size_t i = 0; i < n; i++)
+		{
+			if (!isfinite(jdsp->tmpBuffer[0][i])) jdsp->tmpBuffer[0][i] = 0.0f;
+			if (!isfinite(jdsp->tmpBuffer[1][i])) jdsp->tmpBuffer[1][i] = 0.0f;
+		}
 	}
 #if defined(__SSE__) || defined(__x86_64__)
 	__builtin_ia32_ldmxcsr(saved);
