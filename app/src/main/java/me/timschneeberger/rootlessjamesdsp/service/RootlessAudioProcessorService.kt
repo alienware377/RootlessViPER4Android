@@ -229,8 +229,11 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
         sessionManager.sessionPolicyDatabase.registerOnRestrictedSessionChangeListener(onSessionPolicyChangeListener)
 
         // Setup core engine
+        // The settings are sent once the sample rate is known, when the processing
+        // thread sets it: every effect is designed for a rate, so a push before that
+        // is designed for no rate at all (the impulse response loads as zero frames)
+        // and is thrown away and done again by the rate change.
         engine = JamesDspLocalEngine(this, ProcessorMessageHandler())
-        engine.syncWithPreferences()
 
         // Setup general-purpose broadcast receiver
         val filter = IntentFilter()
@@ -464,8 +467,8 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
                 // their own, and the sync only resends cards whose settings
                 // changed, so they went on running at the old rate. Clearing
                 // the cache makes every card count as changed, as the soft
-                // reboot does. This also covers the first stream, whose rate
-                // arrives after the settings were pushed at the 48 kHz default.
+                // reboot does. This is also the first push of all the settings
+                // after a start, which waits for the rate of the first stream.
                 ACTION_SAMPLE_RATE_UPDATED -> { engine.clearCache(); engine.syncWithPreferences() }
                 ACTION_PREFERENCES_UPDATED -> engine.syncWithPreferences()
                 // A head set finished preparing in the background.
@@ -779,17 +782,20 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
             return
         }
 
-        if(engine.sampleRate.toInt() != sampleRate) {
-            Timber.d("Sampling rate changed to ${sampleRate}Hz")
-            engine.sampleRate = sampleRate.toFloat()
-        }
-
         // TODO Move all audio-related code to C++
         val parts = PipelineParts(track)
         parts.source = initialSource
         pipeline = PipelineThread("RootlessPipeline", { wakePipeline(parts, generation) }) { stop ->
             var source = initialSource
             try {
+                // Setting the rate takes the engine's lock, and on a 44.1 kHz device it
+                // reloads the built-in crossfeed data, so it is not done on the main
+                // thread. Its broadcast also sends every setting to the engine, which
+                // designs each effect once, for this rate.
+                if (engine.sampleRate.toInt() != sampleRate) {
+                    Timber.d("Sampling rate changed to ${sampleRate}Hz")
+                    engine.sampleRate = sampleRate.toFloat()
+                }
                 // How long the output takes to be heard, for smooth volume.
                 val outputLag = RootlessOutputLag.Probe(sampleRate, bufferSize / 2)
                 // What the recording gets is exactly what goes to the track, so it is
