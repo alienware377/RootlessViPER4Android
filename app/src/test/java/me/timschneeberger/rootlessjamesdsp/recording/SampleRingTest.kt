@@ -122,6 +122,39 @@ class SampleRingTest {
     }
 
     @Test
+    fun `random sizes and offsets match a plain queue`() {
+        val rnd = java.util.Random(7)
+        val ring = SampleRing(64)
+        val model = ArrayDeque<Short>()
+        var next = 0
+        repeat(20_000) {
+            if (rnd.nextBoolean()) {
+                val len = rnd.nextInt(40)
+                val off = rnd.nextInt(10)
+                val src = ShortArray(off + len) { (next + it).toShort() }
+                val kept = ring.offer(src, off, len)
+                val n = len and 1.inv()
+                if (kept) {
+                    for (i in 0 until n) model.addLast(src[off + i])
+                    next += off + len
+                } else {
+                    assertTrue(n == 0 || n > 64 - model.size)
+                }
+            } else {
+                val max = rnd.nextInt(30)
+                val off = rnd.nextInt(5)
+                val dst = ShortArray(off + max) { -1 }
+                val got = ring.poll(dst, off, max)
+                assertEquals(minOf(max, model.size), got)
+                for (i in 0 until got) assertEquals(model.removeFirst(), dst[off + i])
+                for (i in 0 until off) assertEquals(-1, dst[i].toInt())
+                for (i in off + got until dst.size) assertEquals(-1, dst[i].toInt())
+            }
+            assertEquals(model.size, ring.available)
+        }
+    }
+
+    @Test
     fun `two threads see every sample once and in order`() {
         val ring = SampleRing(64)
         val total = 20_000
