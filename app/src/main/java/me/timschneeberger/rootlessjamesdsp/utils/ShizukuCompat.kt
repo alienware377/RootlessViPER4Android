@@ -12,7 +12,7 @@ import rikka.shizuku.Shizuku
  * whichever build started it: to *use* Shizuku the app never needs to know
  * which build is running. Only the onboarding steps that offer to install or
  * launch the manager need a package name, and there the assumption this used
- * to make -- that the manager is always [STOCK_MANAGER_PACKAGE] -- is wrong.
+ * to make (that the manager is always [STOCK_MANAGER_PACKAGE]) is wrong.
  * Shizuku+ installs as `af.shizuku.plus.api`, and other forks use their own
  * ids as well. They still hand out the same binder, and some of them ship a
  * headless stub that merely claims the stock package name and forwards to the
@@ -21,7 +21,7 @@ import rikka.shizuku.Shizuku
  *
  * So: a live binder is the authoritative signal that Shizuku is there, and a
  * package name is only ever used to open the manager app, where a list of
- * known ids -- plus whoever declares the API permission -- is consulted
+ * known ids, plus whoever declares the API permission, is consulted
  * instead of a single hardcoded one.
  */
 object ShizukuCompat {
@@ -73,8 +73,8 @@ object ShizukuCompat {
 
     /**
      * The manager to open when the user has to start Shizuku. Prefers one with
-     * something to launch -- a fork's compat stub carries the stock package
-     * name but is a headless forwarder -- and only then falls back to the
+     * something to launch (a fork's compat stub carries the stock package
+     * name but is a headless forwarder), and only then falls back to the
      * first one installed.
      */
     fun managerToLaunch(context: Context): String? =
