@@ -32,6 +32,18 @@ class DelayMathTest {
     }
 
     @Test
+    fun `a wrapped 32 bit position is put back on the 64 bit count`() {
+        val written = (1L shl 32) + 5_000
+        // Position 4000 after a wrap is 2^32 + 4000 on the long count.
+        assertEquals((1L shl 32) + 4_000, DelayMath.unwrap(written, 4_000))
+        // A position that is ahead of the reference (capture backlog) works too.
+        assertEquals(written + 700, DelayMath.unwrap(written, (written + 700) and 0xFFFFFFFFL))
+        // A 64 bit position is left alone.
+        assertEquals(written - 300, DelayMath.unwrap(written, written - 300))
+        assertEquals(1_000L, DelayMath.unwrap(1_500, 1_000))
+    }
+
+    @Test
     fun `the total needs both ends`() {
         assertEquals(42.0, DelayMath.totalMs(12.0, 30.0)!!, 1e-9)
         assertNull(DelayMath.totalMs(null, 30.0))

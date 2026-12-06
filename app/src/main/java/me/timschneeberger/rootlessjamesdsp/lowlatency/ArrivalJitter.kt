@@ -41,7 +41,8 @@ class ArrivalJitter {
             curMax = Long.MIN_VALUE
             bucketStartNs = nowNs
         }
-        val x = nowNs - framesRead * 1_000_000_000L / sampleRate
+        // Whole seconds and the remainder apart: the product with 1e9 overflows after about 53 hours.
+        val x = nowNs - (framesRead / sampleRate) * 1_000_000_000L - (framesRead % sampleRate) * 1_000_000_000L / sampleRate
         curMin = min(curMin, x)
         curMax = max(curMax, x)
     }
@@ -51,11 +52,14 @@ class ArrivalJitter {
         val lo = min(curMin, prevMin)
         val hi = max(curMax, prevMax)
         if (lo == Long.MAX_VALUE || hi == Long.MIN_VALUE || sampleRate <= 0) return 0
-        return ((hi - lo) * sampleRate / 1_000_000_000L).toInt().coerceIn(0, MAX_FRAMES)
+        val spread = hi - lo
+        if (spread >= MAX_SPREAD_NS) return MAX_FRAMES
+        return (spread * sampleRate / 1_000_000_000L).toInt().coerceIn(0, MAX_FRAMES)
     }
 
     companion object {
         const val BUCKET_NS = 5_000_000_000L
+        private const val MAX_SPREAD_NS = 1_000_000_000L
         /** A reading past this is a pause, not jitter. */
         const val MAX_FRAMES = 48_000
     }

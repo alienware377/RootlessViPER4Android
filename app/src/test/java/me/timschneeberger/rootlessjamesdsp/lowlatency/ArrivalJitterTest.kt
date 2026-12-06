@@ -54,4 +54,18 @@ class ArrivalJitterTest {
         }
         assertTrue(j.jitterFrames(rate) < 100)
     }
+
+    @Test
+    fun `a stream that has run for days has no jitter either`() {
+        val j = ArrivalJitter()
+        // 60 hours in: 1e9 times the frame count would overflow a Long.
+        var frames = 60L * 3600 * rate
+        var t = 60L * 3600 * 1_000_000_000L
+        for (i in 1..500) {
+            frames += 384
+            t += 384L * 1_000_000_000L / rate
+            j.add(t, frames, rate)
+        }
+        assertTrue(j.jitterFrames(rate) <= 2)
+    }
 }
