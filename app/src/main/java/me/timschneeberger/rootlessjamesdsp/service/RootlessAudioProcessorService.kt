@@ -667,7 +667,7 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
         }
     }
 
-    private class ShizukuPipeSource(pipe: ParcelFileDescriptor, minBacklogFrames: Int, chunkFrames: Int) : CaptureSource {
+    private class ShizukuPipeSource(pipe: ParcelFileDescriptor, minBacklogFrames: Int, private val chunkFrames: Int) : CaptureSource {
         private val reader = PcmPipeReader(
             ParcelFileDescriptor.AutoCloseInputStream(pipe),
             minBacklogFrames = minBacklogFrames,
@@ -683,14 +683,14 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
         override fun read(buffer: FloatArray, pipe: PipelineIo): Int {
             val before = reader.skippedFrames
             val n = reader.read(buffer)
-            pipe.readFromPipe(this, buffer.size / 2, reader.skippedFrames - before)
+            pipe.readFromPipe(this, buffer.size / 2, reader.skippedFrames - before, reader.backlogFrames, chunkFrames)
             logSkips()
             return n
         }
         override fun read(buffer: ShortArray, pipe: PipelineIo): Int {
             val before = reader.skippedFrames
             val n = reader.read(buffer)
-            pipe.readFromPipe(this, buffer.size / 2, reader.skippedFrames - before)
+            pipe.readFromPipe(this, buffer.size / 2, reader.skippedFrames - before, reader.backlogFrames, chunkFrames)
             logSkips()
             return n
         }

@@ -380,4 +380,48 @@ class PcmPipeReaderTest {
         reader.read(FloatArray(4096 * 2))
         assertEquals(0, reader.skipCount)
     }
+
+    // --- how far behind the reader is ---
+
+    @Test
+    fun `the backlog is what waits behind the block that is read`() {
+        // 100 frame blocks of float stereo with 250 frames in the pipe
+        val reader = PcmPipeReader(Waiting(ByteArray(250 * 8)), ByteOrder.LITTLE_ENDIAN)
+        assertEquals(-1, reader.backlogFrames)
+        reader.read(FloatArray(200))
+        assertEquals(150, reader.backlogFrames)
+        reader.read(FloatArray(200))
+        assertEquals(50, reader.backlogFrames)
+    }
+
+    @Test
+    fun `a reader that is ahead of the helper has no backlog`() {
+        val reader = PcmPipeReader(Waiting(ByteArray(100 * 4)), ByteOrder.LITTLE_ENDIAN)
+        reader.read(ShortArray(200))
+        assertEquals(0, reader.backlogFrames)
+    }
+
+    @Test
+    fun `the backlog is counted after a catch-up`() {
+        val reader = PcmPipeReader(
+            Waiting(ByteArray(48000 * 8)), ByteOrder.LITTLE_ENDIAN,
+            minBacklogFrames = 5760, chunkFrames = 2048
+        )
+        reader.read(FloatArray(4096 * 2))
+        // half of the 120 ms floor stays behind the block
+        assertEquals(2880, reader.backlogFrames)
+    }
+
+    @Test
+    fun `a pipe that cannot say how much waits gives no backlog`() {
+        val stream = object : InputStream() {
+            private val inner = ByteArrayInputStream(floats(1f, 2f, 3f, 4f))
+            override fun read(): Int = inner.read()
+            override fun read(b: ByteArray, off: Int, len: Int): Int = inner.read(b, off, len)
+            override fun available(): Int = throw java.io.IOException("no ioctl")
+        }
+        val reader = PcmPipeReader(stream, ByteOrder.LITTLE_ENDIAN)
+        reader.read(FloatArray(2))
+        assertEquals(-1, reader.backlogFrames)
+    }
 }

@@ -55,6 +55,14 @@ class PcmPipeReader(
     var skippedFrames = 0L
         private set
 
+    /**
+     * Frames that were waiting behind the block the last read took, after any
+     * catch-up: how far this side is behind the helper. -1 until a read, or
+     * when the pipe could not say how much was waiting.
+     */
+    var backlogFrames = -1
+        private set
+
     /** How many times audio was dropped to catch up. */
     @Volatile
     var skipCount = 0
@@ -77,12 +85,13 @@ class PcmPipeReader(
 
     /** Drops old audio if far more than one block is waiting. [frameBytes] is one stereo frame. */
     private fun trimBacklog(blockBytes: Int, frameBytes: Int) {
-        val waiting = try { input.available() } catch (e: IOException) { return }
+        val waiting = try { input.available() } catch (e: IOException) { backlogFrames = -1; return }
         var left = backlogToDiscard(
             waiting, blockBytes, frameBytes,
             minBacklogFrames.toLong() * frameBytes,
             chunkFrames.toLong() * frameBytes
         )
+        backlogFrames = (maxOf(0, waiting - left - blockBytes)) / frameBytes
         if (left <= 0) return
         val dropped = left
         // Not blocking: the bytes are already in the pipe. The scratch array is
