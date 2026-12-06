@@ -90,7 +90,6 @@ class DspFragment : Fragment(), SharedPreferences.OnSharedPreferenceChangeListen
         }
 
         // Should show notice?
-        Timber.e(Locale.getDefault().language.toString())
         binding.translationNotice.isVisible =
            prefsVar.get<Long>(R.string.key_snooze_translation_notice) < (System.currentTimeMillis() / 1000L) &&
                     !Locale.getDefault().language.equals("en")
