@@ -636,8 +636,10 @@ class MainActivity : BaseActivity() {
             this.onSharedPreferenceChanged(prefsApp.preferences, getString(pref))
 
         // Lets a running engine pick up anything written while no screen was open. A recreate
-        // (rotation, theme change) has nothing new to say, and every receiver scans all cards.
-        if (savedInstanceState == null)
+        // for a configuration change (rotation, theme change) has nothing new to say, and every
+        // receiver scans all cards. A restore after the system dropped the screen in the
+        // background does: the editors may have written settings since.
+        if (!RecreationMemo.takeIsConfigChange(savedInstanceState != null))
             sendLocalBroadcast(Intent(Constants.ACTION_PREFERENCES_UPDATED))
 
         if(isRoot() && app.isEnhancedProcessing) {
@@ -709,6 +711,7 @@ class MainActivity : BaseActivity() {
         processorServiceBound = false
 
         prefsVar.set(R.string.key_is_activity_active, false)
+        RecreationMemo.destroyed(isChangingConfigurations)
         super.onDestroy()
     }
 
