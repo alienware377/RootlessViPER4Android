@@ -17,6 +17,7 @@ import me.timschneeberger.rootlessjamesdsp.databinding.ActivityAeqSelectorBindin
 import me.timschneeberger.rootlessjamesdsp.model.api.AeqSearchResult
 import me.timschneeberger.rootlessjamesdsp.utils.extensions.CompatExtensions.getSerializableAs
 import me.timschneeberger.rootlessjamesdsp.utils.extensions.ContextExtensions.hideKeyboardFrom
+import retrofit2.Call
 
 class AeqSelectorActivity : BaseActivity() {
 
@@ -24,6 +25,11 @@ class AeqSelectorActivity : BaseActivity() {
     private lateinit var autoEqClient: AutoEqClient
 
     private var isLoading = false
+
+    /** The request in flight, cancelled when the screen goes so its reply never reaches a dead screen. */
+    private var call: Call<*>? = null
+    /** The profile tapped and not yet received, remembered so a turn of the screen asks for it again. */
+    private var picked: AeqSearchResult? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -92,30 +98,17 @@ class AeqSelectorActivity : BaseActivity() {
             if(it.id == null)
                 return@ret
 
-            isLoading = true
-            updateViewStates()
-
-            val picked = it
-            autoEqClient.getProfile(
-                it.id!!,
-                onResponse = { profile, info  ->
-                    val response = Intent()
-                    response.putExtra(AutoEqSelectorContract.EXTRA_RESULT, profile)
-                    // Match EQ needs to know which headphone this was, not only
-                    // its ready-made curve, to find the measurement behind it.
-                    response.putExtra(AutoEqSelectorContract.EXTRA_NAME, info.name ?: picked.name)
-                    response.putExtra(AutoEqSelectorContract.EXTRA_SOURCE, info.source ?: picked.source)
-                    setResult(RESULT_OK, response)
-                    finish()
-                },
-                onFailure = (::handleFailure)
-            )
+            pick(it)
         }
 
         binding.profileList.adapter = adapter
 
         if(isLoadingOld) {
-            triggerQuery(binding.searchView.query.toString())
+            val pending = savedInstanceState?.getSerializableAs<AeqSearchResult>(STATE_PICKED)
+            if(pending?.id != null)
+                pick(pending)
+            else
+                triggerQuery(binding.searchView.query.toString())
         }
 
         updateViewStates()
@@ -128,7 +121,34 @@ class AeqSelectorActivity : BaseActivity() {
             putSerializable(STATE_RESULTS, adapter.results)
             putBoolean(STATE_IS_LOADING, isLoading)
             putBoolean(STATE_IS_PARTIAL, binding.partialResultsCard.isVisible)
+            putSerializable(STATE_PICKED, picked)
         })
+    }
+
+    override fun onDestroy() {
+        call?.cancel()
+        super.onDestroy()
+    }
+
+    private fun pick(picked: AeqSearchResult) {
+        this.picked = picked
+        isLoading = true
+        updateViewStates()
+
+        call = autoEqClient.getProfile(
+            picked.id!!,
+            onResponse = { profile, info  ->
+                val response = Intent()
+                response.putExtra(AutoEqSelectorContract.EXTRA_RESULT, profile)
+                // Match EQ needs to know which headphone this was, not only
+                // its ready-made curve, to find the measurement behind it.
+                response.putExtra(AutoEqSelectorContract.EXTRA_NAME, info.name ?: picked.name)
+                response.putExtra(AutoEqSelectorContract.EXTRA_SOURCE, info.source ?: picked.source)
+                setResult(RESULT_OK, response)
+                finish()
+            },
+            onFailure = (::handleFailure)
+        )
     }
 
     @SuppressLint("NotifyDataSetChanged")
@@ -136,7 +156,7 @@ class AeqSelectorActivity : BaseActivity() {
         isLoading = true
         updateViewStates()
 
-        autoEqClient.queryProfiles(
+        call = autoEqClient.queryProfiles(
             query,
             onResponse = { results, isPartial  ->
                 binding.partialResultsCard.bodyText = getString(R.string.autoeq_partial_results_warning, results.size)
@@ -157,6 +177,7 @@ class AeqSelectorActivity : BaseActivity() {
     }
 
     private fun handleFailure(error: String) {
+        picked = null
         Snackbar
             .make(binding.root, error, Snackbar.LENGTH_SHORT)
             .setTextMaxLines(5)
@@ -181,5 +202,6 @@ class AeqSelectorActivity : BaseActivity() {
         private const val STATE_RESULTS = "results"
         private const val STATE_IS_LOADING = "isLoading"
         private const val STATE_IS_PARTIAL = "isPartial"
+        private const val STATE_PICKED = "picked"
     }
 }
