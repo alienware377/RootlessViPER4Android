@@ -1282,12 +1282,16 @@ Java_me_timschneeberger_rootlessjamesdsp_interop_JamesDspWrapper_enumerateEelVar
             if (ctx->varTable_Names[i][j])
             {
                 const char* name = ctx->varTable_Names[i][j];
+                std::string number;
                 const char* value;
 
                 if(isString)
                     value = valid;
                 else
-                    value = std::to_string(ctx->varTable_Values[i][j]).c_str();
+                {
+                    number = std::to_string(ctx->varTable_Values[i][j]);
+                    value = number.c_str();
+                }
 
                 auto var = EelVmVariable(env, name, value, isString);
                 array.add(var.getJavaReference());
