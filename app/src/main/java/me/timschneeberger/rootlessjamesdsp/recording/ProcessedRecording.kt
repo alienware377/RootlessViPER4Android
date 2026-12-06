@@ -143,7 +143,7 @@ class ProcessedRecording(context: Context, private val onChanged: () -> Unit) {
             // or too slow, so such a file is not used.
             val accepted = synchronized(lock) {
                 if (closed || active != null || rate != sampleRate) false
-                else { active = entry; tapTarget = recorder; true }
+                else { active = entry; tapTarget = recorder; RecordingState.isActive = true; true }
             }
             if (!accepted) {
                 recorder.finish()
@@ -151,7 +151,6 @@ class ProcessedRecording(context: Context, private val onChanged: () -> Unit) {
                 if (!closed && rate != sampleRate) say(R.string.record_failed_start)
                 return
             }
-            RecordingState.isActive = true
             Timber.i("Recording processed audio to $uri at $rate Hz")
             changed()
             say(R.string.record_started)
@@ -176,9 +175,9 @@ class ProcessedRecording(context: Context, private val onChanged: () -> Unit) {
             val current = active
             active = null
             tapTarget = null
+            RecordingState.isActive = false
             current
         } ?: return null
-        RecordingState.isActive = false
         changed()
         return entry
     }
@@ -190,9 +189,9 @@ class ProcessedRecording(context: Context, private val onChanged: () -> Unit) {
             if (current.recorder !== recorder) return
             active = null
             tapTarget = null
+            RecordingState.isActive = false
             current
         }
-        RecordingState.isActive = false
         changed()
         finish(entry, summary, Reason.SERVICE)
     }
