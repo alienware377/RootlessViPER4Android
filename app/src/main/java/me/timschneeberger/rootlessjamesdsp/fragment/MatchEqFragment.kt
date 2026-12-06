@@ -4,6 +4,8 @@ import android.content.Context
 import android.content.SharedPreferences
 import android.net.Uri
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.provider.OpenableColumns
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.lifecycle.lifecycleScope
@@ -67,6 +69,10 @@ class MatchEqFragment : PreferenceFragmentCompat() {
             uri?.let { loadTargetFile(it) }
         }
 
+    // Several keys change in one edit; refresh once after the last of them.
+    private val handler = Handler(Looper.getMainLooper())
+    private val refreshLater = Runnable { refresh() }
+
     private val listener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
         if (key == null) return@OnSharedPreferenceChangeListener
         when (key) {
@@ -77,7 +83,10 @@ class MatchEqFragment : PreferenceFragmentCompat() {
             getString(R.string.key_matcheq_target),
             getString(R.string.key_matcheq_target_name),
             getString(R.string.key_matcheq_target_squig_name),
-            getString(R.string.key_matcheq_squig_db) -> refresh()
+            getString(R.string.key_matcheq_squig_db) -> {
+                handler.removeCallbacks(refreshLater)
+                handler.post(refreshLater)
+            }
             getString(R.string.key_matcheq_bass) ->
                 findPreference<MaterialSeekbarPreference>(key)?.setValue(
                     MatchEqStore.prefs(requireContext()).getFloat(key, 0f))
@@ -120,11 +129,13 @@ class MatchEqFragment : PreferenceFragmentCompat() {
     override fun onResume() {
         super.onResume()
         MatchEqStore.prefs(requireContext()).registerOnSharedPreferenceChangeListener(listener)
+        handler.removeCallbacks(refreshLater)
         refresh()
     }
 
     override fun onPause() {
         MatchEqStore.prefs(requireContext()).unregisterOnSharedPreferenceChangeListener(listener)
+        handler.removeCallbacks(refreshLater)
         super.onPause()
     }
 
