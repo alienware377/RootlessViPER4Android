@@ -199,4 +199,30 @@ class EngineSyncTest {
         assertEquals(1, e.count("setReverb"))
         assertEquals(1, e.count("setOutputControl"))
     }
+
+    @Test
+    fun theCombinedEqIsDesignedOnceWhenBothEqCardsChanged() {
+        val e = engine()
+        e.syncAndWait()
+        e.clearRecords()
+        ctx.put(Constants.PREF_GEQ, R.string.key_geq_enable, true)
+        ctx.put(Constants.PREF_PEQ, R.string.key_peq_enable, true)
+        e.syncAndWait()
+        // One design, and the phase mode in front of it, as before.
+        assertEquals(1, e.count("setEqPhaseMode"))
+        assertEquals(1, e.count("setGraphicEqInternal"))
+        assertEquals(listOf("setEqPhaseMode", "setGraphicEqInternal"),
+            e.calls.map { it.substringBefore('(') }.filter { it.startsWith("setEq") || it.startsWith("setGraphicEq") })
+    }
+
+    @Test
+    fun aCardThatIsBothChangedAndForcedIsSentOnce() {
+        val e = engine()
+        e.syncAndWait()
+        e.clearRecords()
+        ctx.put(Constants.PREF_REVERB, R.string.key_reverb_preset, "3")
+        e.syncAndWait(arrayOf(Constants.PREF_REVERB, Constants.PREF_REVERB))
+        assertEquals(1, e.count("setReverb"))
+        assertEquals("setReverb(false,3)", e.lastArgs["setReverb"])
+    }
 }

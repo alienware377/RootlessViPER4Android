@@ -634,7 +634,15 @@ abstract class JamesDspBaseEngine(val context: Context, val callbacks: JamesDspW
             val convolverAdvImp = cache.get(R.string.key_convolver_adv_imp, Constants.DEFAULT_CONVOLVER_ADVIMP)
             val convolverMode = cache.get(R.string.key_convolver_mode, "0").toInt()
 
-            val targets = cache.changedNamespaces.toTypedArray() + forceUpdateNamespaces
+            // A card can be both changed and forced, and several requests can
+            // force the same one; it only needs sending once.
+            val targets = LinkedHashSet<String>().apply {
+                addAll(cache.changedNamespaces)
+                addAll(forceUpdateNamespaces)
+            }
+            // The graphic and the parametric EQ share one filter, so one design
+            // serves both when both cards are in this run.
+            var combinedEqResult: Boolean? = null
             targets.forEach {
                 Timber.i("Committing new changes in namespace '$it'")
                 CrashBreadcrumb.mark(context, "apply start: " + it)
@@ -748,16 +756,12 @@ abstract class JamesDspBaseEngine(val context: Context, val callbacks: JamesDspW
                     )
                     Constants.PREF_SPECTRUMEXT -> setSpectrumExtension(spxEnabled, spxBark, spxStrength)
                     Constants.PREF_EQ -> setMultiEqualizer(eqEnabled, eqFilterType, eqInterpolationMode, eqBands)
-                    Constants.PREF_GEQ -> {
+                    Constants.PREF_GEQ, Constants.PREF_PEQ -> combinedEqResult ?: run {
                         // Phase mode first: it rebuilds the coefficient
                         // generator, so the nodes must be re-sent after it.
                         setEqPhaseMode(geqLinearPhase)
                         setGraphicEqCombined(geqEnabled, geqBands, peqEnabled, peqBandsStr, peqPreamp)
-                    }
-                    Constants.PREF_PEQ -> {
-                        setEqPhaseMode(geqLinearPhase)
-                        setGraphicEqCombined(geqEnabled, geqBands, peqEnabled, peqBandsStr, peqPreamp)
-                    }
+                    }.also { combinedEqResult = it }
                     Constants.PREF_REVERB -> setReverb(reverbEnabled, reverbPreset)
                     Constants.PREF_STEREOWIDE -> setStereoEnhancement(swEnabled, swMode)
                     Constants.PREF_CROSSFEED -> setCrossfeed(crossfeedEnabled, crossfeedMode)
