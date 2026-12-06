@@ -718,7 +718,7 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
         try {
             if (!shizukuCapture)
                 initialSource = PlaybackCaptureSource(
-                    buildCaptureWithFallback(encodingFormat, sampleRate, captureBytes, bufferSizeBytes)
+                    buildCaptureWithFallback(encodingFormat, sampleRate, captureBytes, configuredBufferSize * bytesPerSample)
                 )
             track = buildAudioTrack(encodingFormat, sampleRate, trackBytes, plan != null)
         }
@@ -837,7 +837,7 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
                             }
 
                             // Recreate recorder with new AudioPlaybackRecordingConfiguration
-                            source = PlaybackCaptureSource(buildCaptureWithFallback(encodingFormat, sampleRate, captureBytes, bufferSizeBytes))
+                            source = PlaybackCaptureSource(buildCaptureWithFallback(encodingFormat, sampleRate, captureBytes, configuredBufferSize * bytesPerSample))
                         }
                         Timber.d("Recorder recreated")
                     }
