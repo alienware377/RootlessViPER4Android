@@ -4,6 +4,8 @@ import java.io.EOFException
 import java.io.InputStream
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import java.nio.FloatBuffer
+import java.nio.ShortBuffer
 
 /**
  * Reads raw PCM that the Shizuku capture helper writes into a pipe, and hands
@@ -22,12 +24,17 @@ class PcmPipeReader(
     private val order: ByteOrder = ByteOrder.nativeOrder(),
 ) {
     private var bytes = ByteArray(0)
-    private var view: ByteBuffer = ByteBuffer.wrap(bytes).order(order)
+    // Typed views are made once per buffer size, not once per read: this runs
+    // on the audio thread, every few milliseconds.
+    private var floats: FloatBuffer = FloatBuffer.allocate(0)
+    private var shorts: ShortBuffer = ShortBuffer.allocate(0)
 
     private fun ensure(size: Int) {
         if (bytes.size < size) {
             bytes = ByteArray(size)
-            view = ByteBuffer.wrap(bytes).order(order)
+            val view = ByteBuffer.wrap(bytes).order(order)
+            floats = view.asFloatBuffer()
+            shorts = view.asShortBuffer()
         }
     }
 
@@ -46,9 +53,8 @@ class PcmPipeReader(
     fun read(out: FloatArray): Int {
         val size = out.size * Float.SIZE_BYTES
         fill(size)
-        view.clear()
-        view.limit(size)
-        view.asFloatBuffer().get(out, 0, out.size)
+        floats.clear()
+        floats.get(out, 0, out.size)
         return out.size
     }
 
@@ -56,9 +62,8 @@ class PcmPipeReader(
     fun read(out: ShortArray): Int {
         val size = out.size * Short.SIZE_BYTES
         fill(size)
-        view.clear()
-        view.limit(size)
-        view.asShortBuffer().get(out, 0, out.size)
+        shorts.clear()
+        shorts.get(out, 0, out.size)
         return out.size
     }
 
