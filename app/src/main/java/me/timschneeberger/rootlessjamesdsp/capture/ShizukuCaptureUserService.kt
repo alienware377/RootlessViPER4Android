@@ -267,6 +267,10 @@ class ShizukuCaptureUserService(private val context: Context) : IShizukuCaptureS
     }
 
     private fun pump(ar: AudioRecord, out: ParcelFileDescriptor, req: Request, gen: Int) {
+        // A late pump overruns the recorder and the gap is heard. Best effort:
+        // the shell user may not be allowed to raise it.
+        try { Process.setThreadPriority(Process.THREAD_PRIORITY_URGENT_AUDIO) }
+        catch (e: Throwable) { Log.d(TAG, "pump priority left at default: ${e.message}") }
         val frameBytes = if (req.encoding == AudioFormat.ENCODING_PCM_FLOAT) 8 else 4
         val buffer = ByteBuffer.allocateDirect(req.readFrames * frameBytes)
         val current = { running && generation == gen }
