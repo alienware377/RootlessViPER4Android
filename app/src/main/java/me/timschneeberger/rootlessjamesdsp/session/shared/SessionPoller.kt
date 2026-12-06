@@ -17,27 +17,68 @@ import kotlin.coroutines.CoroutineContext
  *
  * [read] is the slow part (the system dumps) and runs on [readContext]. [handle] gets its result
  * back on [mainContext], because the session databases are only touched from there.
- * One poll runs at a time.
+ * One poll runs at a time. Everything here is called from the main thread.
  *
- * Everything this class started ends in [destroy]: the continuous loop is cancelled and a poll that
- * is still reading is dropped without calling [handle].
+ * Requests come in three kinds:
+ *  - [pollOnce] with blocking = true waits for its turn and then polls.
+ *  - [pollOnce] with blocking = false polls now. If a poll is already reading, it only polls again
+ *    when that read started before the request, since a read that started later has seen
+ *    everything the request was about.
+ *  - [requestPoll] is for the system's change notifications, which come in bursts (a player
+ *    starting sends several in a row, and game sounds send them all the time). The first one polls
+ *    at once; the ones that follow while that poll runs, and for [cooldownMs] after it, add up to
+ *    one more poll when the cooldown ends. So a burst costs at most two polls, a steady stream one
+ *    per cooldown, and a request is never left unanswered: the poll after the last request always
+ *    starts after it.
+ *
+ * Everything this class started ends in [destroy]: the loops are cancelled and a poll that is
+ * still reading is dropped without calling [handle].
  */
 internal class SessionPoller<D>(
     mainContext: CoroutineContext,
     private val readContext: CoroutineContext,
     private val read: () -> D,
     private val handle: (D) -> Unit,
+    private val cooldownMs: Long = DEFAULT_COOLDOWN_MS,
 ) {
     private val scope = CoroutineScope(SupervisorJob() + mainContext)
     private val mutex = Mutex()
     private var continuousJob: Job? = null
     private var continuousIntervalMs = 0L
+    private var throttleJob: Job? = null
     private var destroyed = false
 
-    /** One poll. A non-blocking request is skipped while another poll is running. */
+    // Requests and reads are numbered so that "was this request seen by a read that started
+    // after it" is a comparison. The read counters are what the counts were when it started.
+    private var explicitRequests = 0L
+    private var eventRequests = 0L
+    private var explicitSeen = 0L
+    private var eventSeen = 0L
+
+    /** One poll, now. See the class comment for what happens when one is already running. */
     fun pollOnce(blocking: Boolean) {
         if (destroyed) return
-        scope.launch { poll(blocking) }
+        if (!blocking) explicitRequests++
+        scope.launch {
+            // The poll that holds the lock checks for newer requests when it is done.
+            if (!blocking && mutex.isLocked) return@launch
+            poll()
+        }
+    }
+
+    /** A change notification from the system: polls, but not more often than once per cooldown. */
+    fun requestPoll() {
+        if (destroyed) return
+        eventRequests++
+        if (throttleJob?.isActive == true) return
+
+        throttleJob = scope.launch {
+            do {
+                poll()
+                delay(cooldownMs)
+            } while (eventRequests > eventSeen)
+            throttleJob = null
+        }
     }
 
     /**
@@ -58,7 +99,7 @@ internal class SessionPoller<D>(
         continuousIntervalMs = intervalMs
         continuousJob = scope.launch {
             while (isActive) {
-                poll(true)
+                poll()
                 delay(intervalMs)
             }
         }
@@ -66,19 +107,27 @@ internal class SessionPoller<D>(
 
     fun destroy() {
         destroyed = true
-        continuousJob?.cancel()
         continuousJob = null
-        // Also takes down polls that were started by pollOnce and are still reading.
+        throttleJob = null
+        // Takes down the loops and any poll that is still reading.
         scope.cancel()
     }
 
-    private suspend fun poll(blocking: Boolean) {
+    private suspend fun poll() {
         if (destroyed) return
-        if (mutex.isLocked && !blocking) return
 
         mutex.withLock {
-            val result = withContext(readContext) { read() }
-            if (!destroyed) handle(result)
+            do {
+                explicitSeen = explicitRequests
+                eventSeen = eventRequests
+                val result = withContext(readContext) { read() }
+                if (destroyed) return
+                handle(result)
+            } while (explicitRequests > explicitSeen && !destroyed)
         }
+    }
+
+    companion object {
+        const val DEFAULT_COOLDOWN_MS = 300L
     }
 }

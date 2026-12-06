@@ -88,7 +88,7 @@ abstract class BaseSessionManager(protected val context: Context) : DumpManager.
                 super.onPlaybackConfigChanged(configs)
 
                 Timber.d("Playback config changed")
-                pollOnce(false)
+                poller.requestPoll()
             }
         }
         audioManager.registerAudioPlaybackCallback(audioPlaybackCallback!!, Handler(Looper.getMainLooper()))
@@ -189,7 +189,7 @@ abstract class BaseSessionManager(protected val context: Context) : DumpManager.
                 return
 
             Timber.d("Audio effect control session broadcast: $sessionId (${intent.getStringExtra(AudioEffect.EXTRA_PACKAGE_NAME)})")
-            pollOnce(false)
+            poller.requestPoll()
         }
     }
 
@@ -203,6 +203,6 @@ abstract class BaseSessionManager(protected val context: Context) : DumpManager.
                     "usage ${it.playbackInfo?.audioAttributes?.usage}")
         }
 
-        pollOnce(false)
+        poller.requestPoll()
     }
 }
