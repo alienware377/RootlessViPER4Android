@@ -288,9 +288,13 @@ void TapeProcess(JamesDSPLib *jdsp, size_t n)
 		t->flutterPhase += t->flutterInc;
 		if (t->flutterPhase > 2.0f * (float)M_PI) t->flutterPhase -= 2.0f * (float)M_PI;
 
-		const float offset = t->base
-			+ t->wowDepth * sinf(t->wowPhase)
-			+ t->flutterDepth * sinf(t->flutterPhase);
+		/* A depth of zero makes its term zero whatever the sine is, so the
+		   sine is only taken for the depths that are in use. */
+		float offset = t->base;
+		if (t->wowDepth != 0.0f)
+			offset = offset + t->wowDepth * sinf(t->wowPhase);
+		if (t->flutterDepth != 0.0f)
+			offset = offset + t->flutterDepth * sinf(t->flutterPhase);
 
 		for (int ch = 0; ch < 2; ch++)
 		{
