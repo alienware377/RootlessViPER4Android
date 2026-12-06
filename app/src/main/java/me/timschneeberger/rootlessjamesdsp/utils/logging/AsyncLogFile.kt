@@ -52,8 +52,12 @@ class AsyncLogFile(private val file: File, private val limitBytes: Long = DEFAUL
         if (failed) return true
         val barrier = Barrier(CountDownLatch(1))
         return try {
-            queue.offer(barrier, timeoutMs, TimeUnit.MILLISECONDS) &&
-                    barrier.done.await(timeoutMs, TimeUnit.MILLISECONDS)
+            if (!queue.offer(barrier, timeoutMs, TimeUnit.MILLISECONDS)) return false
+            // The writer sets [failed] and then empties the queue. If it gave
+            // up between the check above and the offer, nobody is left to
+            // release this barrier; if it has not yet, it still will.
+            if (failed) return true
+            barrier.done.await(timeoutMs, TimeUnit.MILLISECONDS)
         } catch (_: InterruptedException) {
             false
         }
