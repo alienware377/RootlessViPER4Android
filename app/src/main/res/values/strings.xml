@@ -1594,7 +1594,7 @@ Please press \'Continue\' below to re-do the setup wizard.</string>
     <!-- Match EQ -->
     <string name="geq_match">Match to a target</string>
     <string name="matcheq_title">Match to a target</string>
-    <string name="matcheq_info">Makes your headphones sound like a target curve. Pick your headphones (or load a measurement), pick the sound you want, and this works out the graphic EQ curve that gets you there. The result replaces the graphic EQ\'s current curve, and you can still edit it there afterwards.\n\nMeasurements and targets are downloaded from the AutoEq project only when you pick one. You can also load your own files: CSV or text with a frequency and a level on each line, REW exports and AutoEq files all work.</string>
+    <string name="matcheq_info">Makes your headphones sound like a target curve. Pick your headphones (or load a measurement), pick the sound you want, and this works out the graphic EQ curve that gets you there. The result replaces the graphic EQ\'s current curve, and you can still edit it there afterwards.\n\nMeasurements and targets are downloaded from the AutoEq project or squig.link only when you pick one. You can also load your own files: CSV or text with a frequency and a level on each line, REW exports and AutoEq files all work.</string>
     <string name="matcheq_headphones">Your headphones</string>
     <string name="matcheq_find_autoeq">Find in AutoEQ</string>
     <string name="matcheq_find_autoeq_summary">Search the AutoEQ database for your model</string>
@@ -1604,6 +1604,26 @@ Please press \'Continue\' below to re-do the setup wizard.</string>
     <string name="matcheq_measurement_none">No headphones picked yet</string>
     <string name="matcheq_measurement_from_autoeq">%1$s, measured by %2$s</string>
     <string name="matcheq_measurement_from_file">%1$s, from your file</string>
+    <string name="matcheq_measurement_from_squig">%1$s, measured by %2$s on squig.link</string>
+    <string name="matcheq_find_squig">Find on squig.link</string>
+    <string name="matcheq_find_squig_summary">Search the graphs of over a hundred reviewers</string>
+    <string name="matcheq_squig_target">Pick a squig.link target</string>
+    <string name="matcheq_squig_target_summary">Targets from the squig.link site your headphones came from, made for its measurements. Otherwise squig.link\'s own.</string>
+    <string name="matcheq_squig_targets_title">Targets on %1$s</string>
+    <string name="matcheq_target_squig_named">squig.link: %1$s</string>
+    <string name="matcheq_squig_no_targets">This site does not list any targets.</string>
+    <string name="matcheq_squig_no_file">squig.link has no file for this one, even though the site lists it.</string>
+    <string name="squig_search">Search squig.link</string>
+    <string name="squig_enter_model">Type a model to search the graphs on squig.link</string>
+    <string name="squig_all_sites">All sites</string>
+    <string name="squig_site">Site</string>
+    <string name="squig_site_named">Site: %1$s</string>
+    <string name="squig_loading_sites">Reading the squig.link site list…</string>
+    <string name="squig_loading_books">Reading sites: %1$d of %2$d</string>
+    <string name="squig_searching">Still reading sites…</string>
+    <string name="squig_no_results">Nothing found. Try fewer words or another spelling.</string>
+    <string name="squig_unreachable">Could not reach squig.link. Check the connection. In some countries it only works with a VPN. Sites read before still work without one.</string>
+    <string name="squig_hit">%1$s, %2$s</string>
     <string name="matcheq_measurement_estimated">No raw measurement is published for this one, so it is estimated from its AutoEQ profile. Expect it to be close, not exact.</string>
     <string name="matcheq_target_header">Target sound</string>
     <string name="matcheq_target">Target</string>

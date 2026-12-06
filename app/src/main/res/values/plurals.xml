@@ -16,4 +16,12 @@
         <item quantity="one">%d unsupported app has been automatically excluded. Tap for details.</item>
         <item quantity="other">%d unsupported apps have been automatically excluded. Tap for details.</item>
     </plurals>
+    <plurals name="squig_hit_variants">
+        <item quantity="one">%1$s, %2$s, %3$d version</item>
+        <item quantity="other">%1$s, %2$s, %3$d versions</item>
+    </plurals>
+    <plurals name="squig_some_unreachable">
+        <item quantity="one">%d site could not be reached, so its graphs are left out.</item>
+        <item quantity="other">%d sites could not be reached, so their graphs are left out.</item>
+    </plurals>
 </resources>

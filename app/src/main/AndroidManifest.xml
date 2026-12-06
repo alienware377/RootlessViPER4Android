@@ -237,6 +237,16 @@
         </activity>
 
         <activity
+            android:name=".activity.SquigSelectorActivity"
+            android:exported="false"
+            android:theme="@style/Theme.RootlessJamesDSP"
+            android:windowSoftInputMode="adjustResize">
+            <meta-data
+                android:name="android.support.PARENT_ACTIVITY"
+                android:value=".activity.MatchEqActivity" />
+        </activity>
+
+        <activity
             android:name=".activity.AppCompatibilityActivity"
             android:exported="false"
             android:label="@string/title_activity_app_compat"

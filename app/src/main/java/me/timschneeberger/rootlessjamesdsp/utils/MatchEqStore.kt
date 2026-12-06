@@ -10,6 +10,7 @@ import me.timschneeberger.rootlessjamesdsp.matcheq.MatchEqParams
 import me.timschneeberger.rootlessjamesdsp.matcheq.MatchEqResult
 import me.timschneeberger.rootlessjamesdsp.matcheq.MatchEqSolver
 import me.timschneeberger.rootlessjamesdsp.matcheq.Rig
+import me.timschneeberger.rootlessjamesdsp.matcheq.SquigDb
 
 /**
  * Reads and writes Match EQ's settings in the dsp_matcheq namespace.
@@ -21,6 +22,7 @@ import me.timschneeberger.rootlessjamesdsp.matcheq.Rig
  */
 object MatchEqStore {
     const val TARGET_FILE = "file"
+    const val TARGET_SQUIG = "squig"
 
     // Multi-process mode, like every other dsp_ namespace: a preset load swaps
     // the file on disk, and this makes the next read pick the new one up
@@ -47,7 +49,18 @@ object MatchEqStore {
     fun target(ctx: Context, p: SharedPreferences = prefs(ctx)): FrequencyCurve? = when (targetId(ctx, p)) {
         AutoEqTargets.FLAT_ID -> MatchEqSolver.flatTarget()
         TARGET_FILE -> FrequencyCurve.deserialize(p.getString(key(ctx, R.string.key_matcheq_target_file_curve), null))
+        TARGET_SQUIG -> FrequencyCurve.deserialize(p.getString(key(ctx, R.string.key_matcheq_target_squig_curve), null))
         else -> FrequencyCurve.deserialize(p.getString(key(ctx, R.string.key_matcheq_target_curve), null))
+    }
+
+    /**
+     * The squig.link database the measurement came from, so its own targets can
+     * be offered. Null when the measurement came from somewhere else.
+     */
+    fun squigDb(ctx: Context, p: SharedPreferences = prefs(ctx)): SquigDb? {
+        val parts = p.getString(key(ctx, R.string.key_matcheq_squig_db), null)?.split('\t') ?: return null
+        if (parts.size != 3 || !parts[2].startsWith("https://")) return null
+        return SquigDb(parts[0], parts[1], parts[2])
     }
 
     fun params(ctx: Context, p: SharedPreferences = prefs(ctx)): MatchEqParams {
@@ -78,6 +91,7 @@ object MatchEqStore {
 
     fun putMeasurement(
         ctx: Context, curve: FrequencyCurve, name: String, origin: String, rig: Rig?, estimated: Boolean,
+        squig: SquigDb? = null,
     ) {
         prefs(ctx).edit()
             .putString(key(ctx, R.string.key_matcheq_measurement), curve.forStorage().serialize())
@@ -86,6 +100,8 @@ object MatchEqStore {
             .putString(key(ctx, R.string.key_matcheq_measurement_rig),
                 rig?.let { "${it.source}\t${it.form}\t${it.rig ?: ""}" } ?: "")
             .putBoolean(key(ctx, R.string.key_matcheq_measurement_estimated), estimated)
+            .putString(key(ctx, R.string.key_matcheq_squig_db),
+                squig?.let { "${it.site.replace('\t', ' ')}\t${it.type.replace('\t', ' ')}\t${it.baseUrl}" } ?: "")
             .apply()
     }
 
@@ -99,6 +115,10 @@ object MatchEqStore {
             TARGET_FILE -> {
                 e.putString(key(ctx, R.string.key_matcheq_target_file_curve), curve?.forStorage()?.serialize())
                 e.putString(key(ctx, R.string.key_matcheq_target_name), fileName)
+            }
+            TARGET_SQUIG -> {
+                e.putString(key(ctx, R.string.key_matcheq_target_squig_curve), curve?.forStorage()?.serialize())
+                e.putString(key(ctx, R.string.key_matcheq_target_squig_name), fileName)
             }
             else -> e.putString(key(ctx, R.string.key_matcheq_target_curve), curve?.forStorage()?.serialize())
         }

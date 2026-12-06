@@ -476,6 +476,11 @@
     <string name="key_matcheq_target_curve" translatable="false">matcheq_target_curve</string>
     <string name="key_matcheq_target_name" translatable="false">matcheq_target_name</string>
     <string name="key_matcheq_target_file_curve" translatable="false">matcheq_target_file_curve</string>
+    <string name="key_matcheq_target_squig_curve" translatable="false">matcheq_target_squig_curve</string>
+    <string name="key_matcheq_target_squig_name" translatable="false">matcheq_target_squig_name</string>
+    <string name="key_matcheq_squig_db" translatable="false">matcheq_squig_db</string>
+    <string name="key_matcheq_find_squig" translatable="false">matcheq_find_squig</string>
+    <string name="key_matcheq_squig_target" translatable="false">matcheq_squig_target</string>
     <string name="key_matcheq_load_target" translatable="false">matcheq_load_target</string>
     <string name="key_matcheq_show_all_targets" translatable="false">matcheq_show_all_targets</string>
     <string name="key_matcheq_bass" translatable="false">matcheq_bass</string>

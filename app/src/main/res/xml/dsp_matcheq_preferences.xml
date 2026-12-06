@@ -34,6 +34,12 @@
             android:persistent="false"
             app:iconSpaceReserved="false"/>
         <Preference
+            android:key="@string/key_matcheq_find_squig"
+            android:title="@string/matcheq_find_squig"
+            android:summary="@string/matcheq_find_squig_summary"
+            android:persistent="false"
+            app:iconSpaceReserved="false"/>
+        <Preference
             android:key="@string/key_matcheq_load_measurement"
             android:title="@string/matcheq_load_measurement"
             android:summary="@string/matcheq_load_measurement_summary"
@@ -53,6 +59,12 @@
             android:key="@string/key_matcheq_load_target"
             android:title="@string/matcheq_load_target"
             android:summary="@string/matcheq_load_target_summary"
+            android:persistent="false"
+            app:iconSpaceReserved="false"/>
+        <Preference
+            android:key="@string/key_matcheq_squig_target"
+            android:title="@string/matcheq_squig_target"
+            android:summary="@string/matcheq_squig_target_summary"
             android:persistent="false"
             app:iconSpaceReserved="false"/>
         <me.timschneeberger.rootlessjamesdsp.preference.MaterialSwitchPreference

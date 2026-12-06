@@ -10,12 +10,15 @@ import androidx.lifecycle.lifecycleScope
 import androidx.preference.ListPreference
 import androidx.preference.Preference
 import androidx.preference.PreferenceFragmentCompat
+import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import me.timschneeberger.rootlessjamesdsp.R
 import me.timschneeberger.rootlessjamesdsp.activity.MatchEqActivity
+import me.timschneeberger.rootlessjamesdsp.activity.SquigSelectorActivity
 import me.timschneeberger.rootlessjamesdsp.api.AutoEqDataClient
+import me.timschneeberger.rootlessjamesdsp.api.SquigClient
 import me.timschneeberger.rootlessjamesdsp.contract.AutoEqPick
 import me.timschneeberger.rootlessjamesdsp.contract.AutoEqPickContract
 import me.timschneeberger.rootlessjamesdsp.matcheq.AutoEqIndex
@@ -25,6 +28,9 @@ import me.timschneeberger.rootlessjamesdsp.matcheq.CurveParser
 import me.timschneeberger.rootlessjamesdsp.matcheq.FrequencyCurve
 import me.timschneeberger.rootlessjamesdsp.matcheq.MatchEqSolver
 import me.timschneeberger.rootlessjamesdsp.matcheq.Rig
+import me.timschneeberger.rootlessjamesdsp.matcheq.Squig
+import me.timschneeberger.rootlessjamesdsp.matcheq.SquigDb
+import me.timschneeberger.rootlessjamesdsp.matcheq.SquigTargets
 import me.timschneeberger.rootlessjamesdsp.preference.MaterialSeekbarPreference
 import me.timschneeberger.rootlessjamesdsp.utils.Constants
 import me.timschneeberger.rootlessjamesdsp.utils.MatchEqStore
@@ -41,8 +47,14 @@ class MatchEqFragment : PreferenceFragmentCompat() {
     private val host get() = activity as? MatchEqActivity
     private val client by lazy { AutoEqDataClient(requireContext()) }
 
+    private val squigClient by lazy { SquigClient(requireContext()) }
+
     private val pickLauncher = registerForActivityResult(AutoEqPickContract()) { pick ->
         pick?.let { loadFromAutoEq(it) }
+    }
+
+    private val squigLauncher = registerForActivityResult(SquigSelectorActivity.Contract()) { pick ->
+        pick?.let { loadFromSquig(it) }
     }
 
     private val measurementFileLauncher =
@@ -63,7 +75,9 @@ class MatchEqFragment : PreferenceFragmentCompat() {
             getString(R.string.key_matcheq_measurement_rig),
             getString(R.string.key_matcheq_show_all_targets),
             getString(R.string.key_matcheq_target),
-            getString(R.string.key_matcheq_target_name) -> refresh()
+            getString(R.string.key_matcheq_target_name),
+            getString(R.string.key_matcheq_target_squig_name),
+            getString(R.string.key_matcheq_squig_db) -> refresh()
             getString(R.string.key_matcheq_bass) ->
                 findPreference<MaterialSeekbarPreference>(key)?.setValue(
                     MatchEqStore.prefs(requireContext()).getFloat(key, 0f))
@@ -77,6 +91,14 @@ class MatchEqFragment : PreferenceFragmentCompat() {
 
         findPreference<Preference>(getString(R.string.key_matcheq_find_autoeq))?.setOnPreferenceClickListener {
             pickLauncher.launch(0)
+            true
+        }
+        findPreference<Preference>(getString(R.string.key_matcheq_find_squig))?.setOnPreferenceClickListener {
+            squigLauncher.launch(Unit)
+            true
+        }
+        findPreference<Preference>(getString(R.string.key_matcheq_squig_target))?.setOnPreferenceClickListener {
+            pickSquigTarget()
             true
         }
         findPreference<Preference>(getString(R.string.key_matcheq_load_measurement))?.setOnPreferenceClickListener {
@@ -116,9 +138,13 @@ class MatchEqFragment : PreferenceFragmentCompat() {
         findPreference<Preference>("matcheq_picked")?.summary = when {
             name.isNullOrEmpty() || MatchEqStore.measurement(ctx, p) == null -> getString(R.string.matcheq_measurement_none)
             else -> {
-                val line = if (origin.startsWith(ORIGIN_AUTOEQ))
-                    getString(R.string.matcheq_measurement_from_autoeq, name, origin.removePrefix(ORIGIN_AUTOEQ))
-                else getString(R.string.matcheq_measurement_from_file, name)
+                val line = when {
+                    origin.startsWith(ORIGIN_AUTOEQ) ->
+                        getString(R.string.matcheq_measurement_from_autoeq, name, origin.removePrefix(ORIGIN_AUTOEQ))
+                    origin.startsWith(ORIGIN_SQUIG) ->
+                        getString(R.string.matcheq_measurement_from_squig, name, origin.removePrefix(ORIGIN_SQUIG))
+                    else -> getString(R.string.matcheq_measurement_from_file, name)
+                }
                 if (p.getBoolean(getString(R.string.key_matcheq_measurement_estimated), false))
                     line + "\n\n" + getString(R.string.matcheq_measurement_estimated)
                 else line
@@ -143,6 +169,11 @@ class MatchEqFragment : PreferenceFragmentCompat() {
             labels.add(if (fileName.isNullOrEmpty()) getString(R.string.matcheq_target_file)
                 else getString(R.string.matcheq_target_file_named, fileName))
             values.add(MatchEqStore.TARGET_FILE)
+        }
+        val squigName = p.getString(getString(R.string.key_matcheq_target_squig_name), null)
+        if (p.getString(getString(R.string.key_matcheq_target_squig_curve), null) != null && !squigName.isNullOrEmpty()) {
+            labels.add(getString(R.string.matcheq_target_squig_named, squigName))
+            values.add(MatchEqStore.TARGET_SQUIG)
         }
         findPreference<ListPreference>(getString(R.string.key_matcheq_target))?.apply {
             entries = labels.toTypedArray()
@@ -173,6 +204,11 @@ class MatchEqFragment : PreferenceFragmentCompat() {
                 val p = MatchEqStore.prefs(ctx)
                 val curve = FrequencyCurve.deserialize(p.getString(getString(R.string.key_matcheq_target_file_curve), null))
                 MatchEqStore.putTarget(ctx, id, curve, 0.0, p.getString(getString(R.string.key_matcheq_target_name), null))
+            }
+            MatchEqStore.TARGET_SQUIG -> {
+                val p = MatchEqStore.prefs(ctx)
+                val curve = FrequencyCurve.deserialize(p.getString(getString(R.string.key_matcheq_target_squig_curve), null))
+                MatchEqStore.putTarget(ctx, id, curve, 0.0, p.getString(getString(R.string.key_matcheq_target_squig_name), null))
             }
             else -> {
                 val target = AutoEqTargets.byId(id) ?: return
@@ -290,6 +326,72 @@ class MatchEqFragment : PreferenceFragmentCompat() {
         }
     }
 
+    // ------------------------------------------------------------ squig.link
+
+    private fun loadFromSquig(pick: SquigSelectorActivity.Pick) {
+        val ctx = requireContext()
+        busy {
+            val measurement = try {
+                squigClient.measurement(pick.db, pick.file)
+            } catch (e: SquigClient.NotFoundException) {
+                say(ctx.getString(R.string.matcheq_squig_no_file))
+                return@busy
+            }
+            val rig = Squig.rigFor(pick.db.type)
+            MatchEqStore.putMeasurement(ctx, measurement, pick.name, ORIGIN_SQUIG + pick.db.site, rig, false, pick.db)
+
+            // Same rule as for AutoEQ picks: keep a target that still fits,
+            // otherwise start from the one AutoEq uses for this kind of rig.
+            val current = MatchEqStore.targetId(ctx)
+            val keep = current == MatchEqStore.TARGET_FILE || current == MatchEqStore.TARGET_SQUIG ||
+                (current != AutoEqTargets.FLAT_ID && AutoEqTargets.byId(current)?.suits(rig) == true &&
+                    MatchEqStore.target(ctx) != null)
+            val recommended = AutoEqTargets.recommended(rig)
+            if (!keep && recommended != null)
+                MatchEqStore.putTarget(ctx, recommended.id, downloadTarget(recommended), recommended.bassBoost)
+        }
+    }
+
+    /**
+     * Offers the targets of the squig.link site the headphones came from. Its
+     * targets are drawn for its own rig and compensation, so they suit its
+     * measurements better than anyone else's. Without a squig.link measurement,
+     * squig.link's main site is used.
+     */
+    private fun pickSquigTarget() {
+        val ctx = requireContext()
+        val db = MatchEqStore.squigDb(ctx) ?: SquigDb("Super* Review", "IEMs", Squig.ROOT_URL)
+        busy {
+            val targets = squigClient.targets(db)
+            if (targets == null || targets.names.isEmpty()) {
+                say(ctx.getString(R.string.matcheq_squig_no_targets))
+                return@busy
+            }
+            withContext(Dispatchers.Main) {
+                if (!isAdded) return@withContext
+                val names = targets.names.distinct()
+                MaterialAlertDialogBuilder(ctx)
+                    .setTitle(getString(R.string.matcheq_squig_targets_title, db.site))
+                    .setItems(names.toTypedArray()) { _, which -> loadSquigTarget(db, targets, names[which]) }
+                    .setNegativeButton(android.R.string.cancel, null)
+                    .show()
+            }
+        }
+    }
+
+    private fun loadSquigTarget(db: SquigDb, targets: SquigTargets, name: String) {
+        val ctx = requireContext()
+        busy {
+            val curve = try {
+                squigClient.target(targets, name)
+            } catch (e: SquigClient.NotFoundException) {
+                say(ctx.getString(R.string.matcheq_squig_no_file))
+                return@busy
+            }
+            MatchEqStore.putTarget(ctx, MatchEqStore.TARGET_SQUIG, curve, 0.0, "$name (${db.site})")
+        }
+    }
+
     // ------------------------------------------------------------ helpers
 
     /** Shows [text] from a [busy] block. */
@@ -348,6 +450,7 @@ class MatchEqFragment : PreferenceFragmentCompat() {
     companion object {
         const val ORIGIN_AUTOEQ = "autoeq:"
         const val ORIGIN_FILE = "file"
+        const val ORIGIN_SQUIG = "squig:"
         private const val MAX_FILE_BYTES = 4 * 1024 * 1024
         private val FILE_TYPES = arrayOf("text/*", "application/csv", "application/octet-stream", "*/*")
     }
