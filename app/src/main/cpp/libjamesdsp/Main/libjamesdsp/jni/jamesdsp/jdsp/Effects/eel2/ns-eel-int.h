@@ -118,6 +118,11 @@ typedef struct
 	int32_t slot, inuse;
 	void **memRegion;
 	char *type;
+	// Stand-ins for a handle that is out of range or not of the kind asked for,
+	// so a wrong id in a script reads an empty string or zero instead of
+	// whatever the id points at.
+	void *badString;
+	void *badNumber;
 } eel_builtin_memRegion;
 #define MAX_CMD_LEN 8192
 #define HISTORY_COUNT 15000

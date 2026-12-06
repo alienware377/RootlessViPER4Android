@@ -60,9 +60,16 @@ static void expect(const char *name, const char *src, float el, float er)
 	CHECK(ok && okl && okr, "%s: got %g %g, wanted %g %g", name, l, r, el, er);
 }
 
-int main(void)
+int main(int argc, char **argv)
 {
 	JamesDSPGlobalMemoryAllocation();
+	if (argc > 1)
+	{
+		float l, r;
+		run("script from the command line", argv[1], &l, &r);
+		printf("%g %g\n", l, r);
+		return 0;
+	}
 
 	printf("== script memory ==\n");
 	expect("write past the end reads zero",
@@ -93,6 +100,50 @@ int main(void)
 		"@init\nx = 16777000;\n@sample\nfft(x, 1024); fft_real(x, 32768); spl0 = 0.375; spl1 = 0.5;\n", 0.375f, 0.5f);
 	expect("matrix and filter helpers from outside the memory",
 		"@init\nx = 3000000000; z = 0;\n@sample\nt = det(x, 3, 3); transpose(x, 2, 2, x); inv(x, 2, 2, x); spl0 = 0.25; spl1 = 0.5;\n", 0.25f, 0.5f);
+
+	printf("== handles ==\n");
+	expect("convolver handle that does not exist",
+		"@init\nir = 1000; i = 0; loop(64, ir[i] = 0.01; i += 1;);\n"
+		"@sample\nConv1DProcess(999, 0); Conv1DProcess(-3, 0); Conv1DProcess(4000000000, 0); Conv1DProcess(1e30, 0, 0);\n"
+		"spl0 = 0.125; spl1 = 0.5;\n", 0.125f, 0.5f);
+	expect("convolver on buffers outside the memory",
+		"@init\nir = 1000; i = 0; loop(64, ir[i] = 0.01; i += 1;);\nh = Conv1DInit(256, 64, ir);\n"
+		"r1 = Conv1DInit(256, 64, 3000000000); r2 = Conv1DInit(256, 1e9, ir); r3 = Conv1DInit(256, 64, 16777200);\n"
+		"@sample\nConv1DProcess(h, 3000000000); Conv1DProcess(h, 16777200); Conv1DProcess(h, -50);\n"
+		"spl0 = (r1 < 0 && r2 < 0 && r3 < 0) ? 0.5 : 0.1; spl1 = h >= 0 ? 0.25 : 0.1;\n", 0.5f, 0.25f);
+	expect("convolver that was freed, and handles of the wrong kind",
+		"@init\nir = 1000; i = 0; loop(64, ir[i] = 0.01; i += 1;);\nx = xFloatF(1.5); h = Conv1DInit(256, 64, ir);\n"
+		"s = \"abc\"; DeleteSysVariable(h);\n"
+		"@sample\nConv1DProcess(h, 5000); Conv1DProcess(s, 5000); Conv1DProcess(x, 5000);\n"
+		"spl0 = strlen(h) + strlen(x) == 0 ? 0.25 : 0.1; spl1 = (xF2f32(s) == 0 && xF2f32(h) == 0 && xF2f32(x) == 1.5) ? 0.5 : 0.1;\n", 0.25f, 0.5f);
+	expect("strings from ids that are not strings",
+		"@init\ndone = 0;\n"
+		"@sample\n"
+		"done == 0 ? (printf(12345); printf(-7); printf(1e30); printf(0 / 0); sprintf(5555, 7777); sprintf(5555, 7777, 1, 2);\n"
+		"base64_encode(5555, 6666, 10); base64_decode(5555, 6666, 10); done = 1;);\n"
+		"spl0 = strlen(99999) + strlen(-3) + strcmp(1e9, -4) + strncmp(5555, 6666, 3) + stricmp(4e9, 7) + 0.5;\n"
+		"spl1 = match(\"%d\", 8888) + 0.25;\n", 0.5f, 0.25f);
+	expect("string that was freed twice",
+		"@init\ns = \"abc\"; DeleteSysVariable(s); DeleteSysVariable(s); DeleteSysVariable(-5); DeleteSysVariable(1e30);\ndone = 0;\n"
+		"@sample\ndone == 0 ? (printf(s); sprintf(s, \"%d\", 5); done = 1;);\n"
+		"spl0 = strlen(s) + 0.25; spl1 = 0.5;\n", 0.25f, 0.5f);
+	expect("high precision numbers from wrong handles",
+		"@init\ns = \"abc\";\n"
+		"@sample\n"
+		"r = xAdd(999, 998); q = xMul(s, -4); a = xqfmod(999, 998, 997); b = xDiv(1e30, 4000000000); c = xsqrt(0 / 0);\n"
+		"spl0 = xF2f32(r) + xF2f32(q) + xF2f32(a) + xF2f32(b) + xF2f32(c) + 0.125; spl1 = 0.5;\n", 0.125f, 0.5f);
+	expect("threads from wrong handles",
+		"@init\ns = \"abc\";\n@sample\nThreadCreate(999); ThreadJoin(999); ThreadCreate(-1); ThreadJoin(s); ThreadCreate(1e30);\n"
+		"spl0 = 0.375; spl1 = 0.5;\n", 0.375f, 0.5f);
+	expect("handle table fills up after repeated frees",
+		"@init\ni = 0; loop(25, h = xFloatF(1.5); i += 1;);\n"
+		"DeleteSysVariable(h); DeleteSysVariable(h); DeleteSysVariable(h); DeleteSysVariable(h - 1); DeleteSysVariable(h - 1);\n"
+		"i = 0; loop(200, h2 = xFloatF(2.5); i += 1;);\n"
+		"@sample\nspl0 = xF2f32(h2) * 0.1; spl1 = 0.5;\n", 0.25f, 0.5f);
+	expect("handle from before a reset",
+		"@init\ndone = 0;\n"
+		"@sample\ndone == 0 ? (h = xFloatF(3); resetSysMemRegion(); x = xF2f32(h); y = strlen(h); done = 1;);\n"
+		"spl0 = x + y + 0.25; spl1 = 0.5;\n", 0.25f, 0.5f);
 
 	printf(failures ? "FAIL (%d)\n" : "PASS\n", failures);
 	return failures != 0;
