@@ -91,6 +91,16 @@ class AssetInstallTest {
     }
 
     @Test
+    fun countsOnlyTheFilesItWrote() {
+        val root = tmp.newFolder()
+        assertEquals(5, AssetManagerExtensions.installCounting(FakeAssets(bundled), root, force = false).copied)
+        // nothing missing, so nothing written and nobody needs telling
+        assertEquals(0, AssetManagerExtensions.installCounting(FakeAssets(bundled), root, force = false).copied)
+        File(root, "DDC/two.vdc").delete()
+        assertEquals(1, AssetManagerExtensions.installCounting(FakeAssets(bundled), root, force = false).copied)
+    }
+
+    @Test
     fun noPartFilesLeftBehind() {
         val root = tmp.newFolder()
         AssetManagerExtensions.install(FakeAssets(bundled), root, force = true)

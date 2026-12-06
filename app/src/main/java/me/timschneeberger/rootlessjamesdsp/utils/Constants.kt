@@ -66,6 +66,9 @@ object Constants {
     const val PREF_MATCHEQ = "dsp_matcheq"
     const val KEY_CHAIN_ORDER = "order"
 
+    /** Namespaces whose settings name files from the library folders. */
+    val LIBRARY_NAMESPACES = arrayOf(PREF_CONVOLVER, PREF_DDC, PREF_LIVEPROG, PREF_LIVEPROG2, PREF_LIVEPROG3, PREF_LIVEPROG4)
+
     // Default string values
     const val DEFAULT_CONVOLVER_ADVIMP = "-80;-100;0;0;0;0"
     const val DEFAULT_GEQ = "GraphicEQ: "
@@ -92,6 +95,8 @@ object Constants {
     /** Voice isolation started, stopped or failed; only its card listens. */
     const val ACTION_VOICE_ISOLATION_STATUS_CHANGED = BuildConfig.APPLICATION_ID + ".action.voice_isolation.STATUS_CHANGED"
     const val ACTION_PRESET_LOADED = BuildConfig.APPLICATION_ID + ".action.preset.LOADED"
+    /** The bundled files finished copying into the library folders after the UI was already up. */
+    const val ACTION_ASSETS_INSTALLED = BuildConfig.APPLICATION_ID + ".action.assets.INSTALLED"
     const val ACTION_GRAPHIC_EQ_CHANGED = BuildConfig.APPLICATION_ID + ".action.preferences.graphiceq.CHANGED"
     /** The graphic EQ was switched on from outside its card (Match EQ); the card should show it. */
     const val ACTION_GRAPHIC_EQ_SWITCHED_ON = BuildConfig.APPLICATION_ID + ".action.preferences.graphiceq.SWITCHED_ON"

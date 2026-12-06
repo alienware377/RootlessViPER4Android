@@ -1,9 +1,11 @@
 package me.timschneeberger.rootlessjamesdsp.utils.extensions
 
 import android.content.Context
+import android.content.Intent
 import android.content.res.AssetManager
 import me.timschneeberger.rootlessjamesdsp.R
 import me.timschneeberger.rootlessjamesdsp.utils.Constants
+import me.timschneeberger.rootlessjamesdsp.utils.extensions.ContextExtensions.sendLocalBroadcast
 import timber.log.Timber
 import java.io.File
 import java.io.FileNotFoundException
@@ -32,25 +34,31 @@ object AssetManagerExtensions {
      * Copies the bundled files. Without [force] only files that are missing
      * are written, so edits survive; with it everything is overwritten.
      *
-     * @return false if any file could not be copied
+     * @return how it went, and how many files were written
      *
      * A bundled file the user deleted stays deleted: this runs once per app
      * version and from the repair button, not on every start.
      */
-    fun AssetManager.installPrivateAssets(context: Context, force: Boolean): Boolean {
+    fun AssetManager.installPrivateAssets(context: Context, force: Boolean): InstallResult {
         Timber.d("Installing private assets; force=$force")
-        val root = context.getExternalFilesDir(null) ?: return false
+        val root = context.getExternalFilesDir(null) ?: return InstallResult(false, 0)
         return synchronized(installLock) {
             try {
-                install(asSource(), root, force)
+                installCounting(asSource(), root, force)
             }
             catch (ex: Exception) {
                 Timber.e("Failed to extract assets")
                 Timber.e(ex)
-                false
+                InstallResult(false, 0)
             }
         }
     }
+
+    /**
+     * @param ok false if any file could not be copied
+     * @param copied how many files were written
+     */
+    data class InstallResult(val ok: Boolean, val copied: Int)
 
     /**
      * The version the bundled files were last copied for. Zero makes the next
@@ -63,17 +71,26 @@ object AssetManagerExtensions {
             .apply()
     }
 
+    /** Tells the open pickers and the engine that the library folders now hold new files. */
+    fun Context.announceAssetsInstalled() {
+        sendLocalBroadcast(Intent(Constants.ACTION_ASSETS_INSTALLED))
+    }
+
     /** Whether the three library folders are all there, a cheap sign the copy did not get lost. */
     fun AssetManager.hasPrivateAssetDirs(context: Context): Boolean {
         val root = context.getExternalFilesDir(null) ?: return false
         return PRIVATE_ASSET_DIRS.all { File(root, it).isDirectory }
     }
 
-    internal fun install(source: AssetSource, destRoot: File, force: Boolean): Boolean {
+    internal fun install(source: AssetSource, destRoot: File, force: Boolean): Boolean =
+        installCounting(source, destRoot, force).ok
+
+    internal fun installCounting(source: AssetSource, destRoot: File, force: Boolean): InstallResult {
         var ok = true
+        val copied = IntArray(1)
         for (dir in PRIVATE_ASSET_DIRS)
-            ok = copyDir(source, dir, destRoot, force) && ok
-        return ok
+            ok = copyDir(source, dir, destRoot, force, copied) && ok
+        return InstallResult(ok, copied[0])
     }
 
     /**
@@ -81,21 +98,23 @@ object AssetManagerExtensions {
      * and the listing is read once per folder instead of once per file. A
      * child that turns out to be a folder (open fails) is walked instead.
      */
-    private fun copyDir(source: AssetSource, assetDir: String, destRoot: File, force: Boolean): Boolean {
+    private fun copyDir(source: AssetSource, assetDir: String, destRoot: File, force: Boolean, copied: IntArray): Boolean {
         val children = source.list(assetDir) ?: return true
         var ok = true
         for (child in children) {
             val assetPath = "$assetDir/$child"
             val dest = File(destRoot, assetPath)
             if (dest.isDirectory) {
-                ok = copyDir(source, assetPath, destRoot, force) && ok
+                ok = copyDir(source, assetPath, destRoot, force, copied) && ok
                 continue
             }
             if (dest.exists() && !force)
                 continue
             try {
-                if (!copyFile(source, assetPath, dest))
-                    ok = copyDir(source, assetPath, destRoot, force) && ok
+                if (copyFile(source, assetPath, dest))
+                    copied[0]++
+                else
+                    ok = copyDir(source, assetPath, destRoot, force, copied) && ok
             }
             catch (ex: IOException) {
                 Timber.e(ex, "Failed to copy asset $assetPath")

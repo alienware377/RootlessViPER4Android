@@ -194,6 +194,7 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
         // Setup general-purpose broadcast receiver
         val filter = IntentFilter()
         filter.addAction(ACTION_PREFERENCES_UPDATED)
+        filter.addAction(Constants.ACTION_ASSETS_INSTALLED)
         filter.addAction(ACTION_SAMPLE_RATE_UPDATED)
         filter.addAction(ACTION_SERVICE_RELOAD_LIVEPROG)
         filter.addAction(ACTION_SERVICE_HARD_REBOOT_CORE)
@@ -425,6 +426,9 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
                 // arrives after the settings were pushed at the 48 kHz default.
                 ACTION_SAMPLE_RATE_UPDATED -> { engine.clearCache(); engine.syncWithPreferences() }
                 ACTION_PREFERENCES_UPDATED -> engine.syncWithPreferences()
+                // Bundled files finished copying; settings that named them
+                // may have been applied while they were missing.
+                Constants.ACTION_ASSETS_INSTALLED -> engine.syncWithPreferences(Constants.LIBRARY_NAMESPACES)
                 // A head set finished preparing in the background.
                 Constants.ACTION_BINAURAL_SET_READY -> engine.syncWithPreferences(arrayOf(Constants.PREF_BINAURAL))
                 ACTION_SERVICE_RELOAD_LIVEPROG -> engine.syncWithPreferences(arrayOf(Constants.PREF_LIVEPROG, Constants.PREF_LIVEPROG2, Constants.PREF_LIVEPROG3, Constants.PREF_LIVEPROG4))

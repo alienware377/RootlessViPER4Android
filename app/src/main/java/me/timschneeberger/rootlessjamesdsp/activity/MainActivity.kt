@@ -64,6 +64,8 @@ import me.timschneeberger.rootlessjamesdsp.utils.Result
 import me.timschneeberger.rootlessjamesdsp.utils.SdkCheck
 import me.timschneeberger.rootlessjamesdsp.utils.extensions.AssetManagerExtensions.hasPrivateAssetDirs
 import me.timschneeberger.rootlessjamesdsp.utils.extensions.AssetManagerExtensions.installPrivateAssets
+import me.timschneeberger.rootlessjamesdsp.utils.extensions.AssetManagerExtensions.setAssetsInstalledVersion
+import me.timschneeberger.rootlessjamesdsp.utils.extensions.AssetManagerExtensions.announceAssetsInstalled
 import me.timschneeberger.rootlessjamesdsp.utils.extensions.ContextExtensions.broadcastPresetLoadEvent
 import me.timschneeberger.rootlessjamesdsp.utils.extensions.ContextExtensions.check
 import me.timschneeberger.rootlessjamesdsp.utils.extensions.ContextExtensions.getAppName
@@ -293,12 +295,16 @@ class MainActivity : BaseActivity() {
 
         val app = applicationContext
         Thread {
-            if (app.assets.installPrivateAssets(app, force))
-                prefsVar.set(R.string.key_assets_installed_version, version)
-        }.apply {
-            name = "AssetInstall"
-            priority = Thread.MIN_PRIORITY
-        }.start()
+            android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND)
+            val result = app.assets.installPrivateAssets(app, force)
+            if (result.ok)
+                app.setAssetsInstalledVersion(version)
+            // The cards and the engine may already have read settings that
+            // point at files that were not there yet (settings restored from
+            // a backup or moved from another phone). Tell them to look again.
+            if (result.copied > 0)
+                app.announceAssetsInstalled()
+        }.apply { name = "AssetInstall" }.start()
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {

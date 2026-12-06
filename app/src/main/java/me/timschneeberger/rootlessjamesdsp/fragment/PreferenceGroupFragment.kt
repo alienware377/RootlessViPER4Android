@@ -116,12 +116,29 @@ class PreferenceGroupFragment : PreferenceFragmentCompat(), KoinComponent {
                 Constants.ACTION_BINAURAL_SET_READY,
                 Constants.ACTION_BINAURAL_STATUS_CHANGED -> binauralStatusUpdater?.invoke()
                 Constants.ACTION_VOICE_ISOLATION_STATUS_CHANGED -> voiceIsolationStatusUpdater?.invoke()
+                Constants.ACTION_ASSETS_INSTALLED -> {
+                    // The bundled files arrived after this card was built, so
+                    // its list of files and the name it shows were empty.
+                    refreshFileLibraries(preferenceScreen)
+                    convolverStatusUpdater?.invoke()
+                }
                 Constants.ACTION_REPORT_SAMPLE_RATE -> {
                     reportedProcessingSampleRate = intent
                         .getFloatExtra(Constants.EXTRA_SAMPLE_RATE, 0f)
                         .roundToInt()
                     convolverStatusUpdater?.invoke()
                 }
+            }
+        }
+    }
+
+    private fun refreshFileLibraries(group: androidx.preference.PreferenceGroup?) {
+        group ?: return
+        for (i in 0 until group.preferenceCount) {
+            when (val child = group.getPreference(i)) {
+                is FileLibraryPreference -> child.refreshAsync()
+                is androidx.preference.PreferenceGroup -> refreshFileLibraries(child)
+                else -> {}
             }
         }
     }
@@ -297,6 +314,7 @@ class PreferenceGroupFragment : PreferenceFragmentCompat(), KoinComponent {
             addAction(Constants.ACTION_BINAURAL_SET_READY)
             addAction(Constants.ACTION_BINAURAL_STATUS_CHANGED)
             addAction(Constants.ACTION_VOICE_ISOLATION_STATUS_CHANGED)
+            addAction(Constants.ACTION_ASSETS_INSTALLED)
         })
 
         // The ViPER4Android classic theme tints every effect icon purple.
