@@ -264,4 +264,37 @@ class EngineSyncTest {
         e.syncAndWait()
         assertEquals("setLiveprogInternal(true,lp.eel,desc:test\n@sample\nspl0=spl0;\n)", e.lastArgs["setLiveprogInternal"])
     }
+
+    @Test
+    fun editingOneScriptReloadsOnlyItsSlot() {
+        val files = listOf("one.eel", "two.eel", "three.eel", "four.eel")
+        val slots = listOf(
+            Constants.PREF_LIVEPROG to (R.string.key_liveprog_enable to R.string.key_liveprog_file),
+            Constants.PREF_LIVEPROG2 to (R.string.key_liveprog2_enable to R.string.key_liveprog2_file),
+            Constants.PREF_LIVEPROG3 to (R.string.key_liveprog3_enable to R.string.key_liveprog3_file),
+            Constants.PREF_LIVEPROG4 to (R.string.key_liveprog4_enable to R.string.key_liveprog4_file),
+        )
+        slots.forEachIndexed { i, (ns, keys) ->
+            tmp.root.resolve(files[i]).writeText("desc:$i\n")
+            ctx.put(ns, keys.first, true)
+            ctx.put(ns, keys.second, files[i])
+        }
+        val e = engine()
+        e.syncAndWait()
+        assertEquals(1, e.count("setLiveprogInternal"))
+        assertEquals(3, e.count("setLiveprogSlotInternal"))
+
+        e.clearRecords()
+        e.reloadLiveprog(tmp.root.resolve("two.eel").absolutePath)
+        e.awaitIdle()
+        assertEquals(0, e.count("setLiveprogInternal"))
+        assertEquals(listOf("setLiveprogSlotInternal(1,true,two.eel,desc:1\n)"), e.calls.filter { !it.startsWith("setChainOrder") })
+
+        // No file named: all four, as before.
+        e.clearRecords()
+        e.reloadLiveprog(null)
+        e.awaitIdle()
+        assertEquals(1, e.count("setLiveprogInternal"))
+        assertEquals(3, e.count("setLiveprogSlotInternal"))
+    }
 }

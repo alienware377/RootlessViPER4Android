@@ -180,6 +180,14 @@ abstract class JamesDspBaseEngine(val context: Context, val callbacks: JamesDspW
      * its reads left the keys already read forgotten and the rest remembered,
      * so only some cards were sent again.
      */
+    /**
+     * A Liveprog script was edited. Sends the slots that run [file] again, or
+     * all four when it is not known which one it was.
+     */
+    fun reloadLiveprog(file: String?) {
+        syncWithPreferences(LiveprogReload.namespaces(context, file) { keyName(it) })
+    }
+
     fun clearCache() {
         cacheClearRequested = true
     }

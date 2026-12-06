@@ -12,6 +12,7 @@ import androidx.recyclerview.widget.RecyclerView
 import me.timschneeberger.rootlessjamesdsp.R
 import me.timschneeberger.rootlessjamesdsp.activity.LiveprogParamsActivity
 import me.timschneeberger.rootlessjamesdsp.adapter.RoundedRipplePreferenceGroupAdapter
+import me.timschneeberger.rootlessjamesdsp.interop.LiveprogReload
 import me.timschneeberger.rootlessjamesdsp.interop.PreferenceCache
 import me.timschneeberger.rootlessjamesdsp.liveprog.EelListProperty
 import me.timschneeberger.rootlessjamesdsp.liveprog.EelNumberRangeProperty
@@ -81,7 +82,7 @@ class LiveprogParamsFragment : PreferenceFragmentCompat(), NonPersistentDatastor
 
         updateResetMenuItem()
 
-        requireContext().sendLocalBroadcast(Intent(Constants.ACTION_SERVICE_RELOAD_LIVEPROG))
+        requireContext().sendLocalBroadcast(LiveprogReload.intent(eelParser.path))
     }
 
     private fun createPreferences(): PreferenceScreen {
@@ -111,7 +112,7 @@ class LiveprogParamsFragment : PreferenceFragmentCompat(), NonPersistentDatastor
                         eelParser.manipulateProperty(currentProp)
 
                         updateResetMenuItem()
-                        requireContext().sendLocalBroadcast(Intent(Constants.ACTION_SERVICE_RELOAD_LIVEPROG))
+                        requireContext().sendLocalBroadcast(LiveprogReload.intent(eelParser.path))
                         true
                     }
                 }.let(screen::addPreference)
@@ -209,7 +210,7 @@ class LiveprogParamsFragment : PreferenceFragmentCompat(), NonPersistentDatastor
     fun restoreDefaults() {
         eelParser.restoreDefaults()
         reload()
-        requireContext().sendLocalBroadcast(Intent(Constants.ACTION_SERVICE_RELOAD_LIVEPROG))
+        requireContext().sendLocalBroadcast(LiveprogReload.intent(eelParser.path))
     }
 
     companion object {

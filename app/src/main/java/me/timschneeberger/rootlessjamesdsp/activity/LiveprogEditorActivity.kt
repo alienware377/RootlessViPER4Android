@@ -32,6 +32,7 @@ import me.timschneeberger.rootlessjamesdsp.editor.plugin.UndoRedoManager
 import me.timschneeberger.rootlessjamesdsp.editor.syntax.EelLanguage
 import me.timschneeberger.rootlessjamesdsp.editor.widget.SymbolInputView
 import me.timschneeberger.rootlessjamesdsp.interop.JamesDspWrapper
+import me.timschneeberger.rootlessjamesdsp.interop.LiveprogReload
 import me.timschneeberger.rootlessjamesdsp.liveprog.EelParser
 import me.timschneeberger.rootlessjamesdsp.model.ProcessorMessage
 import me.timschneeberger.rootlessjamesdsp.service.BaseAudioProcessorService
@@ -101,15 +102,16 @@ class LiveprogEditorActivity : BaseActivity() {
             override fun handleOnBackPressed() {
                 if(isDirty) {
                     this@LiveprogEditorActivity.showYesNoAlert(R.string.editor_save_prompt_title, R.string.editor_save_prompt) {
-                        if(it)
+                        // Only a saved change needs the engine to look again.
+                        if(it) {
                             save()
-                        sendLocalBroadcast(Intent(Constants.ACTION_SERVICE_RELOAD_LIVEPROG))
+                            sendLocalBroadcast(LiveprogReload.intent(parser.path))
+                        }
                         finish()
                         return@showYesNoAlert
                     }
                 }
                 else {
-                    sendLocalBroadcast(Intent(Constants.ACTION_SERVICE_RELOAD_LIVEPROG))
                     finish()
                 }
             }
@@ -262,7 +264,7 @@ class LiveprogEditorActivity : BaseActivity() {
             toast(getString(R.string.editor_script_launched), false)
         }
 
-        sendLocalBroadcast(Intent(Constants.ACTION_SERVICE_RELOAD_LIVEPROG))
+        sendLocalBroadcast(LiveprogReload.intent(path))
     }
 
     private fun configCodeView() {
