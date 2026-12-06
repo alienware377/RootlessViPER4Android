@@ -21,6 +21,14 @@ class PcmPipeReaderTest {
         override fun close() { closed = true }
     }
 
+    /** Like a pipe: reports how many bytes are waiting. */
+    private class Waiting(bytes: ByteArray) : InputStream() {
+        private val inner = ByteArrayInputStream(bytes)
+        override fun read(): Int = inner.read()
+        override fun read(b: ByteArray, off: Int, len: Int): Int = inner.read(b, off, len)
+        override fun available(): Int = inner.available()
+    }
+
     private fun floats(vararg v: Float, order: ByteOrder = ByteOrder.LITTLE_ENDIAN): ByteArray {
         val b = ByteBuffer.allocate(v.size * 4).order(order)
         v.forEach { b.putFloat(it) }
@@ -114,5 +122,105 @@ class PcmPipeReaderTest {
         val stream = Trickle(ByteArray(0), 1)
         PcmPipeReader(stream).close()
         assertTrue(stream.closed)
+    }
+
+    // --- catching up with live audio ---
+
+    private val block = 800 // bytes in one read, 100 stereo float frames
+
+    @Test
+    fun `nothing is dropped up to two blocks of backlog`() {
+        for (frame in listOf(4, 8)) {
+            assertEquals(0, PcmPipeReader.backlogToDiscard(block, block, frame))
+            assertEquals(0, PcmPipeReader.backlogToDiscard(block + block, block, frame))
+            assertEquals(0, PcmPipeReader.backlogToDiscard(block + 2 * block, block, frame))
+            assertEquals(0, PcmPipeReader.backlogToDiscard(0, block, frame))
+        }
+    }
+
+    @Test
+    fun `past two blocks of backlog it drops down to one block`() {
+        // 5 blocks waiting: one is read, 4 are backlog, 3 of them go
+        assertEquals(3 * block, PcmPipeReader.backlogToDiscard(5 * block, block, 8))
+        assertEquals(3 * block, PcmPipeReader.backlogToDiscard(5 * block, block, 4))
+        // a full 256 KB pipe
+        val dropped = PcmPipeReader.backlogToDiscard(262144, block, 8)
+        assertEquals(262144 - 2 * block, dropped)
+    }
+
+    @Test
+    fun `the amount dropped is always whole frames and leaves at least a block`() {
+        for (frame in listOf(4, 8)) {
+            for (waiting in 0..(20 * block) step 3) {
+                val drop = PcmPipeReader.backlogToDiscard(waiting, block, frame)
+                assertEquals("waiting $waiting frame $frame", 0, drop % frame)
+                assertTrue(drop >= 0)
+                if (drop > 0) {
+                    val left = waiting - drop - block
+                    assertTrue("backlog left $left", left >= block)
+                    assertTrue("backlog left $left", left < block + frame)
+                }
+                else
+                    assertTrue(waiting - block <= 2 * block || waiting - block - block < frame)
+            }
+        }
+    }
+
+    @Test
+    fun `degenerate sizes drop nothing`() {
+        assertEquals(0, PcmPipeReader.backlogToDiscard(1000, 0, 8))
+        assertEquals(0, PcmPipeReader.backlogToDiscard(1000, 100, 0))
+    }
+
+    @Test
+    fun `a reader that is far behind jumps to recent audio`() {
+        // 10 blocks of 100 frames, every sample holds its block number
+        val perBlock = 200
+        val data = FloatArray(10 * perBlock) { (it / perBlock).toFloat() }
+        val reader = PcmPipeReader(Waiting(floats(*data)), ByteOrder.LITTLE_ENDIAN)
+        val out = FloatArray(perBlock)
+        reader.read(out)
+        // 9 blocks of backlog, 8 dropped, so this read is block 8 and block 9 is still waiting
+        assertEquals(8f, out[0], 0f)
+        assertEquals(8f, out[perBlock - 1], 0f)
+        assertEquals(1, reader.skipCount)
+        assertEquals(8L * 100, reader.skippedFrames)
+        reader.read(out)
+        assertEquals(9f, out[0], 0f)
+        assertEquals(1, reader.skipCount)
+    }
+
+    @Test
+    fun `16-bit audio is trimmed on frame boundaries`() {
+        val perBlock = 200
+        val data = ShortArray(10 * perBlock) { (it / perBlock).toShort() }
+        val reader = PcmPipeReader(Waiting(shorts(*data)), ByteOrder.LITTLE_ENDIAN)
+        val out = ShortArray(perBlock)
+        reader.read(out)
+        assertEquals(8, out[0].toInt())
+        assertEquals(8L * 100, reader.skippedFrames)
+    }
+
+    @Test
+    fun `a reader that keeps up never skips`() {
+        val perBlock = 200
+        val data = FloatArray(3 * perBlock) { (it / perBlock).toFloat() }
+        val reader = PcmPipeReader(Waiting(floats(*data)), ByteOrder.LITTLE_ENDIAN)
+        val out = FloatArray(perBlock)
+        for (i in 0 until 3) {
+            reader.read(out)
+            assertEquals(i.toFloat(), out[0], 0f)
+        }
+        assertEquals(0, reader.skipCount)
+        assertEquals(0L, reader.skippedFrames)
+    }
+
+    @Test
+    fun `a stream that cannot say how much waits is read as before`() {
+        val reader = PcmPipeReader(Trickle(floats(1f, 2f, 3f, 4f), 3), ByteOrder.LITTLE_ENDIAN)
+        val out = FloatArray(2)
+        reader.read(out)
+        assertArrayEquals(floatArrayOf(1f, 2f), out, 0f)
+        assertEquals(0, reader.skipCount)
     }
 }

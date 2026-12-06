@@ -22,6 +22,7 @@ import android.os.Handler
 import android.os.Looper
 import android.os.ParcelFileDescriptor
 import android.os.Process
+import android.os.SystemClock
 import androidx.annotation.RequiresApi
 import androidx.core.content.getSystemService
 import androidx.core.math.MathUtils.clamp
@@ -599,11 +600,26 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
     private class ShizukuPipeSource(pipe: ParcelFileDescriptor) : CaptureSource {
         private val reader = PcmPipeReader(ParcelFileDescriptor.AutoCloseInputStream(pipe))
         override val keepsReadingWhileIdle = true
-        override fun read(buffer: FloatArray) { reader.read(buffer) }
-        override fun read(buffer: ShortArray) { reader.read(buffer) }
+        private var loggedSkips = 0
+        private var lastLogMs = 0L
+
+        override fun read(buffer: FloatArray) { reader.read(buffer); logSkips() }
+        override fun read(buffer: ShortArray) { reader.read(buffer); logSkips() }
         override fun pause() {}
         override fun resume() {}
         override fun release() = reader.close()
+
+        /** At most one line every 10 s, however often the reader had to catch up. */
+        private fun logSkips() {
+            val count = reader.skipCount
+            if (count == loggedSkips) return
+            val now = SystemClock.elapsedRealtime()
+            if (now - lastLogMs < SKIP_LOG_INTERVAL_MS) return
+            lastLogMs = now
+            Timber.w("Shizuku capture fell behind: caught up ${count - loggedSkips} time(s), " +
+                    "${reader.skippedFrames} frames dropped in total")
+            loggedSkips = count
+        }
     }
 
     // Start recording thread
@@ -1130,6 +1146,7 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
         private const val SHIZUKU_CONNECT_TIMEOUT_MS = 8000L
         /** How long the app may leave the pipe full before the helper drops the route. */
         private const val SHIZUKU_STALL_TIMEOUT_MS = 1500L
+        private const val SKIP_LOG_INTERVAL_MS = 10_000L
 
         /** True while this service runs (or is starting) a Shizuku capture. For the notification. */
         @Volatile
