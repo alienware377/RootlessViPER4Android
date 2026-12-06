@@ -69,11 +69,14 @@ class QueueGovernor(private val plan: LowLatencyPlan) {
     }
 
     /**
-     * The capture side just skipped ahead by itself. Whatever the queue level
-     * showed up to now belongs to audio that is gone, so it is not used to cut
-     * more.
+     * The capture side just skipped ahead (the pipe reader on its own, or a
+     * resync after the thread was away). Whatever the queue level showed up to
+     * now belongs to audio that is gone, so it is not used to cut more, and
+     * the dropouts the stall caused say nothing about the cushion: the next
+     * block takes a fresh dropout baseline.
      */
     fun noteInputSkip(nowMs: Long) {
+        baselinePending = true
         windowMin = Int.MAX_VALUE
         windowStartMs = nowMs
         pendingDrop = 0

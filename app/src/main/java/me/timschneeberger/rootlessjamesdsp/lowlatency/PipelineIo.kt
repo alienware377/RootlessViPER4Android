@@ -180,6 +180,11 @@ class PipelineIo(
             n = pull(AudioRecord.READ_BLOCKING)
             if (n > 0) framesRead += n / 2
             resyncs++
+            // The frames that overflowed during the stall are gone, so the arrival timing
+            // jumped by the stall, and the stall is what made the track run dry. Neither
+            // says anything about how big the cushion should be.
+            jitter.reset()
+            gov.noteInputSkip(System.nanoTime() / 1_000_000L)
             Timber.d("lowlat: resync after ${away / 1_000_000} ms away, skipped $skippedFrames frames so far")
         }
 
