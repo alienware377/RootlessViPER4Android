@@ -788,6 +788,16 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
         pipeline = PipelineThread("RootlessPipeline", { wakePipeline(parts, generation) }) { stop ->
             var source = initialSource
             try {
+                // The thread reads, runs the whole effect chain and writes, and a late
+                // block is a dropout, so it should not queue behind the UI, the sync
+                // workers or the garbage collector. Low latency asks for the top audio
+                // priority itself (PipelineIo). The normal pipeline has a whole buffer
+                // of slack, so it takes the ordinary audio priority, which is plenty to
+                // stay ahead of those and leaves the UI thread room on a busy device.
+                if (plan == null) {
+                    try { Process.setThreadPriority(Process.THREAD_PRIORITY_AUDIO) }
+                    catch (ex: Exception) { Timber.w(ex, "Could not raise the audio thread priority") }
+                }
                 // Setting the rate takes the engine's lock, and on a 44.1 kHz device it
                 // reloads the built-in crossfeed data, so it is not done on the main
                 // thread. Its broadcast also sends every setting to the engine, which
