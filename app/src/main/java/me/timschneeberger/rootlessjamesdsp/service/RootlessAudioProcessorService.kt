@@ -103,6 +103,11 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
     private val isRunning: Boolean
         get() = pipeline != null || restartPending
     private val engineRateLock = Any()
+    // Both guarded by engineRateLock. Once the engine is closed nothing may set or
+    // report a rate for it any more.
+    private var engineClosed = false
+    // The early rate thread of the Shizuku start, so the engine is not freed under it
+    @Volatile private var engineRateThread: Thread? = null
 
     // Session management
     private lateinit var sessionManager: RootlessSessionManager
@@ -401,6 +406,9 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
         catch (ex: Exception) { Timber.e(ex, "Failed to stop recording") }
         try { recording.close() }
         catch (ex: Exception) { Timber.e(ex, "Failed to close the processed audio file") }
+        // Taken under the lock so a rate being set right now finishes before the
+        // engine reports itself closed, and none is set after that
+        synchronized(engineRateLock) { engineClosed = true }
         try { closeEngineAfter(leaving) }
         catch (ex: Throwable) { Timber.e(ex, "Failed to close engine") }
 
@@ -1096,6 +1104,12 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
             if (leaving.any { !it.hasExited })
                 Timber.w("A pipeline thread is still running, the engine is freed when it has left")
             leaving.forEach { while (!it.awaitExit(1000)) { /* keep waiting */ } }
+            // The early rate thread is inside the engine too while it sets the rate
+            engineRateThread?.let { t ->
+                while (t.isAlive) {
+                    try { t.join(1000) } catch (_: InterruptedException) { /* keep waiting */ }
+                }
+            }
         }
     }
 
@@ -1164,12 +1178,12 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
         // or more), so the engine is configured when the first block arrives.
         // Off the main thread: it takes the engine's lock.
         val rate = processingSampleRate()
-        Thread({
+        engineRateThread = Thread({
             if (!isServiceDisposing) {
                 try { ensureEngineRate(rate) }
                 catch (ex: Exception) { Timber.w(ex, "Could not set the engine's sample rate early") }
             }
-        }, "RootlessEngineRate").start()
+        }, "RootlessEngineRate").also { it.start() }
 
         // After a restart of this process (redelivered start) Shizuku may not
         // have handed over its binder yet
@@ -1430,6 +1444,7 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
      */
     private fun ensureEngineRate(rate: Int) {
         synchronized(engineRateLock) {
+            if (engineClosed) return
             if (engine.sampleRate.toInt() == rate) return
             Timber.d("Sampling rate changed to ${rate}Hz")
             engine.sampleRate = rate.toFloat()
