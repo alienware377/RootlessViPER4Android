@@ -298,10 +298,12 @@ class ParametricEqualizerFragment : Fragment() {
         val surface = binding.equalizerSurface
         surface.interactive = true
 
-        surface.onBandsChanged = { bands ->
-            // A drag is one continuous gesture; snapshot only when it starts
-            binding.equalizerSurface.setBands(bands, binding.preampInput.value.toDouble())
-            adapter.notifyDataSetChanged()
+        surface.onBandsChanged = {
+            // The surface has already redrawn its curve for this move. Only the dragged band's
+            // row in the list changes.
+            val index = surface.selectedBand
+            if (index in 0 until adapter.itemCount) adapter.notifyItemChanged(index)
+            else adapter.notifyDataSetChanged()
             save()
         }
 
@@ -598,22 +600,24 @@ class ParametricEqualizerFragment : Fragment() {
             getString(if (collapsed) R.string.peq_preview else R.string.peq_preview_collapsed)
     }
 
-    @SuppressLint("ApplySharedPref")
+    // apply() and not commit(): a drag or a knob turn saves on every step, and commit() writes
+    // the file synchronously on the main thread each time. apply() updates the in-memory copy
+    // at once (listeners and the engine read that) and writes the file in the background, and
+    // Android waits for pending writes when the screen stops.
     private fun save() {
         requireContext().getSharedPreferences(Constants.PREF_PEQ, Context.MODE_PRIVATE)
             .edit()
             .putString(getString(R.string.key_peq_bands), adapter.bands.serialize())
             .putFloat(getString(R.string.key_peq_preamp), binding.preampInput.value)
-            .commit()
+            .apply()
         requireContext().sendLocalBroadcast(Intent(Constants.ACTION_PARAMETRIC_EQ_CHANGED))
     }
 
-    @SuppressLint("ApplySharedPref")
     private fun savePreamp() {
         requireContext().getSharedPreferences(Constants.PREF_PEQ, Context.MODE_PRIVATE)
             .edit()
             .putFloat(getString(R.string.key_peq_preamp), binding.preampInput.value)
-            .commit()
+            .apply()
         requireContext().sendLocalBroadcast(Intent(Constants.ACTION_PARAMETRIC_EQ_CHANGED))
     }
 

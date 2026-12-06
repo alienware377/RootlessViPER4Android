@@ -584,12 +584,14 @@ class GraphicEqualizerFragment : Fragment() {
             getString(if(collapsed) R.string.geq_preview else R.string.geq_preview_collapsed)
     }
 
-    @SuppressLint("ApplySharedPref")
+    // apply(), not commit(): the node editor saves on every knob step, and commit() writes the
+    // file on the main thread each time. The in-memory copy that listeners read is updated at
+    // once, and Android waits for pending writes when the screen stops.
     private fun save() {
         requireContext().getSharedPreferences(Constants.PREF_GEQ, Context.MODE_PRIVATE)
             .edit()
             .putString(getString(R.string.key_geq_nodes), adapter.nodes.serialize())
-            .commit()
+            .apply()
         requireContext().sendLocalBroadcast(Intent(Constants.ACTION_GRAPHIC_EQ_CHANGED))
     }
 
