@@ -9,6 +9,7 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.view.WindowManager
 import androidx.activity.result.ActivityResultLauncher
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.content.getSystemService
@@ -81,6 +82,12 @@ class EngineLauncherActivity : BaseActivity() {
                 return
             }
 
+            // This activity is invisible, but its window still covers the screen
+            // and takes the touches. Waiting on Shizuku can last several
+            // seconds, so let touches and keys through until the consent
+            // prompt (if it comes to that) needs the window.
+            setPassThrough(true)
+
             // Shizuku may not have handed over its binder yet if this process
             // was only just started by the tap or broadcast that got us here
             ShizukuCapture.awaitBinder(BINDER_WAIT_MS) {
@@ -128,7 +135,15 @@ class EngineLauncherActivity : BaseActivity() {
         startStandard()
     }
 
+    private fun setPassThrough(on: Boolean) {
+        val flags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
+                WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
+        if (on) window.addFlags(flags) else window.clearFlags(flags)
+    }
+
     private fun startStandard() {
+        setPassThrough(false)
         sdkAbove(Build.VERSION_CODES.Q) {
             // If projection token available, start immediately
             // Note: Android >=14 doesn't allow token reuse
