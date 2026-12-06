@@ -240,6 +240,7 @@ class ShizukuCaptureUserService(private val context: Context) : IShizukuCaptureS
             readEnd = pipe[0]
             writeEnd = pipe[1]
             growPipe(pipe[1])
+            val nonBlocking = FdPipeEnd.makeNonBlocking(pipe[1].fileDescriptor)
 
             appToken = token
             appDeath = IBinder.DeathRecipient {
@@ -255,7 +256,7 @@ class ShizukuCaptureUserService(private val context: Context) : IShizukuCaptureS
 
             val out = pipe[1]
             val gen = generation
-            pumpThread = Thread({ pump(ar, out, req, gen) }, "ShizukuCapturePump").apply { start() }
+            pumpThread = Thread({ pump(ar, out, req, gen, nonBlocking) }, "ShizukuCapturePump").apply { start() }
             lastStatus = "capturing ${req.sampleRate} Hz enc ${req.encoding}; " +
                     "match=${matchUids.joinToString(",")} exclude=${excludeUids.joinToString(",")}"
             Log.i(TAG, lastStatus)
@@ -267,7 +268,7 @@ class ShizukuCaptureUserService(private val context: Context) : IShizukuCaptureS
         }
     }
 
-    private fun pump(ar: AudioRecord, out: ParcelFileDescriptor, req: Request, gen: Int) {
+    private fun pump(ar: AudioRecord, out: ParcelFileDescriptor, req: Request, gen: Int, nonBlocking: Boolean) {
         // A late pump overruns the recorder and the gap is heard. Best effort:
         // the shell user may not be allowed to raise it.
         try { Process.setThreadPriority(Process.THREAD_PRIORITY_URGENT_AUDIO) }
@@ -275,7 +276,7 @@ class ShizukuCaptureUserService(private val context: Context) : IShizukuCaptureS
         val frameBytes = if (req.encoding == AudioFormat.ENCODING_PCM_FLOAT) 8 else 4
         val buffer = ByteBuffer.allocateDirect(req.readFrames * frameBytes)
         val current = { running && generation == gen }
-        val writer = CapturePipeWriter(out.fileDescriptor, req.stallTimeoutMs, current)
+        val writer = CapturePipeWriter(FdPipeEnd(out.fileDescriptor), req.stallTimeoutMs, nonBlocking, current)
         var reason = "capture ended"
         val zeroReads = ZeroReadWatch(SystemClock::elapsedRealtime)
         try {
