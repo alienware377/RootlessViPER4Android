@@ -23,6 +23,7 @@ import me.timschneeberger.rootlessjamesdsp.model.preference.SessionUpdateMode
 import me.timschneeberger.rootlessjamesdsp.service.NotificationListenerService
 import me.timschneeberger.rootlessjamesdsp.session.dump.DumpManager
 import me.timschneeberger.rootlessjamesdsp.session.dump.data.ISessionInfoDump
+import me.timschneeberger.rootlessjamesdsp.session.dump.data.ISessionPolicyInfoDump
 import me.timschneeberger.rootlessjamesdsp.utils.Constants
 import me.timschneeberger.rootlessjamesdsp.utils.extensions.ContextExtensions.registerLocalReceiver
 import me.timschneeberger.rootlessjamesdsp.utils.extensions.ContextExtensions.unregisterLocalReceiver
@@ -56,8 +57,11 @@ abstract class BaseSessionManager(protected val context: Context) : DumpManager.
     private val poller = SessionPoller(
         Dispatchers.Main,
         Dispatchers.IO,
-        { dumpManager.dumpSessions() },
-        { handleSessionDump(it) }
+        { dumpManager.dumpSessions(wantsPolicyDump) },
+        {
+            handlePolicyDump(it.policy)
+            handleSessionDump(it.sessions)
+        }
     )
 
     // Callbacks
@@ -67,7 +71,13 @@ abstract class BaseSessionManager(protected val context: Context) : DumpManager.
     private val preferencesListener: SharedPreferences.OnSharedPreferenceChangeListener
     private val preferences: Preferences.App by inject()
 
+    /** Whether a poll also reads the capture allowlist log. It is read with the sessions, off the main thread. */
+    protected open val wantsPolicyDump: Boolean
+        get() = false
+
     protected abstract fun handleSessionDump(sessionDump: ISessionInfoDump?)
+
+    protected open fun handlePolicyDump(policyDump: ISessionPolicyInfoDump?) {}
 
     init {
         Timber.d("Initializing SessionDumpManager")
