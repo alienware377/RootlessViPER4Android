@@ -113,14 +113,8 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
     // Idle detection
     @Volatile
     private var isProcessorIdle = false
-    /** Seconds of continuous digital silence seen by the capture thread. */
-    private var silenceGateSecs = 0.0
-
-    /** Returns true while the silence gate should keep the DSP chain skipped. */
-    private fun updateSilenceGate(silentBuffer: Boolean, bufferSecs: Double): Boolean {
-        silenceGateSecs = if (silentBuffer) silenceGateSecs + bufferSecs else 0.0
-        return silenceGateSecs >= 20.0
-    }
+    /** Counts the continuous digital silence seen by the capture thread. */
+    private val silenceGate = SilenceGate()
     @Volatile
     private var suspendOnIdle = false
     // The processing thread sleeps here while idle and is poked when that may have changed
@@ -956,7 +950,9 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
                     // Resume recorder if suspended
                     src.resume(pipe)
                     // Resume track if suspended
-                    if(track.playState != AudioTrack.PLAYSTATE_PLAYING) {
+                    // Not while the silence gate holds it stopped: that would start
+                    // it again with nothing to play
+                    if(SilenceGate.mayStartTrack(bufferGated, track.playState == AudioTrack.PLAYSTATE_PLAYING)) {
                         pipe.playTrack(track)
                     }
 
@@ -970,7 +966,7 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
                         if (silent) {
                             for (v in shortBuffer) if (v.toInt() != 0) { silent = false; break }
                         }
-                        if (updateSilenceGate(silent, bufferSecs)) {
+                        if (silenceGate.update(silent, bufferSecs)) {
                             if (!bufferGated) { bufferGated = true; track.stop() }
                         } else {
                             if (bufferGated) { bufferGated = false; pipe.playTrack(track) }
@@ -985,7 +981,7 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
                         if (silent) {
                             for (v in floatBuffer) if (v > 1e-7f || v < -1e-7f) { silent = false; break }
                         }
-                        if (updateSilenceGate(silent, bufferSecs)) {
+                        if (silenceGate.update(silent, bufferSecs)) {
                             if (!bufferGated) { bufferGated = true; track.stop() }
                         } else {
                             if (bufferGated) { bufferGated = false; pipe.playTrack(track) }
