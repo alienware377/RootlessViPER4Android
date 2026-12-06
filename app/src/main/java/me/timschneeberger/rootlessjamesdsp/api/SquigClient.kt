@@ -12,6 +12,7 @@ import timber.log.Timber
 import java.io.File
 import java.io.FileNotFoundException
 import java.io.IOException
+import java.lang.ref.SoftReference
 import java.net.HttpURLConnection
 import java.net.URI
 import java.net.URL
@@ -76,8 +77,25 @@ class SquigClient(
     fun databases(): List<SquigDb> = Squig.parseSites(text(Squig.SITES_URL, DAY_MS))
         .also { if (it.isEmpty()) throw IllegalStateException("empty site list") }
 
-    fun phoneBook(db: SquigDb): List<SquigPhone> =
-        Squig.parsePhoneBook(text(Squig.dataUrl(db) + "phone_book.json", PHONE_BOOK_MS))
+    /**
+     * The parsed phone book. The parsed list is kept in memory (where the system
+     * may reclaim it) for as long as the saved file it came from is unchanged
+     * and still young enough to use, so opening the search again or turning the
+     * screen does not read and parse some 200 files again. A file that was
+     * downloaded again or confirmed as current has a new date and is read anew.
+     */
+    fun phoneBook(db: SquigDb): List<SquigPhone> {
+        val url = Squig.dataUrl(db) + "phone_book.json"
+        val file = fileFor(url)
+        parsedBooks[file.path]
+            ?.takeIf { it.stamp == file.lastModified() && it.length == file.length() && fresh(url, PHONE_BOOK_MS) != null }
+            ?.phones?.get()?.let { return it }
+        val phones = Squig.parsePhoneBook(text(url, PHONE_BOOK_MS))
+        parsedBooks[file.path] = Parsed(file.lastModified(), file.length(), SoftReference(phones))
+        return phones
+    }
+
+    private class Parsed(val stamp: Long, val length: Long, val phones: SoftReference<List<SquigPhone>>)
 
     /** True when this database's phone book is on the phone and fresh enough to use without asking. */
     fun hasPhoneBook(db: SquigDb): Boolean = fresh(Squig.dataUrl(db) + "phone_book.json", PHONE_BOOK_MS) != null
@@ -213,6 +231,9 @@ class SquigClient(
         private const val MAX_BYTES = 8 * 1024 * 1024
         private const val BOM = 0xFEFF.toChar()
         private val UNSAFE_RE = Regex("[^A-Za-z0-9._-]")
+
+        // By saved file, shared by every screen that opens the search.
+        private val parsedBooks = ConcurrentHashMap<String, Parsed>()
     }
 
     /** Opens real connections. */

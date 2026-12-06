@@ -4,6 +4,8 @@ import me.timschneeberger.rootlessjamesdsp.matcheq.SquigDb
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNotSame
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Rule
@@ -205,5 +207,50 @@ class SquigClientTest {
         s.bodies[db1.baseUrl + "data/Acme%20One%20R.txt"] = SquigReply.Body(curve, null, null)
         client(dir, s) { t0 }.measurement(db1, "Acme One")
         assertEquals(2, s.calls.size)
+    }
+
+    @Test
+    fun theParsedBookIsReusedWhileTheSavedFileIsUnchanged() {
+        val dir = tmp.newFolder("books1")
+        val s = Server().apply { bodies[book1] = SquigReply.Body(book, "\"v1\"", null) }
+        var now = t0
+        val c = client(dir, s) { now }
+        val first = c.phoneBook(db1)
+        now += day
+        assertSame(first, c.phoneBook(db1))
+        // Another screen over the same folder gets it too, with no request.
+        assertSame(first, client(dir, s) { now }.phoneBook(db1))
+        assertEquals(1, s.calls.size)
+    }
+
+    @Test
+    fun aBookIsParsedAgainOnceItsFileWasReplacedOrConfirmed() {
+        val dir = tmp.newFolder("books2")
+        val s = Server().apply { bodies[book1] = SquigReply.Body(book, "\"v1\"", null) }
+        var now = t0
+        val c = client(dir, s) { now }
+        val first = c.phoneBook(db1)
+
+        // Too old to use without asking: asked, and 304 makes the file young again.
+        now += 4 * day
+        val confirmed = c.phoneBook(db1)
+        assertEquals(2, s.calls.size)
+        assertEquals(first, confirmed)
+
+        s.bodies[book1] = SquigReply.Body(
+            """[{"name":"Acme","phones":[{"name":"One","file":"a"},{"name":"Two","file":"b"}]}]""", "\"v2\"", null)
+        now += 4 * day
+        val changed = c.phoneBook(db1)
+        assertEquals(2, changed.size)
+        assertNotSame(confirmed, changed)
+        assertSame(changed, c.phoneBook(db1))
+    }
+
+    @Test
+    fun differentFolderKeepsItsOwnBooks() {
+        val s = Server().apply { bodies[book1] = SquigReply.Body(book, null, null) }
+        val a = client(tmp.newFolder("books3"), s) { t0 }.phoneBook(db1)
+        val b = client(tmp.newFolder("books4"), s) { t0 }.phoneBook(db1)
+        assertNotSame(a, b)
     }
 }
