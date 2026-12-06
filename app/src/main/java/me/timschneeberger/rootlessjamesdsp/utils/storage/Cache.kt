@@ -97,10 +97,12 @@ object Cache {
     }
 
     /**
-     * Call once from the application's onCreate. The leftovers are removed
-     * right here, before any preset load, restore or save can start: they are
-     * one stat call when absent, and doing it on a thread would let it delete
-     * the folder a load had just extracted into. The aged folders go on a thread.
+     * Call once from the application's onCreate. The leftovers are moved aside
+     * right here, before any preset load, restore or save can start, so none
+     * can mix into one. That is one rename each, however big the folder is.
+     * A thread then deletes what was moved aside and ages the other folders;
+     * deleting on that thread directly could remove the folder a load had just
+     * extracted into.
      */
     fun cleanup(context: Context) {
         removeLeftovers(context.cacheDir)
@@ -124,11 +126,20 @@ object Cache {
      */
     internal val LEFTOVERS = listOf("preset", "preset_layout", "restore", "liveprog", "metadata")
 
+    private const val STALE_PREFIX = ".stale-"
+
     internal fun removeLeftovers(cacheDir: File) {
         LEFTOVERS.forEach { name ->
             val file = File(cacheDir, name)
-            if (file.exists()) file.deleteRecursively()
+            if (file.exists() && !file.renameTo(File(cacheDir, STALE_PREFIX + UUID.randomUUID()))) {
+                file.deleteRecursively()
+            }
         }
+    }
+
+    /** Deletes what [removeLeftovers] moved aside, including by an earlier run that stopped before it got here. */
+    internal fun deleteStale(cacheDir: File) {
+        cacheDir.listFiles()?.forEach { if (it.name.startsWith(STALE_PREFIX)) it.deleteRecursively() }
     }
 
     /** Ages out the [aged] folders by last use. */
@@ -140,6 +151,7 @@ object Cache {
     ) {
         Timber.i("cleaning up")
 
+        deleteStale(cacheDir)
         aged.forEach { (name, duration) ->
             val file = File(cacheDir, name)
             if (file.exists()) {

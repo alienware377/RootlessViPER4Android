@@ -38,6 +38,31 @@ class CacheCleanupTest {
     }
 
     @Test
+    fun leftoversAreMovedAsideAndDeletedLater() {
+        val dir = fakeCacheDir()
+        Cache.removeLeftovers(dir)
+        val aside = dir.listFiles()!!.filter { it.name.startsWith(".stale-") }
+        assertTrue(aside.size == 5)
+        assertTrue(aside.any { File(it, "dsp_eq.xml").exists() })
+
+        // The next run (or the clean-up thread) deletes them; nothing else goes.
+        Cache.cleanup(dir, aged = emptyList())
+        assertTrue(dir.listFiles()!!.none { it.name.startsWith(".stale-") })
+        assertTrue(File(dir, "squig/site_ab_12").exists())
+        assertTrue(File(dir, "application.log").exists())
+    }
+
+    @Test
+    fun aNewLoadStartsInAFreshFolderAfterTheMoveAside() {
+        val dir = fakeCacheDir()
+        Cache.removeLeftovers(dir)
+        assertFalse(File(dir, "preset").exists())
+        File(dir, "preset/dsp_new.xml").apply { parentFile!!.mkdirs(); writeText("n") }
+        Cache.cleanup(dir, aged = emptyList())
+        assertTrue(File(dir, "preset/dsp_new.xml").exists())
+    }
+
+    @Test
     fun removingLeftoversFromAnEmptyCacheIsHarmless() {
         Cache.removeLeftovers(tmp.newFolder("empty"))
     }
