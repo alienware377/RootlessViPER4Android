@@ -88,7 +88,7 @@ object UpdateInstaller {
         })
     }
 
-    /** Not the cache: Cache.cleanup empties every folder there it does not know at each start. */
+    /** Not the cache: the system may empty that when storage runs low, and a downloaded update has to stay until it is installed. */
     private fun updatesDir(ctx: Context) = File(ctx.filesDir, "updates")
 
     /** Start downloading [url], saved as [fileName], the release for [versionLabel]. */
