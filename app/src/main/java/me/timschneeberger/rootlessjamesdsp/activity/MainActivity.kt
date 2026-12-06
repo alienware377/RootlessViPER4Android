@@ -14,7 +14,9 @@ import android.media.projection.MediaProjectionManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
 import android.os.IBinder
+import android.os.Looper
 import android.os.PersistableBundle
 import android.view.HapticFeedbackConstants
 import android.widget.CheckBox
@@ -90,8 +92,6 @@ import me.timschneeberger.rootlessjamesdsp.view.FloatingToggleButton
 import org.koin.core.component.inject
 import timber.log.Timber
 import java.io.File
-import java.util.Timer
-import kotlin.concurrent.schedule
 
 
 class MainActivity : BaseActivity() {
@@ -995,9 +995,7 @@ class MainActivity : BaseActivity() {
 
     private fun quitGracefully() {
         CrashlyticsImpl.sendUnsentReports()
-        Timer().schedule(2000){
-            this@MainActivity.finishAndRemoveTask()
-        }
+        Handler(Looper.getMainLooper()).postDelayed({ finishAndRemoveTask() }, 2000)
     }
 
     class FakePresetFragment : Fragment(), TargetFragment {
