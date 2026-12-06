@@ -86,10 +86,9 @@ class Preset(val name: String, externalPath: File? = null): KoinComponent {
                         Timber.d("Saving included liveprog script state from '$path'")
 
                         c.metadata[META_LIVEPROG_INCLUDED] = true.toString()
-                        File(ctx.cacheDir, FILE_LIVEPROG).let {
-                            liveprogFile.copyTo(it, overwrite = true)
-                            c.add(it)
-                        }
+                        // Straight from the script: a copy under a fixed name in
+                        // the cache would be shared by every save at once.
+                        c.add(liveprogFile, FILE_LIVEPROG)
                     }
                 }
             }
@@ -163,13 +162,15 @@ class Preset(val name: String, externalPath: File? = null): KoinComponent {
         fun load(ctx: Context, stream: InputStream, openFoldedGroups: Boolean = true): PresetMetadata {
             Timber.d("Loading preset from stream")
 
-            val targetFolder = File(ctx.cacheDir, "preset")
+            return Tar.withWorkFolder(ctx.cacheDir, "preset") { loadFrom(ctx, stream, it, openFoldedGroups) }
+        }
+
+        private fun loadFrom(ctx: Context, stream: InputStream, targetFolder: File, openFoldedGroups: Boolean): PresetMetadata {
             val metadata = Tar.Reader(stream, ::isKnownEntry).extract(targetFolder)
             metadata ?: throw Exception(ctx.getString(R.string.filelibrary_corrupted))
 
             if(metadata[BackupManager.META_IS_BACKUP]?.toBoolean() == true) {
                 Timber.e("This is a backup file, not a preset file")
-                targetFolder.deleteRecursively()
                 throw Exception(ctx.getString(R.string.filelibrary_is_backup_not_preset))
             }
 
@@ -179,14 +180,12 @@ class Preset(val name: String, externalPath: File? = null): KoinComponent {
             val minVersionCode = metadata[META_MIN_VERSION_CODE]?.toIntOrNull() ?: 0
             if(BuildConfig.VERSION_CODE < minVersionCode) {
                 Timber.w("Preset too new. Version code $minVersionCode or later required")
-                targetFolder.deleteRecursively()
                 throw Exception(ctx.getString(R.string.filelibrary_file_too_new))
             }
 
             val files = targetFolder.listFiles()
             if(files == null || files.isEmpty()) {
                 Timber.e("Preset archive did not contain any useful data")
-                targetFolder.deleteRecursively()
                 throw Exception(ctx.getString(R.string.filelibrary_corrupted))
             }
 
@@ -250,9 +249,6 @@ class Preset(val name: String, externalPath: File? = null): KoinComponent {
                 }
             }
 
-            // clean up
-            targetFolder.deleteRecursively()
-
             ctx.broadcastPresetLoadEvent(
                 loudnessLoaded = files.any { it.name == "${Constants.PREF_LOUDNESS}.xml" })
 
@@ -312,21 +308,17 @@ class Preset(val name: String, externalPath: File? = null): KoinComponent {
          * @exception Exception if the archive cannot be read
          */
         fun loadLayoutOnly(ctx: Context, stream: InputStream): Boolean {
-            val targetFolder = File(ctx.cacheDir, "preset_layout")
-            val metadata = Tar.Reader(stream, ::isKnownEntry).extract(targetFolder)
-            if (metadata == null) {
-                targetFolder.deleteRecursively()
-                throw Exception(ctx.getString(R.string.filelibrary_corrupted))
+            val applied = Tar.withWorkFolder(ctx.cacheDir, "preset_layout") { targetFolder ->
+                Tar.Reader(stream, ::isKnownEntry).extract(targetFolder)
+                    ?: throw Exception(ctx.getString(R.string.filelibrary_corrupted))
+                val layout = targetFolder.listFiles()?.firstOrNull { it.name == FILE_EFFECT_LAYOUT }
+                    ?: return@withWorkFolder false
+                layout.copyTo(File(currentPath(ctx), FILE_EFFECT_LAYOUT), overwrite = true)
+                true
             }
-            val layout = targetFolder.listFiles()?.firstOrNull { it.name == FILE_EFFECT_LAYOUT }
-            if (layout == null) {
-                targetFolder.deleteRecursively()
-                return false
-            }
-            layout.copyTo(File(currentPath(ctx), FILE_EFFECT_LAYOUT), overwrite = true)
-            targetFolder.deleteRecursively()
-            ctx.broadcastPresetLoadEvent()
-            return true
+            if (applied)
+                ctx.broadcastPresetLoadEvent()
+            return applied
         }
 
         private fun findLiveprogScriptPath(ctx: Context): String? {

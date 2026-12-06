@@ -67,8 +67,7 @@ class FileLibraryDialogFragment : ListPreferenceDialogFragmentCompat(), TargetFr
     private lateinit var importLauncher: ActivityResultLauncher<Intent>
     private lateinit var binding: DialogFilelibraryBinding
 
-    private val eelParser = EelParser()
-    private val scriptScannerScope = CoroutineScope(Dispatchers.IO)
+    private var scriptScan: Job? = null
     private var currentTag: String? = null
     /** Multi-select is offered only by the first Liveprog card. */
     private val isSlotHost by lazy {
@@ -456,13 +455,14 @@ class FileLibraryDialogFragment : ListPreferenceDialogFragmentCompat(), TargetFr
     // A rotation destroys the library dialog without calling onDialogClosed,
     // and the download dialogs belong to the old screen, so close them here too
     override fun onDestroy() {
+        scriptScan?.cancel()
         downloadFlow?.close()
         downloadFlow = null
         super.onDestroy()
     }
 
     override fun onDialogClosed(positiveResult: Boolean) {
-        scriptScannerScope.cancel()
+        scriptScan?.cancel()
         downloadFlow?.close()
         downloadFlow = null
 
@@ -509,6 +509,11 @@ class FileLibraryDialogFragment : ListPreferenceDialogFragmentCompat(), TargetFr
 
     private fun refresh() {
         fileLibPreference.refresh()
+        showList()
+    }
+
+    /** Builds the list again from the file list already read. */
+    private fun showList() {
         dialog.listView.adapter = createAdapter()
 
         onTagClicked(currentTag, currentTagScripts)
@@ -542,33 +547,35 @@ class FileLibraryDialogFragment : ListPreferenceDialogFragmentCompat(), TargetFr
         if(!fileLibPreference.isLiveprog())
             return
 
-        scriptScannerScope.launch {
-            binding.tags.removeAllViews()
+        val ctx = context ?: return
+        val paths = fileLibPreference.entryValues.map { it.toString() }
+        binding.tags.removeAllViews()
 
+        scriptScan?.cancel()
+        scriptScan = lifecycleScope.launch {
             val untaggedScripts = mutableListOf<String>()
             val foundTags = mutableMapOf<String /* tag */, MutableList<String> /* scripts */>()
 
-            fileLibPreference.entryValues.forEach { path ->
-                context?.let {
-                    eelParser.load(
-                        FileLibraryPreference.createFullPathCompat(it, path.toString()),
-                        skipProperties = true
-                    )
-                } ?: return@forEach
+            // Only the file reads and the parsing run here; views are touched
+            // on the main thread below.
+            withContext(Dispatchers.IO) {
+                val eelParser = EelParser()
+                paths.forEach { path ->
+                    val scripts = scriptTags(
+                        eelParser, FileLibraryPreference.createFullPathCompat(ctx, path))
+                    val fileName = scripts.fileName ?: return@forEach
 
-                if(eelParser.tags.isEmpty())
-                    eelParser.fileName?.let(untaggedScripts::add)
-                eelParser.tags.forEach { tag ->
-                    val prettyfied = tag.lowercase()
-                        .replaceFirstChar { if (it.isLowerCase()) it.titlecase(Locale.getDefault()) else it.toString() }
-                        .run { if(length <= 3) uppercase() else this }
+                    if(scripts.tags.isEmpty())
+                        untaggedScripts.add(fileName)
+                    scripts.tags.forEach { tag ->
+                        val prettyfied = tag.lowercase()
+                            .replaceFirstChar { if (it.isLowerCase()) it.titlecase(Locale.getDefault()) else it.toString() }
+                            .run { if(length <= 3) uppercase() else this }
 
-
-                    eelParser.fileName?.let {
                         if (foundTags.containsKey(prettyfied))
-                            foundTags[prettyfied]?.add(it)
+                            foundTags[prettyfied]?.add(fileName)
                         else
-                            foundTags[prettyfied] = mutableListOf(it)
+                            foundTags[prettyfied] = mutableListOf(fileName)
                     }
                 }
             }
@@ -576,25 +583,38 @@ class FileLibraryDialogFragment : ListPreferenceDialogFragmentCompat(), TargetFr
             if(untaggedScripts.isNotEmpty())
                 foundTags["Untagged"] = ((foundTags["Untagged"] ?: listOf()) + untaggedScripts).toMutableList()
 
-            withContext(Dispatchers.Main) {
-                val sorted = foundTags.entries
-                    .sortedWith(compareByDescending<Map.Entry<String, List<String>>> { it.value.size }
-                        .thenBy { it.key })
+            if (!::dialog.isInitialized)
+                return@launch
+            val sorted = foundTags.entries
+                .sortedWith(compareByDescending<Map.Entry<String, List<String>>> { it.value.size }
+                    .thenBy { it.key })
 
-                for((tag, scripts) in sorted) {
-                    binding.tags.addView(Chip(dialog.context, null,
-                        com.google.android.material.R.style.Widget_Material3_Chip_Assist_Elevated)
-                        .apply {
-                            text = tag
-                            isCheckable = true
-                            setOnClickListener { if(isChecked) onTagClicked(tag, scripts) }
-                        })
-                }
-                binding.tags.setOnCheckedStateChangeListener { _, checkedIds ->
-                    if(checkedIds.isEmpty())
-                        onTagClicked(null, null)
-                }
+            for((tag, scripts) in sorted) {
+                binding.tags.addView(Chip(dialog.context, null,
+                    com.google.android.material.R.style.Widget_Material3_Chip_Assist_Elevated)
+                    .apply {
+                        text = tag
+                        isCheckable = true
+                        setOnClickListener { if(isChecked) onTagClicked(tag, scripts) }
+                    })
             }
+            binding.tags.setOnCheckedStateChangeListener { _, checkedIds ->
+                if(checkedIds.isEmpty())
+                    onTagClicked(null, null)
+            }
+        }
+    }
+
+    /** What a script is called and tagged, read again only when the file changed. */
+    private fun scriptTags(parser: EelParser, fullPath: String): ScriptTags {
+        val file = File(fullPath)
+        val stamp = file.lastModified() to file.length()
+        scriptTagCache[fullPath]?.takeIf { it.stamp == stamp }?.let { return it }
+
+        if (!parser.load(fullPath, force = true, skipProperties = true))
+            return ScriptTags(stamp, null, emptyList())
+        return ScriptTags(stamp, parser.fileName, parser.tags).also {
+            scriptTagCache[fullPath] = it
         }
     }
 
@@ -702,7 +722,8 @@ class FileLibraryDialogFragment : ListPreferenceDialogFragmentCompat(), TargetFr
             override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
             override fun afterTextChanged(e: android.text.Editable?) {
                 libSearch = e?.toString() ?: ""
-                if (!libEditMode) refresh()
+                // The files did not change, only what is shown of them
+                if (!libEditMode) showList()
             }
         })
         binding.libHideAll.setOnClickListener {
@@ -922,8 +943,12 @@ class FileLibraryDialogFragment : ListPreferenceDialogFragmentCompat(), TargetFr
             null
     }
 
+    private class ScriptTags(val stamp: Pair<Long, Long>, val fileName: String?, val tags: List<String>)
+
     companion object {
         private const val BUNDLE_KEY = "key"
+
+        private val scriptTagCache = java.util.concurrent.ConcurrentHashMap<String, ScriptTags>()
 
         fun newInstance(key: String): FileLibraryDialogFragment {
             val fragment = FileLibraryDialogFragment()
