@@ -21,6 +21,8 @@
 #include <stdint.h>
 #include <math.h>
 #include <vector>
+#include <string>
+#include <algorithm>
 
 // ---- live allocation tracking (only what our objects allocate) ----
 extern "C" {
@@ -422,6 +424,139 @@ int main()
 		setInt(25003, 77);
 		check("convolver hash slot still separate", getInt(30003) != 77 && getInt(30004) != 77, "");
 		setShort(26124, 0);
+		EffectRelease(h);
+	}
+
+	// ---- 12: text payloads in slices of any length (12003, engine v9) ------
+	printf("\n[12] text payloads: one call per 16 KB (12003) against 256-byte slices (12001)\n");
+	{
+		check("the descriptor says engine v9", strstr(rv4a_descriptor.name, "engine v9") != nullptr,
+			  rv4a_descriptor.name);
+
+		// 12003 as the app sends it: the same geometry as 12001, then slices
+		// of up to `slice` bytes with nothing padded.
+		auto bigBuffer = [&](int32_t commit, const std::string &s, size_t slice)
+		{
+			int32_t info[2] = { (int32_t)((s.size() + 255) / 256), 256 };
+			setParamRaw(8888, info, 8);
+			for (size_t off = 0; off < s.size(); off += slice)
+				setParamRaw(12003, s.data() + off, (uint32_t)(slice < s.size() - off ? slice : s.size() - off));
+			setShort(commit, 1);
+		};
+		auto text = [](size_t n)
+		{
+			std::string s;
+			for (size_t i = 0; i < n; i++) s.push_back((char)('a' + (i * 7 + i / 13) % 26));
+			return s;
+		};
+
+		// The buffer holds the text byte for byte, whatever the slice size, and
+		// the rest of it stays zero.
+		const size_t sizes[] = { 1, 255, 256, 257, 4000, 16384, 16385, 40000 };
+		const size_t slices[] = { 16384, 1000, 7 };
+		bool exact = true; char first[96] = "";
+		create();
+		for (size_t n : sizes)
+			for (size_t sl : slices)
+			{
+				std::string s = text(n);
+				int32_t info[2] = { (int32_t)((n + 255) / 256), 256 };
+				setParamRaw(8888, info, 8);
+				for (size_t off = 0; off < n; off += sl)
+					setParamRaw(12003, s.data() + off, (uint32_t)(sl < n - off ? sl : n - off));
+				bool ok = C()->stringBuf && C()->stringFilled == n &&
+						  memcmp(C()->stringBuf, s.data(), n) == 0;
+				for (size_t i = n; ok && i < C()->stringCapacity + 1; i++) ok = C()->stringBuf[i] == 0;
+				if (!ok && exact) snprintf(first, sizeof first, "first mismatch: %zu bytes in slices of %zu", n, sl);
+				exact &= ok;
+			}
+		check("slices of any size fill the buffer byte for byte", exact, first);
+
+		// The old and the new path leave the same engine state.
+		{
+			std::string geq = "GraphicEQ: 20 0; 100 6; 1000 -6; 4000 6; 16000 0";
+			config(48000);
+			charBuffer(12001, 10006, geq.c_str());
+			unsigned lenA = C()->dsp.arbMag.keptLen;
+			std::vector<float> a(C()->dsp.arbMag.filterL, C()->dsp.arbMag.filterL + lenA);
+			bool hadA = C()->haveGraphicEq;
+			// Wipe it so the second load has to produce the filter itself.
+			charBuffer(12001, 10006, "GraphicEQ: 20 -9; 1000 9; 16000 -9");
+			bigBuffer(10006, geq, 16384);
+			unsigned lenB = C()->dsp.arbMag.keptLen;
+			bool same = lenA > 0 && lenA == lenB && hadA && C()->haveGraphicEq &&
+						memcmp(a.data(), C()->dsp.arbMag.filterL, lenA * 4) == 0;
+			snprintf(d, sizeof d, "keptLen %u vs %u", lenA, lenB);
+			check("GraphicEQ: same filter through 12001 and 12003", same, d);
+			bigBuffer(10006, geq, 9);
+			same = lenA == C()->dsp.arbMag.keptLen &&
+				   memcmp(a.data(), C()->dsp.arbMag.filterL, lenA * 4) == 0;
+			check("GraphicEQ: same filter in 9-byte slices", same, "");
+		}
+		{
+			// A script of 40 KB: a long comment, then something that compiles.
+			std::string script = "desc: long\n//" + text(40000) + "\n@init\ng=0.5;\n@sample\nspl0=spl0*g;\nspl1=spl1*g;\n";
+			charBuffer(12001, 10010, script.c_str());
+			bool oldOk = C()->haveLiveprog;
+			bigBuffer(10010, "@init\ng=0.5;\n", 16384);        // refused: no @sample, clears the flag
+			bool refused = !C()->haveLiveprog;
+			bigBuffer(10010, script, 16384);
+			bool newOk = C()->haveLiveprog;
+			setInt(25002, 4321); setShort(1213, 1);
+			snprintf(d, sizeof d, "old path ok=%d, refused=%d, new path ok=%d, enabled=%d",
+					 (int)oldOk, (int)refused, (int)newOk, C()->dsp.liveprogEnabled);
+			check("Liveprog 40 KB: loads through both, and can be switched on",
+				  oldOk && refused && newOk && C()->dsp.liveprogEnabled == 1, d);
+		}
+		{
+			charBuffer(12001, 10009, kVdc);
+			bool oldOk = C()->haveDdc;
+			bigBuffer(10009, "SR_44100:1,2,3\nSR_48000:1,2,3\n", 16384);
+			bool refused = !C()->haveDdc;
+			bigBuffer(10009, kVdc, 16384);
+			snprintf(d, sizeof d, "old ok=%d, refused=%d, new ok=%d", (int)oldOk, (int)refused, (int)C()->haveDdc);
+			check("DDC: loads through both", oldOk && refused && C()->haveDdc, d);
+		}
+
+		// Nothing a caller sends can write outside the buffer.
+		{
+			int32_t info[2] = { 2, 256 };               // room for 512 bytes
+			setParamRaw(8888, info, 8);
+			std::string s = text(400);
+			setParamRaw(12003, s.data(), 400);
+			setParamRaw(12003, s.data(), 200);          // 600 > 512: refused whole
+			bool kept = C()->stringFilled == 400;
+			setParamRaw(12003, s.data(), 112);          // exactly full
+			bool full = C()->stringFilled == 512;
+			setParamRaw(12003, s.data(), 1);            // one too many
+			setParamRaw(12001, s.data(), 256);          // and 12001 agrees
+			snprintf(d, sizeof d, "filled %zu of %zu", C()->stringFilled, C()->stringCapacity);
+			check("a slice past the end is refused, the rest is kept", kept && full && C()->stringFilled == 512, d);
+			setParamRaw(12003, s.data(), 0);
+			check("an empty slice is ignored", C()->stringFilled == 512, "");
+		}
+		{
+			// 12001 and 12003 in one payload carry on from each other.
+			int32_t info[2] = { 3, 256 };
+			setParamRaw(8888, info, 8);
+			std::string s = text(700);
+			char chunk[256] = {0}; memcpy(chunk, s.data(), 256);
+			setParamRaw(12001, chunk, 256);
+			setParamRaw(12003, s.data() + 256, 444);
+			check("12001 then 12003 continue at the same offset",
+				  C()->stringFilled == 700 && memcmp(C()->stringBuf, s.data(), 700) == 0, "");
+		}
+		{
+			// No geometry, or one that was refused: nothing to fill, and nothing breaks.
+			EffectRelease(h); create();
+			std::string s = text(300);
+			setParamRaw(12003, s.data(), 300);
+			setShort(10010, 1);
+			int32_t bad[2] = { 0, 256 };
+			setParamRaw(8888, bad, 8);
+			setParamRaw(12003, s.data(), 300);
+			check("12003 without a buffer is ignored", C()->stringBuf == nullptr && !C()->haveLiveprog, "");
+		}
 		EffectRelease(h);
 	}
 

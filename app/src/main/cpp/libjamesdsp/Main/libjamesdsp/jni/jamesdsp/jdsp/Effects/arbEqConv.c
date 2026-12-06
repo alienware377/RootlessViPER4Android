@@ -15,8 +15,8 @@ void ArbitraryResponseEqualizerConstructor(JamesDSPLib *jdsp)
 	float *kDelta = (float*)malloc(jdsp->arbMag.instance.filterLen * sizeof(float));
 	memset(kDelta, 0, jdsp->arbMag.instance.filterLen * sizeof(float));
 	kDelta[0] = 1.0f;
-	FFTConvolver2x2LoadImpulseResponse(&jdsp->arbMag.instance.convState, (unsigned int)jdsp->blockSize, kDelta, kDelta, jdsp->arbMag.instance.filterLen);
-	FFTConvolver2x2LoadImpulseResponse(&jdsp->arbMag.conv, (unsigned int)jdsp->blockSize, kDelta, kDelta, jdsp->arbMag.instance.filterLen);
+	FFTConvolver2x2LoadImpulseResponse(&jdsp->arbMag.instance.convState, jdsp->convBlock, kDelta, kDelta, jdsp->arbMag.instance.filterLen);
+	FFTConvolver2x2LoadImpulseResponse(&jdsp->arbMag.conv, jdsp->convBlock, kDelta, kDelta, jdsp->arbMag.instance.filterLen);
 	free(kDelta);
 }
 void ArbitraryResponseEqualizerDestructor(JamesDSPLib *jdsp)
@@ -75,18 +75,26 @@ static void arbKeepFilters(JamesDSPLib *jdsp, const float *left, const float *ri
    refresh across it either read far past the end of an 8192-tap filter or
    cut a linear one in half. So when the count differs, load in full, the
    same way the deferred refresh in Enable does. Called with the lock held. */
+static int convPairMatches(const FFTConvolver2x2 *a, const FFTConvolver2x2 *b)
+{
+	return a->_blockSize == b->_blockSize && a->_segCount == b->_segCount && a->_fftComplexSize == b->_fftComplexSize;
+}
 static void arbLoadFilters(JamesDSPLib *jdsp, const float *left, const float *right, unsigned int len)
 {
+	/* Read once: both convolvers of the pair must get the same partition. A
+	   pair that disagrees would have the in-place refresh write past the live
+	   one's segments, so that is loaded in full as well. */
+	const unsigned int part = jdsp->convBlock;
 	const unsigned int bs = jdsp->arbMag.instance.convState._blockSize;
-	if (bs && (len + bs - 1) / bs == jdsp->arbMag.instance.convState._segCount)
+	if (bs && convPairMatches(&jdsp->arbMag.instance.convState, &jdsp->arbMag.conv) && (len + bs - 1) / bs == jdsp->arbMag.instance.convState._segCount)
 	{
 		FFTConvolver2x2RefreshImpulseResponse(&jdsp->arbMag.instance.convState, &jdsp->arbMag.conv, left, right, len);
 		return;
 	}
 	FFTConvolver2x2Free(&jdsp->arbMag.instance.convState);
 	FFTConvolver2x2Free(&jdsp->arbMag.conv);
-	FFTConvolver2x2LoadImpulseResponse(&jdsp->arbMag.instance.convState, (unsigned int)jdsp->blockSize, left, right, len);
-	FFTConvolver2x2LoadImpulseResponse(&jdsp->arbMag.conv, (unsigned int)jdsp->blockSize, left, right, len);
+	FFTConvolver2x2LoadImpulseResponse(&jdsp->arbMag.instance.convState, part, left, right, len);
+	FFTConvolver2x2LoadImpulseResponse(&jdsp->arbMag.conv, part, left, right, len);
 }
 
 /* The parsers run on the settings thread and take the lock for the whole
@@ -138,7 +146,10 @@ void ArbitraryResponseEqualizerStringParserStereo(JamesDSPLib *jdsp, char *strin
 }
 void ArbitraryResponseEqualizerEnable(JamesDSPLib *jdsp, char enable)
 {
-	if (jdsp->arbMagForceRefresh)
+	/* Also when the callback size changed since the convolvers were built (see
+	   JamesDSPRefreshConvolutions): the kept filters go back in at the new size. */
+	const unsigned int wanted = jdsp->convBlock;
+	if (jdsp->arbMagForceRefresh || jdsp->arbMag.conv._blockSize != upper_power_of_two(wanted) || !convPairMatches(&jdsp->arbMag.instance.convState, &jdsp->arbMag.conv))
 	{
 		/* Reload what was actually set, which may be two different curves.
 		   Asking the generator again would only ever return the last one it
@@ -146,13 +157,16 @@ void ArbitraryResponseEqualizerEnable(JamesDSPLib *jdsp, char enable)
 		/* The kept filters and the generator are chosen under the lock too:
 		   the settings thread frees and replaces both. */
 		jdsp_lock(jdsp);
-		float *eqFil = jdsp->arbMag.instance.coeffGen.GetFilter(&jdsp->arbMag.instance.coeffGen, (float)jdsp->fs);
-		const float *useL = jdsp->arbMag.keptLen == jdsp->arbMag.instance.filterLen ? jdsp->arbMag.filterL : eqFil;
-		const float *useR = jdsp->arbMag.keptLen == jdsp->arbMag.instance.filterLen ? jdsp->arbMag.filterR : eqFil;
+		const unsigned int part = jdsp->convBlock;
+		const int haveKept = jdsp->arbMag.keptLen == jdsp->arbMag.instance.filterLen;
+		/* Designed only when there is nothing kept to put back. */
+		float *eqFil = haveKept ? 0 : jdsp->arbMag.instance.coeffGen.GetFilter(&jdsp->arbMag.instance.coeffGen, (float)jdsp->fs);
+		const float *useL = haveKept ? jdsp->arbMag.filterL : eqFil;
+		const float *useR = haveKept ? jdsp->arbMag.filterR : eqFil;
 		FFTConvolver2x2Free(&jdsp->arbMag.instance.convState);
 		FFTConvolver2x2Free(&jdsp->arbMag.conv);
-		FFTConvolver2x2LoadImpulseResponse(&jdsp->arbMag.instance.convState, (unsigned int)jdsp->blockSize, (float *)useL, (float *)useR, jdsp->arbMag.instance.filterLen);
-		FFTConvolver2x2LoadImpulseResponse(&jdsp->arbMag.conv, (unsigned int)jdsp->blockSize, (float *)useL, (float *)useR, jdsp->arbMag.instance.filterLen);
+		FFTConvolver2x2LoadImpulseResponse(&jdsp->arbMag.instance.convState, part, (float *)useL, (float *)useR, jdsp->arbMag.instance.filterLen);
+		FFTConvolver2x2LoadImpulseResponse(&jdsp->arbMag.conv, part, (float *)useL, (float *)useR, jdsp->arbMag.instance.filterLen);
 		jdsp_unlock(jdsp);
 		jdsp->arbMagForceRefresh = 0;
 	}

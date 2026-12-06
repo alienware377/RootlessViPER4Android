@@ -201,15 +201,37 @@ abstract class JamesDspBaseEngine(val context: Context, val callbacks: JamesDspW
     @Volatile
     private var cacheClearRequested = false
 
+    /**
+     * Runs first in every sync, off the calling thread and with the sync mutex
+     * held, so it may touch the cache and the engine. Returning false skips
+     * the sync.
+     */
+    protected open fun beforeSync(): Boolean = true
+
+    /** Runs [block] on the sync thread, outside the mutex. */
+    protected fun runOnSyncThread(block: () -> Unit) {
+        syncScope.launch { block() }
+    }
+
     protected open fun reportSampleRate(value: Float) {
         context.sendLocalBroadcast(Intent(Constants.ACTION_REPORT_SAMPLE_RATE).apply {
             putExtra(Constants.EXTRA_SAMPLE_RATE, value)
         })
     }
 
+    private val carriedForced = LinkedHashSet<String>()
+
     private suspend fun syncWithPreferencesAsync(forced: Set<String> = emptySet()) {
         syncMutex.withLock {
-            val forceUpdateNamespaces = LinkedHashSet(forced)
+            // A skipped run (nothing to send to) keeps the cards it was asked
+            // to send for the next one. Only touched with the mutex held.
+            if (!beforeSync()) {
+                carriedForced += forced
+                return@withLock
+            }
+            val forceUpdateNamespaces = LinkedHashSet(carriedForced)
+            carriedForced.clear()
+            forceUpdateNamespaces += forced
             val reloads = synchronized(liveprogReloads) { liveprogReloads.toList().also { liveprogReloads.clear() } }
             reloads.forEach { forceUpdateNamespaces += LiveprogReload.namespaces(context, it) { res -> keyName(res) } }
             Timber.d("Synchronizing with preferences... (forced: %s)", forceUpdateNamespaces.joinToString(";"))

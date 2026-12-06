@@ -388,13 +388,24 @@ echo; echo "[6] the watch from late_start on (service.sh)"
 svc_case() {  # svc_case <factory pids> <audioserver pids>: service check on a fresh install
   fresh; boot >/dev/null
   PR="$R/proc"
+  rm -rf "$PR"; mkdir -p "$PR/1"   # no process left over from the case before
   first="${FIRST_LOADED:-}"
+  # Only the process that is still up at the end has a /proc entry, and the
+  # first one too when late-load looks at it before killing it. The earlier
+  # ones in the list are gone by the time the watch looks, which is what makes
+  # it look for their replacement.
+  nh=$(printf '%s\n' $1 | wc -l); ih=0
   for h in $1; do
-    mkdir -p "$PR/$h"; ln -sfn /vendor/bin/hw/audiohalservice.qti "$PR/$h/exe"
-    printf '7f00 r-xp 0 0:0 1 /vendor/lib64/android.hardware.audio.effect-V%s-ndk.so\n7f01 r-xp 0 0:0 1 /vendor/lib64/soundfx/%s\n' \
-      "${NDKV:-2}" "${first:-${LOADED:-librv4a_aidl_v2.so}}" > "$PR/$h/maps"
+    ih=$((ih + 1))
+    if [ $ih = "$nh" ] || { [ -n "${LATE:-}" ] && [ $ih = 1 ]; }; then
+      mkdir -p "$PR/$h"; ln -sfn /vendor/bin/hw/audiohalservice.qti "$PR/$h/exe"
+      printf '7f00 r-xp 0 0:0 1 /vendor/lib64/android.hardware.audio.effect-V%s-ndk.so\n7f01 r-xp 0 0:0 1 /vendor/lib64/soundfx/%s\n' \
+        "${NDKV:-2}" "${first:-${LOADED:-librv4a_aidl_v2.so}}" > "$PR/$h/maps"
+    fi
     first=""
   done
+  for as_last in $2; do :; done
+  mkdir -p "$PR/$as_last"
   if [ -n "${LATE:-}" ]; then touch "$B/.late_load"; else rm -f "$B/.late_load"; fi
   rm -f "$T/kills"
   : > "$PR/1/mountinfo"
@@ -404,11 +415,11 @@ svc_case() {  # svc_case <factory pids> <audioserver pids>: service check on a f
     [ -n "${HIDDEN:-}" ] || cp "$CF$c" "$R$c"   # what the factory sees through our mount
   done
   printf '%s\n' $1 > "$T/seq_host"; printf '%s\n' $2 > "$T/seq_as"
-  rm -f "$T/notify" "$T/umount"
+  rm -f "$T/notify" "$T/umount" "$T/lookups"
   grep -v boot_completed "$T/b.props" > "$T/s.props"
   [ -n "${NOBOOT:-}" ] || printf 'sys.boot_completed=1\n' >> "$T/s.props"
   ( export RV4A_ROOT="$R" RV4A_PROPS="$T/s.props" RV4A_PROC="$PR" RV4A_MONITOR_LIMIT=40 \
-           SEQ_HOST="$T/seq_host" SEQ_AS="$T/seq_as" NOTIFY="$T/notify" UMOUNT="$T/umount" KILLS="$T/kills" \
+           SEQ_HOST="$T/seq_host" SEQ_AS="$T/seq_as" LOOKUPS="$T/lookups" NOTIFY="$T/notify" UMOUNT="$T/umount" KILLS="$T/kills" \
            NO_FACTORY="${SVC_NO_FACTORY:-}" BINDER_V="${BINDER_V:-}"
     $SH -c ". '$MOD/common/aidl_common.sh'; . '$STUB'; rv4a_service_check '$B'" ) >/dev/null 2>&1
   for c in /vendor/etc/audio/sku_tuna/audio_effects_config.xml /vendor/etc/audio_effects_config.xml; do
@@ -417,6 +428,7 @@ svc_case() {  # svc_case <factory pids> <audioserver pids>: service check on a f
 }
 BINDER_V=2 svc_case "100" "200"
 [ ! -f "$B/.boot_incomplete" ] && [ -d "$CF" ] && grep -q "running" "$B/status"; ok "healthy: marker cleared, status says running" $?
+expect "a healthy HAL needs no process lookup while it is watched (40 ticks)" "$(wc -l < "$T/lookups")" 2
 grep -q "loaded: yes" "$B/boot.log" && grep -q "binder V2" "$B/boot.log"; ok "it sees our library and the factory's version" $?
 [ -s "$B/logcat.boot.txt" ]; ok "a filtered logcat is kept after boot" $?
 LOADED=libother.so svc_case "100" "200"

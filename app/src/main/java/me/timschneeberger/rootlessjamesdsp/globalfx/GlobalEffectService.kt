@@ -113,9 +113,9 @@ class GlobalEffectService : BaseAudioProcessorService() {
 
         try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q)
-                startForeground(ID_STATUS, buildStatusNotification(), ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
+                startForeground(Notifications.ID_GLOBAL_STATUS, buildStatusNotification(), ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
             else
-                startForeground(ID_STATUS, buildStatusNotification())
+                startForeground(Notifications.ID_GLOBAL_STATUS, buildStatusNotification())
         } catch (ex: Exception) {
             // ForegroundServiceStartNotAllowedException on Android 12+ when
             // started from the background without an exemption.
@@ -137,7 +137,7 @@ class GlobalEffectService : BaseAudioProcessorService() {
             .registerOnSharedPreferenceChangeListener(prefsListener)
         getSystemService<AudioManager>()?.registerAudioDeviceCallback(deviceCallback, mainHandler)
 
-        getSystemService<NotificationManager>()?.cancel(ID_ALERT)
+        getSystemService<NotificationManager>()?.cancel(Notifications.ID_GLOBAL_ALERT)
         attachWhenClear()
     }
 
@@ -219,7 +219,7 @@ class GlobalEffectService : BaseAudioProcessorService() {
                 return START_NOT_STICKY
             }
             ACTION_TAKE_BACK -> {
-                getSystemService<NotificationManager>()?.cancel(ID_ALERT)
+                getSystemService<NotificationManager>()?.cancel(Notifications.ID_GLOBAL_ALERT)
                 host.recreateAll()
             }
             AudioEffect.ACTION_OPEN_AUDIO_EFFECT_CONTROL_SESSION,
@@ -242,7 +242,7 @@ class GlobalEffectService : BaseAudioProcessorService() {
         sessionManager = null
         host.release()
         try { stopForeground(STOP_FOREGROUND_REMOVE) } catch (_: Exception) {}
-        getSystemService<NotificationManager>()?.cancel(ID_STATUS)
+        getSystemService<NotificationManager>()?.cancel(Notifications.ID_GLOBAL_STATUS)
         sendLocalBroadcast(Intent(Constants.ACTION_SERVICE_STOPPED))
         super.onDestroy()
     }
@@ -291,7 +291,7 @@ class GlobalEffectService : BaseAudioProcessorService() {
                         serviceIntent(ACTION_TAKE_BACK, 2))
             }
             .build()
-        getSystemService<NotificationManager>()?.notify(ID_ALERT, n)
+        getSystemService<NotificationManager>()?.notify(Notifications.ID_GLOBAL_ALERT, n)
     }
 
     companion object {
@@ -301,9 +301,6 @@ class GlobalEffectService : BaseAudioProcessorService() {
         const val EXTRA_ON = "on"
 
         // Notification ids 5 to 7, after capture mode's 1 to 4 in Notifications.
-        const val ID_STATUS = 5
-        const val ID_ALERT = 6
-        const val ID_RESUME = 7
 
         @Volatile var isAlive = false
             private set
@@ -354,7 +351,7 @@ class GlobalEffectService : BaseAudioProcessorService() {
                 .setOnlyAlertOnce(true)
                 .setContentIntent(launch)
                 .build()
-            try { context.getSystemService<NotificationManager>()?.notify(ID_RESUME, n) }
+            try { context.getSystemService<NotificationManager>()?.notify(Notifications.ID_GLOBAL_RESUME, n) }
             catch (ex: SecurityException) { Timber.w(ex) }
         }
     }
