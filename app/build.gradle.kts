@@ -1,4 +1,5 @@
 ﻿import com.android.build.gradle.internal.tasks.R8Task
+import com.android.build.api.artifact.SingleArtifact
 import com.google.firebase.crashlytics.buildtools.gradle.CrashlyticsExtension
 import java.util.Base64
 
@@ -99,11 +100,13 @@ android {
             manifestPlaceholders += mapOf("crashlyticsCollectionEnabled" to "true")
             configure<CrashlyticsExtension> {
                 nativeSymbolUploadEnabled = true
-                mappingFileUploadEnabled = false
+                mappingFileUploadEnabled = true
             }
 
-            // Names stay (-dontobfuscate), so crash files and anything looked up
-            // by name read as before; R8 only removes and optimises code.
+            // Names stay (-dontobfuscate), so anything looked up by name works and
+            // crash files show real names; R8 removes and optimises code, so a
+            // trace may need retracing with this build's mapping.txt (see
+            // proguard-rules.pro).
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
             isMinifyEnabled = true
             isShrinkResources = true
@@ -251,6 +254,28 @@ gradle.taskGraph.whenReady {
         r8.referencedClasses.setFrom(original.filter { "hidden-api-refined" !in it.invariantSeparatorsPath })
     }
 }
+
+// R8 writes mapping.txt under outputs/mapping/<variant>/. Copy it to
+// outputs/apk-mapping/<flavour>/<type>/mapping.txt, the same layout as
+// outputs/apk, so a release script finds it beside the APKs and can attach it
+// to the release for retracing crash traces. (Not into outputs/apk itself: the
+// Android plugin owns that folder.)
+androidComponents {
+    onVariants { variant ->
+        if (variant.buildType == "debug") return@onVariants
+        val cap = variant.name.replaceFirstChar { it.uppercase() }
+        val copy = tasks.register<Copy>("copyMapping$cap") {
+            from(variant.artifacts.get(SingleArtifact.OBFUSCATION_MAPPING_FILE))
+            into(layout.buildDirectory.dir("outputs/apk-mapping/${variant.flavorName}/${variant.buildType}"))
+        }
+        tasks.matching { it.name == "assemble$cap" }.configureEach { finalizedBy(copy) }
+    }
+}
+
+// Only the full flavour has Crashlytics. The plugin still registers its mapping
+// upload for the fdroid variants, which have nothing to upload to.
+tasks.matching { it.name.startsWith("uploadCrashlyticsMappingFile") && "Fdroid" in it.name }
+    .configureEach { enabled = false }
 
 // Hooks to upload native symbols to crashlytics automatically
 afterEvaluate {

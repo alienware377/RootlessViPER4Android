@@ -1,14 +1,22 @@
 # R8 rules for the release and preview builds.
 #
-# Names are kept as written (crash files stay readable and anything looked up
-# by name keeps working). R8 still removes code nothing reaches and optimises
-# what is left, so every entry point that is only reached by name needs a rule
-# here: the native code, the manifest and XML are covered by aapt's own rules,
-# the rest is listed below.
+# Names are kept as written, so anything looked up by name keeps working and
+# the crash files show real class and method names. R8 still removes code
+# nothing reaches and optimises what is left, so every entry point that is only
+# reached by name needs a rule here: the native code, the manifest and XML are
+# covered by aapt's own rules, the rest is listed below.
+#
+# Optimisation inlines methods and renumbers lines, so a frame in a crash file
+# can carry an instruction offset instead of a source line, and an inlined
+# method has no frame of its own. Retrace such a trace with the mapping.txt of
+# the same build (build/outputs/apk-mapping/<flavour>/<type>/mapping.txt, also
+# attached to the release). Turning optimisation off (-dontoptimize) would
+# keep the traces exact but makes the arm64 APK 2.6 MB larger.
 
 -dontobfuscate
 
-# Stack traces in the app's own crash files need file names and line numbers.
+# Crash files need file names and line numbers (see the note at the top about
+# retracing).
 # Signature and the annotations are what Gson, Retrofit and kotlinx.serialization
 # read at run time.
 -keepattributes SourceFile,LineNumberTable,Signature,InnerClasses,EnclosingMethod,Exceptions,*Annotation*
