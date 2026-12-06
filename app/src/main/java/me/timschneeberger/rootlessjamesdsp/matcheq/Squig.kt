@@ -6,6 +6,7 @@ import com.google.gson.JsonObject
 import com.google.gson.JsonParser
 import java.io.Serializable
 import java.net.URI
+import java.util.PriorityQueue
 
 /** One squig.link database: a reviewer's in-ear, headphone or earbud graphs. */
 data class SquigDb(
@@ -29,6 +30,9 @@ data class SquigPhone(val brand: String, val name: String, val variants: List<Sq
         val all = searchName + " " + Squig.normalize(brand) + " " + variants.joinToString(" ") { Squig.normalize(it.label) }
         all + " " + all.replace(" ", "")
     }
+    internal val searchCompact: String by lazy { searchName.replace(" ", "") }
+    internal val searchWords: List<String> by lazy { searchName.split(' ') }
+    internal val sortKey: String by lazy { fullName.lowercase() }
 }
 
 data class SquigHit(val db: SquigDb, val phone: SquigPhone)
@@ -221,31 +225,55 @@ object Squig {
 
     /**
      * Every word must appear, spacing aside ("hd600" finds "HD 600" and back);
-     * names that start with the words come first.
+     * names that start with the words come first. Ties go by name, then site,
+     * then the order the phones were given in.
+     *
+     * Only the best [limit] hits are kept while scanning, so a one-letter query
+     * that matches most of 27,000 phones does not sort them all. [checkCancelled]
+     * is called every few hundred phones and may throw to stop a search that was
+     * overtaken by the next key press.
      */
-    fun search(books: List<Pair<SquigDb, List<SquigPhone>>>, query: String, limit: Int = 300): List<SquigHit> {
+    fun search(
+        books: List<Pair<SquigDb, List<SquigPhone>>>, query: String, limit: Int = 300,
+        checkCancelled: () -> Unit = {},
+    ): List<SquigHit> {
+        require(limit >= 0)
         val words = normalize(query).split(' ').filter { it.isNotEmpty() }
-        if (words.isEmpty()) return emptyList()
+        if (words.isEmpty() || limit == 0) return emptyList()
         val q = words.joinToString(" ")
         val qCompact = words.joinToString("")
-        val scored = ArrayList<Pair<Int, SquigHit>>()
+        // The worst kept hit sits at the head, ready to be replaced by a better one.
+        val kept = PriorityQueue<Scored>(limit + 1, BEST_FIRST.reversed())
+        var scanned = 0
+        var order = 0
         for ((db, phones) in books) {
+            val siteKey = db.site.lowercase()
             for (p in phones) {
+                if (++scanned % CHECK_EVERY == 0) checkCancelled()
                 if (!words.all { p.searchText.contains(it) }) continue
                 val full = p.searchName
-                val fullCompact = full.replace(" ", "")
+                val compact = p.searchCompact
                 val score = when {
-                    full == q || fullCompact == qCompact -> 0
-                    full.startsWith(q) || fullCompact.startsWith(qCompact) -> 1
-                    words.all { w -> full.split(' ').any { it.startsWith(w) } } -> 2
+                    full == q || compact == qCompact -> 0
+                    full.startsWith(q) || compact.startsWith(qCompact) -> 1
+                    words.all { w -> p.searchWords.any { it.startsWith(w) } } -> 2
                     else -> 3
                 }
-                scored.add(score to SquigHit(db, p))
+                val hit = Scored(score, p.sortKey, siteKey, order++, db, p)
+                if (kept.size < limit) kept.add(hit)
+                else if (BEST_FIRST.compare(hit, kept.peek()) < 0) { kept.poll(); kept.add(hit) }
             }
         }
-        return scored.sortedWith(compareBy({ it.first }, { it.second.phone.fullName.lowercase() }, { it.second.db.site.lowercase() }))
-            .take(limit).map { it.second }
+        return kept.sortedWith(BEST_FIRST).map { SquigHit(it.db, it.phone) }
     }
+
+    private class Scored(
+        val score: Int, val name: String, val site: String, val order: Int,
+        val db: SquigDb, val phone: SquigPhone,
+    )
+
+    private val BEST_FIRST = compareBy<Scored>({ it.score }, { it.name }, { it.site }, { it.order })
+    private const val CHECK_EVERY = 256
 
     fun normalize(s: String): String =
         s.lowercase().replace(PUNCT_RE, " ").replace(SPACE_RE, " ").trim()
