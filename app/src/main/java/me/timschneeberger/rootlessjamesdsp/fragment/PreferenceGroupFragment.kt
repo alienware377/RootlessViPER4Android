@@ -95,7 +95,7 @@ class PreferenceGroupFragment : PreferenceFragmentCompat(), KoinComponent {
                 Constants.ACTION_PRESET_LOADED -> {
                     val id = this@PreferenceGroupFragment.id
                     Timber.d("Reloading group fragment for ${this@PreferenceGroupFragment.preferenceManager.sharedPreferencesName}")
-                    (requireParentFragment() as DspFragment).restartFragment(id, cloneInstance(this@PreferenceGroupFragment))
+                    (requireParentFragment() as DspFragment).restartCard(id)
                 }
                 Constants.ACTION_GRAPHIC_EQ_SWITCHED_ON -> {
                     // Match EQ switched the graphic EQ on while this card was

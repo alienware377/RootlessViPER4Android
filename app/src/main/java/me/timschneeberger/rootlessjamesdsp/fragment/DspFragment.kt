@@ -12,9 +12,6 @@ import android.view.ViewGroup
 import androidx.core.view.isVisible
 import androidx.core.widget.addTextChangedListener
 import androidx.fragment.app.Fragment
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.launch
 import me.timschneeberger.rootlessjamesdsp.R
 import me.timschneeberger.rootlessjamesdsp.databinding.FragmentDspBinding
 import me.timschneeberger.rootlessjamesdsp.utils.Constants
@@ -152,6 +149,8 @@ class DspFragment : Fragment(), SharedPreferences.OnSharedPreferenceChangeListen
         deferredCards.addAll(deferredCardSpecs)
         // Fresh queue, so the completion step is owed again
         cardsFinalised = false
+        pendingRestarts.clear()
+        restartQueued = false
         cardViews.clear()
         binding.dspScrollview.viewTreeObserver.addOnScrollChangedListener {
             installVisibleCards()
@@ -205,23 +204,72 @@ class DspFragment : Fragment(), SharedPreferences.OnSharedPreferenceChangeListen
         updateNoticeOnCloseClick = onClick
     }
 
-    fun restartFragment(id: Int, newFragment: Fragment) {
-        CoroutineScope(Dispatchers.Main).launch {
+    /**
+     * Cards waiting to be rebuilt after a preset or device profile changed
+     * the settings they were built from.
+     */
+    private val pendingRestarts = LinkedHashSet<Int>()
+    private var restartQueued = false
+
+    /**
+     * Rebuilds a card from the current settings, soon but not now. Every
+     * card asks for this at once when a preset loads, and a card costs about
+     * 145 ms to inflate, so doing them together froze the app for seconds
+     * (and again on every headphone plug with device profiles on). They are
+     * rebuilt one per pass instead, the ones on screen first.
+     */
+    fun restartCard(id: Int) {
+        pendingRestarts.add(id)
+        scheduleRestart(FRAME_MS)
+    }
+
+    private fun scheduleRestart(delayMs: Long) {
+        if (restartQueued || pendingRestarts.isEmpty() || view == null) return
+        restartQueued = true
+        binding.root.postDelayed({
+            restartQueued = false
+            restartNextCard()
+        }, delayMs)
+    }
+
+    private fun restartNextCard() {
+        if (!isAdded || pendingRestarts.isEmpty()) return
+        val id = pendingRestarts.firstOrNull(::isCardOnScreen) ?: pendingRestarts.first()
+        pendingRestarts.remove(id)
+        val old = childFragmentManager.findFragmentById(id) as? PreferenceGroupFragment
+        // A card that was never installed (still in the deferred list) will be
+        // built from the new settings anyway.
+        if (old != null) {
             try {
                 childFragmentManager.beginTransaction()
-                    .replace(id, newFragment)
-                    .commitAllowingStateLoss()
+                    .setReorderingAllowed(true)
+                    .replace(id, PreferenceGroupFragment.cloneInstance(old))
+                    .commitNowAllowingStateLoss()
             }
-            catch(ex: IllegalStateException) {
+            catch (ex: IllegalStateException) {
                 Timber.e("Failed to restart fragment")
                 Timber.i(ex)
             }
         }
+        // Let frames and touches through between cards; nothing is waiting
+        // on the cards that are off screen.
+        scheduleRestart(if (pendingRestarts.any(::isCardOnScreen)) FRAME_MS else RESTART_GAP_MS)
+    }
+
+    private fun isCardOnScreen(id: Int): Boolean {
+        val card = binding.root.findViewById<View>(id)?.parent as? View ?: return false
+        if (!card.isShown) return false
+        val scroll = binding.dspScrollview
+        return card.top < scroll.scrollY + scroll.height && card.bottom > scroll.scrollY
     }
 
     companion object {
         /** Layout key of the ViPER4Android effects heading. */
         private const val GROUP_V4A = "group_v4a"
+
+        /** Pause between rebuilds: one frame for cards on screen, longer for the rest. */
+        private const val FRAME_MS = 16L
+        private const val RESTART_GAP_MS = 60L
 
         fun newInstance(): DspFragment {
             return DspFragment()
