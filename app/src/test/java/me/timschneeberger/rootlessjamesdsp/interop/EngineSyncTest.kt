@@ -297,4 +297,45 @@ class EngineSyncTest {
         assertEquals(1, e.count("setLiveprogInternal"))
         assertEquals(3, e.count("setLiveprogSlotInternal"))
     }
+
+    @Test
+    fun aThreeSecondDragAt60HzCostsAboutHalfTheSyncsAndTheLastValueStillLands() {
+        val e = engine()
+        e.syncAndWait()
+        e.clearRecords()
+        val before = e.syncRuns
+
+        // 180 slider ticks, one every 16 ms, and when the last one landed.
+        var lastApplied = 0L
+        e.onCall = { name -> if (name == "setBassBoost") lastApplied = System.nanoTime() }
+        var lastWrite = 0L
+        for (i in 1..180) {
+            ctx.put(Constants.PREF_BASS, R.string.key_bass_max_gain, 5f + i / 10f)
+            lastWrite = System.nanoTime()
+            e.syncWithPreferences()
+            Thread.sleep(16)
+        }
+        e.awaitIdle()
+
+        val runs = e.syncRuns - before
+        val lag = (lastApplied - lastWrite) / 1_000_000.0
+        println("3 s drag, 180 writes: $runs syncs, last value reached the engine ${"%.0f".format(lag)} ms after the last write")
+        assertTrue("$runs syncs for 180 writes", runs in 20..120)
+        assertEquals("setBassBoost(false,23.0)", e.lastArgs["setBassBoost"])
+        // 30 ms of throttling plus the sync itself, with room for a busy test machine.
+        assertTrue("last value took $lag ms", lag < 250)
+    }
+
+    @Test
+    fun reportFullSyncTime() {
+        val e = engine()
+        val t0 = System.nanoTime()
+        e.syncAndWait()
+        val cold = (System.nanoTime() - t0) / 1e6
+        e.clearCache()
+        val t1 = System.nanoTime()
+        e.syncAndWait()
+        val warm = (System.nanoTime() - t1) / 1e6
+        println("full sync, first %.1f ms, second %.1f ms (JVM, in-memory prefs, fake engine)".format(cold, warm))
+    }
 }
