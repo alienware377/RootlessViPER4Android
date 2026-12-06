@@ -30,7 +30,9 @@ import ai.onnxruntime.OrtSession;
  * are two sets of caches used in turn, because one tensor cannot be an input and an output of the
  * same run: a hop reads one set and the model writes the next state into the other.
  *
- * Not thread safe; the app gives each channel its own session.
+ * Not thread safe; the app gives each channel its own session. The sessions opened from the same
+ * model bytes share one ONNX Runtime session (see {@link SharedModel}), which is safe to run from
+ * several threads: everything that changes from hop to hop lives in the buffers here.
  */
 final class GtcrnSession implements BiConsumer<float[], float[]>, AutoCloseable {
     static final int BIN_COUNT = 257;
@@ -47,12 +49,12 @@ final class GtcrnSession implements BiConsumer<float[], float[]>, AutoCloseable 
     };
 
     private final OrtEnvironment environment = OrtEnvironment.getEnvironment();
+    private final SharedModel model;
     private final OrtSession session;
 
     private final FloatBuffer mixBuffer = directFloatBuffer(FRAME_FLOATS);
     private final FloatBuffer enhancedBuffer = directFloatBuffer(FRAME_FLOATS);
     private final FloatBuffer[][] cacheBuffers = new FloatBuffer[2][CACHE_NAMES.length];
-
     private final List<OnnxTensor> tensors = new ArrayList<>();
 
     /** Inputs and pinned outputs for a hop that reads cache set 0, and for one that reads set 1. */
@@ -61,13 +63,9 @@ final class GtcrnSession implements BiConsumer<float[], float[]>, AutoCloseable 
     private int cacheSet;
     private boolean closed;
 
-    GtcrnSession(byte[] model) throws OrtException {
-        try (OrtSession.SessionOptions options = new OrtSession.SessionOptions()) {
-            options.setIntraOpNumThreads(1);
-            options.setInterOpNumThreads(1);
-            options.setOptimizationLevel(OrtSession.SessionOptions.OptLevel.ALL_OPT);
-            session = environment.createSession(model, options);
-        }
+    GtcrnSession(byte[] modelBytes) throws OrtException {
+        model = SharedModel.acquire(modelBytes);
+        session = model.session();
         try {
             OnnxTensor mix = tensor(mixBuffer, MIX_SHAPE);
             OnnxTensor enhanced = tensor(enhancedBuffer, MIX_SHAPE);
@@ -96,6 +94,11 @@ final class GtcrnSession implements BiConsumer<float[], float[]>, AutoCloseable 
         }
     }
 
+    /** The runtime session behind this one; the channels of a stage share it. */
+    OrtSession runtimeSession() {
+        return session;
+    }
+
     /** Runs one hop: {@link #FRAME_FLOATS} floats of [mix] in, the voice into [enhanced]. */
     @Override
     public void accept(float[] mix, float[] enhanced) {
@@ -120,11 +123,7 @@ final class GtcrnSession implements BiConsumer<float[], float[]>, AutoCloseable 
         closed = true;
         for (OnnxTensor tensor : tensors) tensor.close();
         tensors.clear();
-        try {
-            session.close();
-        } catch (OrtException e) {
-            throw new IllegalStateException(e.getMessage(), e);
-        }
+        model.release();
     }
 
     private OnnxTensor tensor(FloatBuffer buffer, long[] shape) throws OrtException {
