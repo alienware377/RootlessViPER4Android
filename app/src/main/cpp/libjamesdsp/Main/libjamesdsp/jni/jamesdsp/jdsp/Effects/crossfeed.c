@@ -67,17 +67,34 @@ static int crossfeedShortStale(JamesDSPLib *jdsp)
 }
 /* The callback size changed. The short convolvers follow it while they are in
    use; otherwise they are left and the next enable or mode change rebuilds
-   them. The long one belongs to the benchmark's partition choice and stays. */
+   them. The long one belongs to the benchmark's partition choice and stays.
+   After a rate change the blobs are out of date until the next enable, which
+   the pending force flag guarantees, so nothing is rebuilt from them here. */
 void CrossfeedRepartition(JamesDSPLib *jdsp)
 {
 	jdsp_lock(jdsp);
-	if (jdsp->crossfeedEnabled && jdsp->advXF.mode >= 2 && jdsp->advXF.mode < 5 && crossfeedShortStale(jdsp))
+	if (jdsp->crossfeedEnabled && jdsp->advXF.mode >= 2 && jdsp->advXF.mode < 5 && crossfeedShortStale(jdsp) && JamesDSPBlobsCurrent(jdsp))
 		crossfeedBuildShort(jdsp);
 	jdsp_unlock(jdsp);
 }
 void CrossfeedEnable(JamesDSPLib *jdsp, char enable)
 {
-    jdsp_lock(jdsp);
+	/* A refresh of a crossfeed that is off and staying off has nothing to
+	   build: the force flag stays set and the next enable does it. This is
+	   what keeps the audio thread's block size refresh, and a rate change,
+	   from decoding the HRTF blobs for a crossfeed nobody uses. */
+	if (!enable && !jdsp->crossfeedEnabled)
+		return;
+	/* The HRTF blobs are decoded here the first time, with no lock held; the
+	   rate may move meanwhile, so check again once the lock is taken. */
+	for (;;)
+	{
+		JamesDSPEnsureBlobs(jdsp);
+		jdsp_lock(jdsp);
+		if (JamesDSPBlobsCurrent(jdsp))
+			break;
+		jdsp_unlock(jdsp);
+	}
 	/* Only one of the two long convolvers is ever built, so asking for both
 	   was always true: every enable, including every mode change and every
 	   resend of the same settings, tore all four convolvers down and built
@@ -138,7 +155,7 @@ void CrossfeedChangeMode(JamesDSPLib *jdsp, int nMode)
 			BS2BInit(&jdsp->advXF.bs2b[1], (unsigned int)jdsp->fs, BS2B_JMEIER_CLEVEL);
 	}
 	jdsp->advXF.mode = nMode;
-	if (jdsp->crossfeedEnabled && nMode >= 2 && nMode < 5 && crossfeedShortStale(jdsp))
+	if (jdsp->crossfeedEnabled && nMode >= 2 && nMode < 5 && crossfeedShortStale(jdsp) && JamesDSPBlobsCurrent(jdsp))
 		crossfeedBuildShort(jdsp);
 	jdsp_unlock(jdsp);
 }

@@ -1531,6 +1531,9 @@ typedef struct dspsys
 	void(*processInt24PackedMultiplexd)(struct dspsys*, uint8_t*, uint8_t*, size_t);
 	void(*processFloatMultiplexd)(struct dspsys*, float*, float*, size_t);
 	// Blobs(resampled)
+	/* Rate the blobs below were built for; they are decoded the first time the
+	   crossfeed needs them (JamesDSPEnsureBlobs), not when the engine is made. */
+	double blobsFs;
 	int blobsResampledLen;
 	float *blobsCh1[3];
 	float *blobsCh2[3];
@@ -1871,6 +1874,8 @@ extern void DDCProcess(JamesDSPLib *jdsp, size_t n);
 // Crossfeed
 extern void CrossfeedConstructor(JamesDSPLib *jdsp);
 extern void CrossfeedDestructor(JamesDSPLib *jdsp);
+extern void JamesDSPEnsureBlobs(JamesDSPLib *jdsp);
+extern int JamesDSPBlobsCurrent(JamesDSPLib *jdsp);
 extern void CrossfeedEnable(JamesDSPLib *jdsp, char enable);
 extern void CrossfeedRepartition(JamesDSPLib *jdsp);
 extern void CrossfeedDisable(JamesDSPLib *jdsp);

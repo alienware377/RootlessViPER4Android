@@ -1545,30 +1545,27 @@ extern const double ccconv2Gain;
 extern const double ccconv3Gain;
 extern const double ccconv4Gain;
 extern const unsigned char CCConv[202119];
-void JamesDSPRefreshBlob(JamesDSPLib *jdsp, double targetFs)
+typedef struct
+{
+	float *ch1[3], *ch2[3], *ch3[3], *ch4[3];
+	int shortLen;
+	float *hrtf[4];
+	int longLen;
+} HrtfBlobSet;
+static void JamesDSPBuildBlobs(HrtfBlobSet *set, double targetFs)
 {
 	const int channelsBlobsShort = 4;
 	double ratio = targetFs / (double)hrtfFs;
 	int outLen = (int)ceil(hrtfLenPerChannel * ratio);
 	int i;
-	if (jdsp->blobsCh1[0])
-	{
-		for (i = 0; i < 3; i++)
-		{
-			free(jdsp->blobsCh1[i]);
-			free(jdsp->blobsCh2[i]);
-			free(jdsp->blobsCh3[i]);
-			free(jdsp->blobsCh4[i]);
-		}
-	}
 	for (i = 0; i < 3; i++)
 	{
-		jdsp->blobsCh1[i] = (float *)malloc(outLen * sizeof(float));
-		jdsp->blobsCh2[i] = (float *)malloc(outLen * sizeof(float));
-		jdsp->blobsCh3[i] = (float *)malloc(outLen * sizeof(float));
-		jdsp->blobsCh4[i] = (float *)malloc(outLen * sizeof(float));
+		set->ch1[i] = (float *)malloc(outLen * sizeof(float));
+		set->ch2[i] = (float *)malloc(outLen * sizeof(float));
+		set->ch3[i] = (float *)malloc(outLen * sizeof(float));
+		set->ch4[i] = (float *)malloc(outLen * sizeof(float));
 	}
-	jdsp->blobsResampledLen = outLen;
+	set->shortLen = outLen;
 	float *tmpBuf = (float *)malloc(outLen * channelsBlobsShort * sizeof(float));
 	memset(tmpBuf, 0, outLen * channelsBlobsShort * sizeof(float));
 
@@ -1587,16 +1584,16 @@ void JamesDSPRefreshBlob(JamesDSPLib *jdsp, double targetFs)
 	drflac_close(pFlac);
 	free(pFrameImpulse);
 
-	float *ptr1[4] = { jdsp->blobsCh1[0], jdsp->blobsCh2[0], jdsp->blobsCh3[0], jdsp->blobsCh4[0] };
+	float *ptr1[4] = { set->ch1[0], set->ch2[0], set->ch3[0], set->ch4[0] };
 	JamesDSPOfflineResampling(CorredHRTFCrossfeed, tmpBuf, hrtfLenPerChannel, outLen, channelsBlobsShort, ratio);
 	free(CorredHRTFCrossfeed);
 	channel_splitFloat(tmpBuf, outLen, ptr1, channelsBlobsShort);
-	float *ptr2[4] = { jdsp->blobsCh1[1], jdsp->blobsCh2[1], jdsp->blobsCh3[1], jdsp->blobsCh4[1] };
+	float *ptr2[4] = { set->ch1[1], set->ch2[1], set->ch3[1], set->ch4[1] };
 	memset(tmpBuf, 0, outLen * channelsBlobsShort * sizeof(float));
 	JamesDSPOfflineResampling(CorredHRTF_Surround1, tmpBuf, hrtfLenPerChannel, outLen, channelsBlobsShort, ratio);
 	free(CorredHRTF_Surround1);
 	channel_splitFloat(tmpBuf, outLen, ptr2, channelsBlobsShort);
-	float *ptr3[4] = { jdsp->blobsCh1[2], jdsp->blobsCh2[2], jdsp->blobsCh3[2], jdsp->blobsCh4[2] };
+	float *ptr3[4] = { set->ch1[2], set->ch2[2], set->ch3[2], set->ch4[2] };
 	memset(tmpBuf, 0, outLen * channelsBlobsShort * sizeof(float));
 	JamesDSPOfflineResampling(CorredHRTF_Surround2, tmpBuf, hrtfLenPerChannel, outLen, channelsBlobsShort, ratio);
 	free(CorredHRTF_Surround2);
@@ -1611,25 +1608,84 @@ void JamesDSPRefreshBlob(JamesDSPLib *jdsp, double targetFs)
 	drflac_read_pcm_frames_f32(pFlac, totalSmps, pFrameImpulse);
 	drflac_close(pFlac);
 	outLen = (int)ceil(sampleCount * ratio);
-	if (jdsp->hrtfblobsResampled[0])
-		for (i = 0; i < 4; i++)
-			free(jdsp->hrtfblobsResampled[i]);
 	for (i = 0; i < 4; i++)
-		jdsp->hrtfblobsResampled[i] = (float *)malloc(outLen * sizeof(float));
-	jdsp->frameLenSVirResampled = outLen;
+		set->hrtf[i] = (float *)malloc(outLen * sizeof(float));
+	set->longLen = outLen;
 	tmpBuf = (float *)malloc(outLen * channelsBlobsShort * sizeof(float));
 	memset(tmpBuf, 0, outLen * channelsBlobsShort * sizeof(float));
 	JamesDSPOfflineResampling(pFrameImpulse, tmpBuf, sampleCount, outLen, channelsBlobsShort, ratio);
 	free(pFrameImpulse);
-	channel_splitFloat(tmpBuf, outLen, jdsp->hrtfblobsResampled, channelsBlobsShort);
+	channel_splitFloat(tmpBuf, outLen, set->hrtf, channelsBlobsShort);
 	free(tmpBuf);
 	for (i = 0; i < outLen; i++)
 	{
-		jdsp->hrtfblobsResampled[0][i] = (float)((double)jdsp->hrtfblobsResampled[0][i] * ccconv1Gain);
-		jdsp->hrtfblobsResampled[1][i] = (float)((double)jdsp->hrtfblobsResampled[1][i] * ccconv2Gain);
-		jdsp->hrtfblobsResampled[2][i] = (float)((double)jdsp->hrtfblobsResampled[2][i] * ccconv3Gain);
-		jdsp->hrtfblobsResampled[3][i] = (float)((double)jdsp->hrtfblobsResampled[3][i] * ccconv4Gain);
+		set->hrtf[0][i] = (float)((double)set->hrtf[0][i] * ccconv1Gain);
+		set->hrtf[1][i] = (float)((double)set->hrtf[1][i] * ccconv2Gain);
+		set->hrtf[2][i] = (float)((double)set->hrtf[2][i] * ccconv3Gain);
+		set->hrtf[3][i] = (float)((double)set->hrtf[3][i] * ccconv4Gain);
 	}
+}
+/* The HRTF sets cost a FLAC decode and a resample of about 20 ms and several
+   hundred KB, and only the crossfeed reads them (under the engine lock, while it
+   builds its convolvers). So they are built when it first needs them and again
+   when the rate they were built for has changed, aside and with no lock held,
+   and only the swap happens under it: nobody else holds a pointer into the old
+   set once the lock is released, so it is freed after. Not to be called with the
+   engine lock held. */
+static void JamesDSPFreeBlobSet(HrtfBlobSet *set)
+{
+	for (int i = 0; i < 3; i++)
+	{
+		free(set->ch1[i]);
+		free(set->ch2[i]);
+		free(set->ch3[i]);
+		free(set->ch4[i]);
+	}
+	for (int i = 0; i < 4; i++)
+		free(set->hrtf[i]);
+}
+/* Whether the blobs are built for the current rate. Lock held. */
+int JamesDSPBlobsCurrent(JamesDSPLib *jdsp)
+{
+	return jdsp->blobsCh1[0] && jdsp->hrtfblobsResampled[0] && jdsp->blobsFs == (double)jdsp->fs;
+}
+void JamesDSPEnsureBlobs(JamesDSPLib *jdsp)
+{
+	const double fs = (double)jdsp->fs;
+	jdsp_lock(jdsp);
+	const int current = JamesDSPBlobsCurrent(jdsp);
+	jdsp_unlock(jdsp);
+	if (current)
+		return;
+	HrtfBlobSet fresh;
+	memset(&fresh, 0, sizeof(fresh));
+	JamesDSPBuildBlobs(&fresh, fs);
+	HrtfBlobSet old;
+	jdsp_lock(jdsp);
+	if (JamesDSPBlobsCurrent(jdsp))
+	{
+		/* Someone else built the same set while this one was being made. */
+		jdsp_unlock(jdsp);
+		JamesDSPFreeBlobSet(&fresh);
+		return;
+	}
+	for (int i = 0; i < 3; i++)
+	{
+		old.ch1[i] = jdsp->blobsCh1[i]; jdsp->blobsCh1[i] = fresh.ch1[i];
+		old.ch2[i] = jdsp->blobsCh2[i]; jdsp->blobsCh2[i] = fresh.ch2[i];
+		old.ch3[i] = jdsp->blobsCh3[i]; jdsp->blobsCh3[i] = fresh.ch3[i];
+		old.ch4[i] = jdsp->blobsCh4[i]; jdsp->blobsCh4[i] = fresh.ch4[i];
+	}
+	for (int i = 0; i < 4; i++)
+	{
+		old.hrtf[i] = jdsp->hrtfblobsResampled[i];
+		jdsp->hrtfblobsResampled[i] = fresh.hrtf[i];
+	}
+	jdsp->blobsResampledLen = fresh.shortLen;
+	jdsp->frameLenSVirResampled = fresh.longLen;
+	jdsp->blobsFs = fs;
+	jdsp_unlock(jdsp);
+	JamesDSPFreeBlobSet(&old);
 }
 // Init JamesDSP
 void JamesDSPInit(JamesDSPLib *jdsp, int n, float sample_rate)
@@ -1900,7 +1956,6 @@ void JamesDSPInit(JamesDSPLib *jdsp, int n, float sample_rate)
 		for (int j = 0; j < ((n > 1) ? (n / (i + 1)) : (128)); j++)
 			randXorshift(jdsp->rndstate);
 	}
-	JamesDSPRefreshBlob(jdsp, (double)jdsp->fs);
 	/* randXorshift is in [-1, 1), so this is in [-2, 2), and a negative value
 	   converted to an unsigned integer is undefined: arm64 gives 0, x86 wraps
 	   to a huge number, so the host harnesses ran a different noise sequence
@@ -1967,9 +2022,8 @@ void JamesDSPSetSampleRate(JamesDSPLib *jdsp, float new_sample_rate, int forceRe
 		jdsp->enableASRC = 0;
 		jdsp->fs = jdsp->trueSampleRate;
 	}
-	JamesDSPRefreshBlob(jdsp, jdsp->fs);
-	// The crossfeed's HRTF blobs were just resampled, so its convolvers need
-	// building again the next time it is enabled.
+	// The crossfeed's HRTF blobs follow the rate (they are rebuilt the next
+	// time the crossfeed needs them), and so do the convolvers made from them.
 	jdsp->crossfeedForceRefresh = 1;
 	if (forceRefresh)
 	{
