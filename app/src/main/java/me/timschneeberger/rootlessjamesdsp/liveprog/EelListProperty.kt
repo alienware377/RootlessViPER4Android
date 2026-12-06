@@ -32,10 +32,8 @@ class EelListProperty(
 
 
     companion object : IPropertyCompanion {
-        private fun matchVariable(key: String, contents: String): MatchResult? {
-            val regex = """$key\s*=\s*(-?\d+\.?\d*)\s*;""".toRegex()
-            return regex.find(contents)
-        }
+        private fun matchVariable(key: String, contents: String): MatchResult? =
+            EelAssignments.find(key, contents)
 
         fun findVariable(key: String, contents: String): Int? {
             val match = matchVariable(key, contents)

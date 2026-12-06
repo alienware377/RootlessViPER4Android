@@ -118,6 +118,11 @@ typedef struct
 	int32_t slot, inuse;
 	void **memRegion;
 	char *type;
+	// Stand-ins for a handle that is out of range or not of the kind asked for,
+	// so a wrong id in a script reads an empty string or zero instead of
+	// whatever the id points at.
+	void *badString;
+	void *badNumber;
 } eel_builtin_memRegion;
 #define MAX_CMD_LEN 8192
 #define HISTORY_COUNT 15000
@@ -236,7 +241,13 @@ _codeHandleFunctionRec *eel_createFunctionNamespacedInstance(compileContext *ctx
 const char *nseel_simple_tokenizer(const char **ptr, const char *endptr, int32_t *lenOut, int32_t *state);
 int32_t nseel_filter_escaped_string(char *outbuf, int32_t outbuf_sz, const char *rdptr, size_t rdptr_size, char delim_char); // returns length used, minus NUL char
 opcodeRec *nseel_translate(compileContext *ctx, const char *tmp, size_t tmplen); // tmplen=0 for nul-term
-#define __NSEEL_RAMAlloc(pblocks, w) (pblocks + w)
+// Start of a script memory range. Anything past the end (or negative) lands on
+// the scratch floats after the memory, which the engine maps for this.
+static inline uint64_t nseel_ramClamp(int64_t w)
+{
+	return (uint64_t)w <= (uint64_t)NSEEL_RAM_ITEMSPERBLOCK ? (uint64_t)w : (uint64_t)NSEEL_RAM_ITEMSPERBLOCK;
+}
+#define __NSEEL_RAMAlloc(pblocks, w) ((pblocks) + nseel_ramClamp((int64_t)(w)))
 float * NSEEL_CGEN_CALL __NSEEL_RAM_MemSet(float *blocks,float *dest, float *v, float *lenptr);
 float * NSEEL_CGEN_CALL __NSEEL_RAM_MemCpy(float *blocks,float *dest, float *src, float *lenptr);
 float *dataSectionToRamDisk(void *opaque, size_t len);

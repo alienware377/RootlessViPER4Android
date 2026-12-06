@@ -1565,6 +1565,7 @@ static void fft_reorder_buffer(int32_t bitsz, WDL_FFT_COMPLEX *data, int32_t fwd
 // third bit: is permute
 static void FFT(int32_t sizebits, float *data, int32_t dir)
 {
+	initFFTData();
 	if (dir >= 4 && dir < 8)
 	{
 		if (dir == 4 || dir == 5)
@@ -1591,8 +1592,8 @@ static float * fft_func(int32_t dir, float *blocks, float *start, float *length)
 	if (bitl < ((dir & 4) ? EEL_FFT_MINBITLEN_REORDER : EEL_FFT_MINBITLEN))  // smallest FFT is 16 item, smallest reorder is 8 item
 		return start;
 	ilen = 1 << bitl;
-	// check to make sure we don't cross a boundary
-	if (offs / NSEEL_RAM_ITEMSPERBLOCK != (offs + (ilen << itemSizeShift) - 1) / NSEEL_RAM_ITEMSPERBLOCK)
+	// the whole transform has to sit inside the script memory
+	if ((uint32_t)offs > (uint32_t)NSEEL_RAM_ITEMSPERBLOCK - (uint32_t)(ilen << itemSizeShift))
 	{
 		return start;
 	}
@@ -1758,17 +1759,40 @@ static inline void eelThread_wait(abstractThreads *info)
 			break;
 	}
 }
+// Slot number for a script value (already rounded the way the caller wants),
+// or -1 when it is not a slot: negative, past the table, or not a number.
+static inline int32_t regionIndex(const eel_builtin_memRegion *st, float rounded)
+{
+	if (!(rounded > -1.0f && rounded < (float)st->slot))
+		return -1;
+	return (int32_t)rounded;
+}
+// The data of a slot that is in use and of the given kind, else NULL.
+static inline void *regionData(const eel_builtin_memRegion *st, float rounded, char type)
+{
+	int32_t idx = regionIndex(st, rounded);
+	if (idx < 0 || !st->memRegion[idx] || st->type[idx] != type)
+		return NULL;
+	return st->memRegion[idx];
+}
 void* GetStringForIndex(eel_builtin_memRegion *st, float val, int32_t write)
 {
-	int32_t idx = (int32_t)(val + 0.5f);
+	int32_t idx = regionIndex(st, val + 0.5f);
 	if (!write)
 	{
+		if (idx < 0 || !st->memRegion[idx] || st->type[idx] != 0)
+			return (void*)"";
 		s_str *tmp = &st->memRegion[idx];
 		const char *s = s_str_c_str(tmp);
 		return (void*)s;
 	}
-	else
+	if (idx >= 0 && (!st->memRegion[idx] || st->type[idx] == 0))
 		return (void*)&st->memRegion[idx];
+	// A bad id: hand out a spare string that is always valid, so the caller
+	// can destroy and refill it like any other.
+	if (!st->badString)
+		st->badString = s_str_create();
+	return (void*)&st->badString;
 }
 static inline int32_t getEmptyRegion(eel_builtin_memRegion *st)
 {
@@ -1776,13 +1800,15 @@ static inline int32_t getEmptyRegion(eel_builtin_memRegion *st)
 	for (x = 0; x < st->slot; x++)
 		if (!st->memRegion[x])
 			break;
-	if (st->inuse > (st->slot - 1))
+	// No free slot (judged by the table itself, not the count, which a stray
+	// write into a freed slot or a repeated free can throw off): make room.
+	if (x >= st->slot)
 	{
+		const int32_t old = st->slot;
 		st->slot += 10;
 		st->memRegion = (void**)realloc(st->memRegion, st->slot * sizeof(void*));
-		st->memRegion[st->inuse] = 0;
 		st->type = (char*)realloc(st->type, st->slot * sizeof(char));
-		for (int32_t i = st->inuse; i < st->slot; i++)
+		for (int32_t i = old; i < st->slot; i++)
 		{
 			st->memRegion[i] = 0;
 			st->type[i] = 0;
@@ -1793,9 +1819,9 @@ static inline int32_t getEmptyRegion(eel_builtin_memRegion *st)
 }
 void DeleteSlot(eel_builtin_memRegion *st, float val)
 {
-	int32_t idx = (int32_t)(val + 0.5f);
-	if (!st->memRegion[idx])
-		goto decrement;
+	int32_t idx = regionIndex(st, val + 0.5f);
+	if (idx < 0 || !st->memRegion[idx])
+		return;
 	if (st->type[idx] == 0)
 		s_str_destroy(&st->memRegion[idx]);
 	else if (st->type[idx] == 1)
@@ -1840,13 +1866,15 @@ void DeleteSlot(eel_builtin_memRegion *st, float val)
 	else
 		free(st->memRegion[idx]);
 	st->memRegion[idx] = 0;
-decrement:
 	st->inuse--;
 }
 void FreeRegion_context(eel_builtin_memRegion *st)
 {
 	for (int32_t i = 0; i < st->slot; i++)
 		DeleteSlot(st, (float)i + 0.1f);
+	s_str_destroy(&st->badString);
+	free(st->badNumber);
+	st->badNumber = NULL;
 	free(st->type);
 	free(st->memRegion);
 	st->slot = 0;
@@ -1878,10 +1906,34 @@ static float addStringCallback(void *opaque, eelStringSegmentRec *list)
 	return (float)id;
 }
 static const xpr *xConstant[19] = { &xZero, &xOne, &xTwo, &xTen, &xPinf, &xMinf, &xNaN, &xPi, &xPi2, &xPi4, &xEe, &xSqrt2, &xLn2, &xLn10, &xLog2_e, &xLog2_10, &xLog10_e, &HPA_MIN, &HPA_MAX };
+// A high precision number by handle. A handle that is not one reads as zero;
+// the stand-in is reset on every use, so a function that writes through it
+// (xqfmod) cannot leave anything behind.
+static xpr *hpfHandle(eel_builtin_memRegion *st, float v)
+{
+	xpr *p = (xpr *)regionData(st, v + NSEEL_CLOSEFACTOR, 5);
+	if (p)
+		return p;
+	if (!st->badNumber)
+		st->badNumber = malloc(sizeof(xpr));
+	if (!st->badNumber)
+		return (xpr *)&xZero;
+	*(xpr *)st->badNumber = xZero;
+	return (xpr *)st->badNumber;
+}
+// Whether `len` floats from the script address `start` lie inside the script memory.
+static inline int ramRangeOk(float start, uint32_t len)
+{
+	const float f = start + NSEEL_CLOSEFACTOR;
+	return f > -1.0f && f < (float)NSEEL_RAM_ITEMSPERBLOCK &&
+		(uint64_t)(uint32_t)f + len <= (uint64_t)NSEEL_RAM_ITEMSPERBLOCK;
+}
 static const char xVarName[19][10] = { "$hZero", "$hOne", "$hTwo", "$hTen", "$hPinf", "$hMinf", "$hNaN", "$hPi", "$hPi2", "$hPi4", "$hEe", "$hSqrt2", "$hLn2", "$hLn10", "$hLog2_e", "$hLog2_10", "$hLog10_e", "$HPA_MIN", "$HPA_MAX" };
 static inline void InitRegion_context(eel_builtin_memRegion *st)
 {
 	st->inuse = 0;
+	st->badString = NULL;
+	st->badNumber = NULL;
 	st->slot = 30;
 	st->type = (char *)malloc(st->slot * sizeof(char));
 	st->memRegion = (s_str *)malloc(st->slot * sizeof(s_str));
@@ -2268,10 +2320,9 @@ int32_t eel_format_strings(void *opaque, const char *fmt, const char *fmt_end, c
 			else if (ct == 'F')
 			{
 				compileContext *c = (compileContext*)opaque;
-				int32_t idx = (int32_t)(v + NSEEL_CLOSEFACTOR);
-				xpr *br = (xpr *)c->region_context->memRegion[idx];
+				xpr *br = hpfHandle(c->region_context, v);
 				char *str = xpr_asprint(*br, 1, 0, (XDIM * 48) / 10 - 2);
-				int maxl = strlen(str);
+				int maxl = str ? strlen(str) : 0;
 				stbsp_snprintf(op, min(maxl + 1, 128), "%s", str ? str : "");
 				free(str);
 			}
@@ -3444,6 +3495,10 @@ static float NSEEL_CGEN_CALL _eel_initfftconv1d(void *opaque, INT_PTR num_param,
 		return -2;
 	uint32_t latency = (uint32_t)(*parms[0] + NSEEL_CLOSEFACTOR);
 	uint32_t irLen = (uint32_t)(*parms[1] + NSEEL_CLOSEFACTOR);
+	// every impulse response has to be inside the script memory
+	for (int32_t p = 2; p < num_param; p++)
+		if (!ramRangeOk(*parms[p], irLen))
+			return -1;
 	if (convType == 1)
 	{
 		int32_t offs1 = (uint32_t)(*parms[2] + NSEEL_CLOSEFACTOR);
@@ -3486,12 +3541,20 @@ static float NSEEL_CGEN_CALL _eel_processfftconv1d(void *opaque, INT_PTR num_par
 {
 	compileContext *c = (compileContext*)opaque;
 	float *blocks = c->ram_state;
-	int32_t idx = (uint32_t)(*parms[0] + NSEEL_CLOSEFACTOR);
-	void *ptr = c->region_context->memRegion[idx];
-	char convType = c->region_context->type[idx];
+	// the handle has to be a live convolver, and the buffers it works on
+	// have to sit inside the script memory
+	eel_builtin_memRegion *st = c->region_context;
+	const float rounded = *parms[0] + NSEEL_CLOSEFACTOR;
+	const int32_t idx = regionIndex(st, rounded);
+	if (idx < 0 || !st->memRegion[idx])
+		return 0;
+	void *ptr = st->memRegion[idx];
+	char convType = st->type[idx];
 	if (convType == 1)
 	{
 		FFTConvolver1x1 *conv = (FFTConvolver1x1*)ptr;
+		if (!ramRangeOk(*parms[1], conv->_blockSize))
+			return 0;
 		uint32_t offs1 = (uint32_t)(*parms[1] + NSEEL_CLOSEFACTOR);
 		float *x = __NSEEL_RAMAlloc(blocks, (uint64_t)offs1);
 		FFTConvolver1x1Process(conv, x, x, conv->_blockSize);
@@ -3499,6 +3562,8 @@ static float NSEEL_CGEN_CALL _eel_processfftconv1d(void *opaque, INT_PTR num_par
 	if (convType == 2)
 	{
 		FFTConvolver2x2 *conv = (FFTConvolver2x2*)ptr;
+		if (!ramRangeOk(*parms[1], conv->_blockSize) || !ramRangeOk(*parms[2], conv->_blockSize))
+			return 0;
 		uint32_t offs1 = (uint32_t)(*parms[1] + NSEEL_CLOSEFACTOR);
 		uint32_t offs2 = (uint32_t)(*parms[2] + NSEEL_CLOSEFACTOR);
 		float *x1 = __NSEEL_RAMAlloc(blocks, (uint64_t)offs1);
@@ -3508,6 +3573,8 @@ static float NSEEL_CGEN_CALL _eel_processfftconv1d(void *opaque, INT_PTR num_par
 	if (convType == 3)
 	{
 		FFTConvolver2x4x2 *conv = (FFTConvolver2x4x2*)ptr;
+		if (!ramRangeOk(*parms[1], conv->_blockSize) || !ramRangeOk(*parms[2], conv->_blockSize))
+			return 0;
 		uint32_t offs1 = (uint32_t)(*parms[1] + NSEEL_CLOSEFACTOR);
 		uint32_t offs2 = (uint32_t)(*parms[2] + NSEEL_CLOSEFACTOR);
 		float *x1 = __NSEEL_RAMAlloc(blocks, (uint64_t)offs1);
@@ -3582,22 +3649,26 @@ static float NSEEL_CGEN_CALL _eel_initthread(void *opaque, float *stringID)
 static float NSEEL_CGEN_CALL _eel_deleteSysVariable(void *opaque, float *v)
 {
 	compileContext *c = (compileContext*)opaque;
-	DeleteSlot(c->region_context, (int32_t)(*v + NSEEL_CLOSEFACTOR));
+	const int32_t idx = regionIndex(c->region_context, *v + NSEEL_CLOSEFACTOR);
+	if (idx >= 0)
+		DeleteSlot(c->region_context, (float)idx);
 	return 1;
 }
 static float NSEEL_CGEN_CALL _eel_createThread(void *opaque, float *v)
 {
 	compileContext *c = (compileContext*)opaque;
-	int32_t idx = (int32_t)(*v + NSEEL_CLOSEFACTOR);
-	abstractThreads *ptr = (abstractThreads *)c->region_context->memRegion[idx];
+	abstractThreads *ptr = (abstractThreads *)regionData(c->region_context, *v + NSEEL_CLOSEFACTOR, 4);
+	if (!ptr)
+		return 0;
 	eelThread_start(ptr);
 	return 1;
 }
 static float NSEEL_CGEN_CALL _eel_joinThread(void *opaque, float *v)
 {
 	compileContext *c = (compileContext*)opaque;
-	int32_t idx = (int32_t)(*v + NSEEL_CLOSEFACTOR);
-	abstractThreads *ptr = (abstractThreads *)c->region_context->memRegion[idx];
+	abstractThreads *ptr = (abstractThreads *)regionData(c->region_context, *v + NSEEL_CLOSEFACTOR, 4);
+	if (!ptr)
+		return 0;
 	eelThread_wait(ptr);
 	return 1;
 }
@@ -3638,26 +3709,24 @@ static float NSEEL_CGEN_CALL _eel_createHPFloatFromFloat32(void *opaque, float *
 static float NSEEL_CGEN_CALL _eel_createHPFloatToFloat32(void *opaque, float *v)
 {
 	compileContext *c = (compileContext *)opaque;
-	int32_t idx = (int32_t)(*v + NSEEL_CLOSEFACTOR);
-	xpr *br = (xpr *)c->region_context->memRegion[idx];
+	xpr *br = hpfHandle(c->region_context, *v);
 	return xtoflt(*br);
 }
 static float NSEEL_CGEN_CALL _eel_createHPFloatToString(void *opaque, float *v)
 {
 	compileContext *c = (compileContext *)opaque;
-	int32_t idx = (int32_t)(*v + NSEEL_CLOSEFACTOR);
-	xpr *br = (xpr *)c->region_context->memRegion[idx];
+	xpr *br = hpfHandle(c->region_context, *v);
 	char *str = xpr_asprint(*br, 1, 0, (XDIM * 48) / 10 - 2);
 	int32_t id = AddData(c->region_context, (void*)str, 0);
 	return id;
 }
 #define HPFREPEATBLKDYADIC \
 compileContext *c = (compileContext *)opaque; \
-xpr *x1 = (xpr *)c->region_context->memRegion[(int32_t)(*parms[0] + NSEEL_CLOSEFACTOR)]; \
-xpr *x2 = (xpr *)c->region_context->memRegion[(int32_t)(*parms[1] + NSEEL_CLOSEFACTOR)];
+xpr *x1 = hpfHandle(c->region_context, *parms[0]); \
+xpr *x2 = hpfHandle(c->region_context, *parms[1]);
 #define HPFREPEATBLK1O \
 compileContext *c = (compileContext *)opaque; \
-xpr *x = (xpr *)c->region_context->memRegion[(int32_t)(*parms[0] + NSEEL_CLOSEFACTOR)];
+xpr *x = hpfHandle(c->region_context, *parms[0]);
 static float NSEEL_CGEN_CALL _eel_HPFAdd(void *opaque, INT_PTR num_param, float **parms)
 {
 	HPFREPEATBLKDYADIC
@@ -3703,9 +3772,9 @@ static float NSEEL_CGEN_CALL _eel_HPFfrexp(void *opaque, INT_PTR num_param, floa
 static float NSEEL_CGEN_CALL _eel_HPFqfmod(void *opaque, INT_PTR num_param, float **parms)
 {
 	compileContext *c = (compileContext *)opaque;
-	xpr *s = (xpr *)c->region_context->memRegion[(int32_t)(*parms[0] + NSEEL_CLOSEFACTOR)];
-	xpr *t = (xpr *)c->region_context->memRegion[(int32_t)(*parms[1] + NSEEL_CLOSEFACTOR)];
-	xpr *q = (xpr *)c->region_context->memRegion[(int32_t)(*parms[2] + NSEEL_CLOSEFACTOR)];
+	xpr *s = hpfHandle(c->region_context, *parms[0]);
+	xpr *t = hpfHandle(c->region_context, *parms[1]);
+	xpr *q = hpfHandle(c->region_context, *parms[2]);
 	xpr br = xfmod(*s, *t, q);
 	HPFREPEATBLKEND
 }
@@ -4718,9 +4787,7 @@ void NSEEL_start()
 	} u;
 	u.n = 0x12345678;
 	XLITTLE_ENDIAN = (u.s[0] == 0x5678 && u.s[1] == 0x1234 && u.cc[0] == 0x78 && u.cc[1] == 0x56 && u.cc[2] == 0x34 && u.cc[3] == 0x12);
-	// Global memory
-	precompute_lpfcoeff();
-	initFFTData();
+	// The resampler and FFT tables are built when first used
 	srand((uint32_t)time(NULL));
 }
 void NSEEL_quit()
@@ -7763,7 +7830,16 @@ void NSEEL_code_execute(NSEEL_CODEHANDLE code)
 	codeHandleType *h = (codeHandleType *)code;
 	INT_PTR codeptr = (INT_PTR)h->code;
 	INT_PTR tabptr = (INT_PTR)h->workTable;
-	GLUE_CALL_CODE(tabptr, codeptr, (INT_PTR)h->ramPtr);
+	GLUE_CALL_CODE(tabptr, codeptr, (INT_PTR)h->ramPtr, 0, NULL, NULL, NULL, NULL);
+}
+void NSEEL_code_execute_block(NSEEL_CODEHANDLE code, float *buf0, float *buf1, size_t n, float *var0, float *var1)
+{
+	codeHandleType *h = (codeHandleType *)code;
+	if (n == 0)
+		return;
+	INT_PTR codeptr = (INT_PTR)h->code;
+	INT_PTR tabptr = (INT_PTR)h->workTable;
+	GLUE_CALL_CODE(tabptr, codeptr, (INT_PTR)h->ramPtr, n, buf0, buf1, var0, var1);
 }
 int32_t NSEEL_code_geterror_flag(NSEEL_VMCTX ctx)
 {
@@ -7826,9 +7902,9 @@ void NSEEL_init_memRegion(NSEEL_VMCTX _ctx)
 // ever compiled cost the full 64 MiB of resident memory).
 static float *ramMap(void)
 {
-	const size_t bytes = (size_t)NSEEL_RAM_ITEMSPERBLOCK * sizeof(float);
+	const size_t bytes = ((size_t)NSEEL_RAM_ITEMSPERBLOCK + NSEEL_RAM_SCRATCHITEMS) * sizeof(float);
 #ifdef _WIN32
-	return (float*)calloc(NSEEL_RAM_ITEMSPERBLOCK, sizeof(float));
+	return (float*)calloc(NSEEL_RAM_ITEMSPERBLOCK + NSEEL_RAM_SCRATCHITEMS, sizeof(float));
 #else
 	void *p = mmap(NULL, bytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
 	return p == MAP_FAILED ? NULL : (float*)p;
@@ -7839,7 +7915,9 @@ void NSEEL_VM_clearRam(NSEEL_VMCTX _ctx)
 	compileContext *ctx = (compileContext*)_ctx;
 	if (!ctx || !ctx->ram_state)
 		return;
-	const size_t bytes = (size_t)NSEEL_RAM_ITEMSPERBLOCK * sizeof(float);
+	// the scratch floats after the memory too, so nothing a script left there
+	// reaches the next one
+	const size_t bytes = ((size_t)NSEEL_RAM_ITEMSPERBLOCK + NSEEL_RAM_SCRATCHITEMS) * sizeof(float);
 #ifndef _WIN32
 	if (madvise(ctx->ram_state, bytes, MADV_DONTNEED) == 0)
 		return;
@@ -7890,7 +7968,7 @@ void NSEEL_VM_free(NSEEL_VMCTX _ctx) // free when done with a VM and ALL of its 
 		free(ctx->ram_state);
 #else
 		if (ctx->ram_state)
-			munmap(ctx->ram_state, (size_t)NSEEL_RAM_ITEMSPERBLOCK * sizeof(float));
+			munmap(ctx->ram_state, ((size_t)NSEEL_RAM_ITEMSPERBLOCK + NSEEL_RAM_SCRATCHITEMS) * sizeof(float));
 #endif
 		free(ctx);
 	}

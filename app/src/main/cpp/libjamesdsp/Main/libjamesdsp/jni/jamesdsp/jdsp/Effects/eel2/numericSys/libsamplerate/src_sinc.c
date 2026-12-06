@@ -17,6 +17,7 @@
 #include <string.h>
 #include <math.h>
 #include <float.h>
+#include <pthread.h>
 
 #include "common.h"
 #ifndef M_PI
@@ -321,31 +322,44 @@ sinc_get_description (int src_enum)
 
 	return NULL ;
 } /* sinc_get_descrition */
-float *gbl_coeff[3];
+// The three low-pass tables (about 1.4 MB together) are built the first time a
+// resampler of that quality is made, not when the engine starts: only the best
+// quality one is ever asked for, and only when an impulse response or script
+// file needs resampling. The mutex covers building and freeing.
+static float *gbl_coeff[3];
+static pthread_mutex_t coeffMutex = PTHREAD_MUTEX_INITIALIZER;
 void clean_lpfcoeff()
 {
+	pthread_mutex_lock(&coeffMutex);
 	for (unsigned int i = 0; i < 3; i++)
 	{
 		if (gbl_coeff[i])
 			free(gbl_coeff[i]);
 		gbl_coeff[i] = 0;
 	}
+	pthread_mutex_unlock(&coeffMutex);
 }
-void precompute_lpfcoeff()
+static const float *lpfcoeff(int which)
 {
-	clean_lpfcoeff();
-	gbl_coeff[0] = (float *)malloc(2464 * sizeof(float));
-	unsigned int halfLen = getcoeff(153.9, 100.3, 4925, 128, gbl_coeff[0]); //1.539440918821971e+02
-	for (unsigned int i = halfLen; i < halfLen + 1; i++)
-		gbl_coeff[0][i] = 0;
-	gbl_coeff[1] = (float *)malloc(22438 * sizeof(float));
-	halfLen = getcoeff(520.0, 122.0, 44873, 491, gbl_coeff[1]); //5.342397164871713e+02
-	for (unsigned int i = halfLen; i < halfLen + 1; i++)
-		gbl_coeff[1][i] = 0;
-	gbl_coeff[2] = (float *)malloc(340239 * sizeof(float));
-	halfLen = getcoeff(2430.0, 160.0, 680475, 2381, gbl_coeff[2]); //2.465496453815475e+03
-	for (unsigned int i = halfLen; i < halfLen + 1; i++)
-		gbl_coeff[2][i] = 0;
+	static const struct { unsigned int len; double ratio, atten; unsigned long long n; unsigned int incre; } spec[3] = {
+		{ 2464, 153.9, 100.3, 4925, 128 },
+		{ 22438, 520.0, 122.0, 44873, 491 },
+		{ 340239, 2430.0, 160.0, 680475, 2381 },
+	};
+	pthread_mutex_lock(&coeffMutex);
+	if (!gbl_coeff[which])
+	{
+		float *y = (float *)malloc(spec[which].len * sizeof(float));
+		if (y)
+		{
+			unsigned int halfLen = getcoeff(spec[which].ratio, spec[which].atten, spec[which].n, spec[which].incre, y);
+			y[halfLen] = 0;
+			gbl_coeff[which] = y;
+		}
+	}
+	const float *c = gbl_coeff[which];
+	pthread_mutex_unlock(&coeffMutex);
+	return c;
 }
 static SINC_FILTER *sinc_filter_new (int converter_type, int channels)
 {
@@ -362,22 +376,27 @@ static SINC_FILTER *sinc_filter_new (int converter_type, int channels)
 		switch (converter_type)
 		{
 		case SRC_SINC_FASTEST:
-			priv->coeffs = gbl_coeff[0];
+			priv->coeffs = lpfcoeff(0);
 			priv->index_inc = 128;
 			priv->coeff_half_len = 2464 - 2;
 			break;
 		case SRC_SINC_MEDIUM_QUALITY:
-			priv->coeffs = gbl_coeff[1];
+			priv->coeffs = lpfcoeff(1);
 			priv->index_inc = 491;
 			priv->coeff_half_len = 22438 - 2;
 			break;
 		case SRC_SINC_BEST_QUALITY:
-			priv->coeffs = gbl_coeff[2];
+			priv->coeffs = lpfcoeff(2);
 			priv->index_inc = 2381;
 			priv->coeff_half_len = 340239 - 2;
 			break;
 		}
 
+		if (!priv->coeffs)
+		{
+			free (priv) ;
+			return NULL ;
+		}
 		priv->b_len = 3 * (int) psf_lrint ((priv->coeff_half_len + 2.0) / priv->index_inc * SRC_MAX_RATIO + 1) ;
 		priv->b_len = MAX (priv->b_len, 4096) ;
 		priv->b_len *= channels ;

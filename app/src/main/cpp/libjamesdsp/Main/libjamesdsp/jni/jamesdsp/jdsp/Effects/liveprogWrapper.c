@@ -1,6 +1,8 @@
 void NSEEL_HOSTSTUB_EnterMutex() { }
 void NSEEL_HOSTSTUB_LeaveMutex() { }
 #include "../jdsp_header.h"
+#include <string.h>
+extern void initFFTData();
 // Slot 0 is the original engine; 1..JDSP_LIVEPROG_EXTRA are the chained ones.
 static LiveProg *LiveProgSlot(JamesDSPLib *jdsp, int slot)
 {
@@ -102,6 +104,10 @@ static int LiveProgLoadCodeSlot(JamesDSPLib *jdsp, int slot, char *codeTextInit,
 		pg->codehandleProcess = 0;
 	}
 	ctx->functions_common = 0;
+	// A script that transforms gets the FFT tables now, on the loading thread,
+	// rather than on its first block of audio.
+	if (strstr(codeTextInit, "fft") || strstr(codeTextProcess, "fft"))
+		initFFTData();
 	pg->codehandleInit = NSEEL_code_compile_ex(pg->vm, codeTextInit, 0, 1);
 	if (!pg->codehandleInit)
 	{
@@ -197,22 +203,9 @@ void LiveProgProcessSlot(JamesDSPLib *jdsp, int slot, size_t n)
 	LiveProg *eel = LiveProgSlot(jdsp, slot);
     if (eel->compileSucessfully && eel->active)
 	{
-		for (size_t i = 0; i < n; i++)
-		{
-			*eel->input1 = jdsp->tmpBuffer[0][i];
-			*eel->input2 = jdsp->tmpBuffer[1][i];
-				NSEEL_code_execute(eel->codehandleProcess);
-			    // Prevent broken scripts (returning NaN or inf) causing permanent audio loss
-			    if(isinf((float)*eel->input1) || isnan((float)*eel->input1))
-				jdsp->tmpBuffer[0][i] = 0;
-			    else
-				jdsp->tmpBuffer[0][i] = (float)*eel->input1;
-		
-			    if(isinf((float)*eel->input2) || isnan((float)*eel->input2))
-				jdsp->tmpBuffer[1][i] = 0;
-			    else
-				jdsp->tmpBuffer[1][i] = (float)*eel->input2;
-		}
+		// A script that returns NaN or inf would silence the audio for good, so
+		// such a sample is replaced by 0 (done inside the block runner).
+		NSEEL_code_execute_block(eel->codehandleProcess, jdsp->tmpBuffer[0], jdsp->tmpBuffer[1], n, eel->input1, eel->input2);
 	}
 }
 

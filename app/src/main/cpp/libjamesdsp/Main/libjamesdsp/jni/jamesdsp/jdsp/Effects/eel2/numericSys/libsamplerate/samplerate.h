@@ -179,7 +179,6 @@ void src_int_to_float_array (const int *in, float *out, int len) ;
 void src_float_to_int_array (const float *in, int *out, int len) ;
 
 
-void precompute_lpfcoeff();
 void clean_lpfcoeff();
 #ifdef __cplusplus
 }		/* extern "C" */
