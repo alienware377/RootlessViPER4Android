@@ -16,6 +16,7 @@ import me.timschneeberger.rootlessjamesdsp.preference.IconPreference
 import me.timschneeberger.rootlessjamesdsp.preference.MaterialSwitchPreference
 import me.timschneeberger.rootlessjamesdsp.utils.Constants
 import me.timschneeberger.rootlessjamesdsp.utils.extensions.AssetManagerExtensions.installPrivateAssets
+import me.timschneeberger.rootlessjamesdsp.utils.extensions.AssetManagerExtensions.setAssetsInstalledVersion
 import me.timschneeberger.rootlessjamesdsp.utils.extensions.ContextExtensions.showAlert
 import me.timschneeberger.rootlessjamesdsp.utils.extensions.ContextExtensions.showYesNoAlert
 import me.timschneeberger.rootlessjamesdsp.utils.extensions.ContextExtensions.toast
@@ -50,7 +51,11 @@ class SettingsMiscFragment : SettingsBaseFragment() {
         }
 
         repairAssets?.setOnPreferenceClickListener {
-            requireContext().assets.installPrivateAssets(requireContext(), force = true)
+            val ctx = requireContext().applicationContext
+            val ok = ctx.assets.installPrivateAssets(ctx, force = true)
+            // Everything is back, so the start-up copy has nothing left to do
+            // for this version; a failed run must leave it to try again.
+            ctx.setAssetsInstalledVersion(if (ok) BuildConfig.VERSION_CODE else 0)
             requireContext().showAlert(R.string.success, R.string.troubleshooting_repair_assets_success)
             true
         }

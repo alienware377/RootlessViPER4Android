@@ -2,6 +2,8 @@ package me.timschneeberger.rootlessjamesdsp.utils.extensions
 
 import android.content.Context
 import android.content.res.AssetManager
+import me.timschneeberger.rootlessjamesdsp.R
+import me.timschneeberger.rootlessjamesdsp.utils.Constants
 import timber.log.Timber
 import java.io.File
 import java.io.FileNotFoundException
@@ -31,6 +33,9 @@ object AssetManagerExtensions {
      * are written, so edits survive; with it everything is overwritten.
      *
      * @return false if any file could not be copied
+     *
+     * A bundled file the user deleted stays deleted: this runs once per app
+     * version and from the repair button, not on every start.
      */
     fun AssetManager.installPrivateAssets(context: Context, force: Boolean): Boolean {
         Timber.d("Installing private assets; force=$force")
@@ -45,6 +50,17 @@ object AssetManagerExtensions {
                 false
             }
         }
+    }
+
+    /**
+     * The version the bundled files were last copied for. Zero makes the next
+     * start copy again, which is what anything that empties the library
+     * folders has to do, or the bundled files would stay gone until an update.
+     */
+    fun Context.setAssetsInstalledVersion(version: Int) {
+        getSharedPreferences(Constants.PREF_VAR, Context.MODE_PRIVATE).edit()
+            .putInt(getString(R.string.key_assets_installed_version), version)
+            .apply()
     }
 
     /** Whether the three library folders are all there, a cheap sign the copy did not get lost. */

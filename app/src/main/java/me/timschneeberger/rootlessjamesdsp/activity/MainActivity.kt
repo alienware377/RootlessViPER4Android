@@ -280,7 +280,9 @@ class MainActivity : BaseActivity() {
      * this version has not done so yet. Off the main thread: it is up to
      * 494 files, and on a normal start there is nothing to do, so the
      * stored version is all that is checked. Files already there are not
-     * touched unless [force] is set, so an update only adds new ones.
+     * touched unless [force] is set, so an update only adds new ones. A bundled
+     * file the user deleted therefore stays deleted until the next app update
+     * or the repair button; it no longer comes back on every start.
      */
     private fun installAssetsInBackground(force: Boolean) {
         val version = BuildConfig.VERSION_CODE

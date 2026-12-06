@@ -9,6 +9,7 @@ import me.timschneeberger.rootlessjamesdsp.BuildConfig
 import me.timschneeberger.rootlessjamesdsp.R
 import me.timschneeberger.rootlessjamesdsp.preference.FileLibraryPreference
 import me.timschneeberger.rootlessjamesdsp.utils.Constants
+import me.timschneeberger.rootlessjamesdsp.utils.extensions.AssetManagerExtensions.setAssetsInstalledVersion
 import me.timschneeberger.rootlessjamesdsp.utils.extensions.ContextExtensions.broadcastPresetLoadEvent
 import me.timschneeberger.rootlessjamesdsp.utils.extensions.ContextExtensions.sendLocalBroadcast
 import me.timschneeberger.rootlessjamesdsp.utils.github.LibrarySources
@@ -141,6 +142,10 @@ class BackupManager(private val context: Context): KoinComponent {
                     ?.absoluteFile
                     ?.listFiles()
                     ?.forEach { it.deleteRecursively() }
+                // The library folders are empty now, and only what the backup
+                // holds comes back. Have the next start copy the bundled files
+                // again; without this they stay gone until an app update.
+                context.setAssetsInstalledVersion(0)
             }
 
             var enableDeviceProfiles = false
