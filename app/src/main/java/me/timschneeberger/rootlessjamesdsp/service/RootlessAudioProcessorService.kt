@@ -87,15 +87,22 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
     private lateinit var audioManager: AudioManager
 
     // Media projection token
+    @Volatile
     private var mediaProjection: MediaProjection? = null
     private var mediaProjectionStartIntent: Intent? = null
 
     // Processing
+    @Volatile
     private var recreateRecorderRequested = false
-    private var recorderThread: Thread? = null
+    private var pipeline: PipelineThread? = null
+    // The old pipeline thread is still leaving and the next one starts when it has
+    private var restartPending = false
+    // A pipeline that was asked to end and has not exited yet, for onDestroy to wait for
+    private var retiring: PipelineThread? = null
     private lateinit var engine: JamesDspLocalEngine
     private val isRunning: Boolean
-        get() = recorderThread != null
+        get() = pipeline != null || restartPending
+    private val engineRateLock = Any()
 
     // Session management
     private lateinit var sessionManager: RootlessSessionManager
@@ -104,6 +111,7 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
     private var notificationSessions: Array<IEffectSession> = emptyArray()
 
     // Idle detection
+    @Volatile
     private var isProcessorIdle = false
     /** Seconds of continuous digital silence seen by the capture thread. */
     private var silenceGateSecs = 0.0
@@ -113,7 +121,10 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
         silenceGateSecs = if (silentBuffer) silenceGateSecs + bufferSecs else 0.0
         return silenceGateSecs >= 20.0
     }
+    @Volatile
     private var suspendOnIdle = false
+    // The processing thread sleeps here while idle and is poked when that may have changed
+    private val idleGate = IdleGate()
 
     // Counts pipeline builds. A processing thread that outlives its restart
     // (stuck in a blocking read or write) must not feed the recording next
@@ -122,10 +133,23 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
 
     // Saves the processed audio to a file while the user has a recording going
     private val recording by lazy {
-        ProcessedRecording(this) {
-            if (!isServiceDisposing)
-                ServiceNotificationHelper.pushServiceNotification(this, notificationSessions)
-        }
+        ProcessedRecording(this) { scheduleStatusNotification() }
+    }
+
+    // The status notification follows the session list, which changes in bursts
+    // (one callback per added or removed session, and again on each recorder
+    // rebuild). Each post costs a package lookup per app, a binder call and a
+    // redraw in SystemUI, and the system drops posts that come faster than
+    // about five a second, possibly the last one. One post after the burst
+    // shows the end state.
+    private val statusNotificationPush = Runnable {
+        if (!isServiceDisposing)
+            ServiceNotificationHelper.pushServiceNotification(this, notificationSessions)
+    }
+
+    private fun scheduleStatusNotification() {
+        mainHandler.removeCallbacks(statusNotificationPush)
+        mainHandler.postDelayed(statusNotificationPush, STATUS_NOTIFICATION_DELAY_MS)
     }
 
     // Capture backend. A run uses exactly one of the two: screen capture
@@ -148,16 +172,22 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
     private val mainHandler by lazy { Handler(Looper.getMainLooper()) }
 
     // Exclude restricted apps flag
+    @Volatile
     private var excludeRestrictedSessions = false
 
     // Whether the app list names what to process rather than what to skip
+    @Volatile
     private var allowlistMode = false
     // Play the processed audio as "unknown" like older versions did. Off by
     // default; see ProcessedTrackUsage for why media is the better choice.
+    @Volatile
     private var legacyUnknownTrackType = false
 
-    // Termination flags
+    // Termination flags. The processing thread has its own stop flag as well
+    // (see PipelineThread); this one means no pipeline may be started again.
+    @Volatile
     private var isProcessorDisposing = false
+    @Volatile
     private var isServiceDisposing = false
 
     // Shared preferences
@@ -169,11 +199,20 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
     private val blockedAppDatabase by lazy { AppBlocklistDatabase.getDatabase(this, applicationScope) }
     private val blockedAppRepository by lazy { AppBlocklistRepository(blockedAppDatabase.appBlocklistDao()) }
     private val blockedApps by lazy { blockedAppRepository.blocklist.asLiveData() }
+    // The list the current recorder was built with. The database delivers its
+    // first value shortly after the service started, which is usually the
+    // list the recorder already has.
+    private val blockListTracker = BlockListTracker()
     private val blockedAppObserver = Observer<List<BlockedApp>?> {
-        Timber.d("blockedAppObserver: Database changed; ignored=${!isRunning}")
-        if(isRunning)
-            recreateRecorderRequested = true
+        val rebuild = isRunning && blockListTracker.needsRebuild(it?.map { app -> app.uid }.orEmpty())
+        Timber.d("blockedAppObserver: Database changed; rebuild=$rebuild")
+        if(rebuild)
+            requestRecreate()
     }
+
+    /** The app list for a recorder that is about to be built; remembered as what that recorder has. */
+    private fun blockedUids(): List<Int> =
+        blockListTracker.take { blockedApps.value?.map { it.uid }.orEmpty() }
 
     override fun onCreate() {
         super.onCreate()
@@ -191,8 +230,11 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
         sessionManager.sessionPolicyDatabase.registerOnRestrictedSessionChangeListener(onSessionPolicyChangeListener)
 
         // Setup core engine
+        // The settings are sent once the sample rate is known, when the processing
+        // thread sets it: every effect is designed for a rate, so a push before that
+        // is designed for no rate at all (the impulse response loads as zero frames)
+        // and is thrown away and done again by the rate change.
         engine = JamesDspLocalEngine(this, ProcessorMessageHandler())
-        engine.syncWithPreferences()
 
         // Setup general-purpose broadcast receiver
         val filter = IntentFilter()
@@ -336,6 +378,7 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
 
     override fun onDestroy() {
         isServiceDisposing = true
+        mainHandler.removeCallbacks(statusNotificationPush)
         shizukuCaptureActive = false
 
         // Shizuku capture: drop the route FIRST, for the same reason as the
@@ -354,11 +397,12 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
         finally { mediaProjection = null }
 
         // Stop recording and release engine
-        try { stopRecording() }
+        var leaving = emptyList<PipelineThread>()
+        try { leaving = stopRecording() }
         catch (ex: Exception) { Timber.e(ex, "Failed to stop recording") }
         try { recording.close() }
         catch (ex: Exception) { Timber.e(ex, "Failed to close the processed audio file") }
-        try { engine.close() }
+        try { closeEngineAfter(leaving) }
         catch (ex: Throwable) { Timber.e(ex, "Failed to close engine") }
 
         // Stop foreground service
@@ -424,8 +468,8 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
                 // their own, and the sync only resends cards whose settings
                 // changed, so they went on running at the old rate. Clearing
                 // the cache makes every card count as changed, as the soft
-                // reboot does. This also covers the first stream, whose rate
-                // arrives after the settings were pushed at the 48 kHz default.
+                // reboot does. This is also the first push of all the settings
+                // after a start, which waits for the rate of the first stream.
                 ACTION_SAMPLE_RATE_UPDATED -> { engine.clearCache(); engine.syncWithPreferences() }
                 ACTION_PREFERENCES_UPDATED -> engine.syncWithPreferences()
                 // A head set finished preparing in the background.
@@ -470,14 +514,11 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
     private val onSessionChangeListener = object : OnRootlessSessionChangeListener {
         override fun onSessionChanged(sessionList: HashMap<Int, IEffectSession>) {
             isProcessorIdle = sessionList.size == 0
+            idleGate.poke()
             Timber.d("onSessionChanged: isProcessorIdle=$isProcessorIdle")
 
             notificationSessions = sessionList.values.toTypedArray()
-
-            ServiceNotificationHelper.pushServiceNotification(
-                this@RootlessAudioProcessorService,
-                notificationSessions
-            )
+            scheduleStatusNotification()
         }
     }
 
@@ -538,6 +579,7 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
         when (key) {
             getString(R.string.key_powersave_suspend) -> {
                 suspendOnIdle = preferences.get<Boolean>(R.string.key_powersave_suspend)
+                idleGate.poke()
                 Timber.d("Suspend on idle set to $suspendOnIdle")
             }
             getString(R.string.key_session_exclude_restricted) -> {
@@ -579,7 +621,12 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
             return
         }
 
+        requestRecreate()
+    }
+
+    private fun requestRecreate() {
         recreateRecorderRequested = true
+        idleGate.poke()
     }
 
     /**
@@ -594,8 +641,9 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
          * audio of the matched apps, so that source is never paused.
          */
         val keepsReadingWhileIdle: Boolean
-        fun read(buffer: FloatArray, pipe: PipelineIo)
-        fun read(buffer: ShortArray, pipe: PipelineIo)
+        /** Fills [buffer]; returns how many samples hold audio, or a negative error from AudioRecord. */
+        fun read(buffer: FloatArray, pipe: PipelineIo): Int
+        fun read(buffer: ShortArray, pipe: PipelineIo): Int
         fun pause()
         fun resume(pipe: PipelineIo)
         fun release()
@@ -603,8 +651,8 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
 
     private class PlaybackCaptureSource(private val recorder: AudioRecord) : CaptureSource {
         override val keepsReadingWhileIdle = false
-        override fun read(buffer: FloatArray, pipe: PipelineIo) { pipe.read(recorder, buffer) }
-        override fun read(buffer: ShortArray, pipe: PipelineIo) { pipe.read(recorder, buffer) }
+        override fun read(buffer: FloatArray, pipe: PipelineIo) = pipe.read(recorder, buffer)
+        override fun read(buffer: ShortArray, pipe: PipelineIo) = pipe.read(recorder, buffer)
         override fun pause() {
             if(recorder.state == AudioRecord.STATE_INITIALIZED &&
                 recorder.recordingState == AudioRecord.RECORDSTATE_RECORDING)
@@ -633,17 +681,19 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
         // The reader skips ahead on its own when too much is waiting (it sees the
         // pipe's fill level exactly), so the pipe never gets the timing-based
         // resync that screen capture does. Low latency is only told about a skip.
-        override fun read(buffer: FloatArray, pipe: PipelineIo) {
+        override fun read(buffer: FloatArray, pipe: PipelineIo): Int {
             val before = reader.skippedFrames
-            reader.read(buffer)
+            val n = reader.read(buffer)
             pipe.readFromPipe(this, buffer.size / 2, reader.skippedFrames - before)
             logSkips()
+            return n
         }
-        override fun read(buffer: ShortArray, pipe: PipelineIo) {
+        override fun read(buffer: ShortArray, pipe: PipelineIo): Int {
             val before = reader.skippedFrames
-            reader.read(buffer)
+            val n = reader.read(buffer)
             pipe.readFromPipe(this, buffer.size / 2, reader.skippedFrames - before)
             logSkips()
+            return n
         }
         override fun pause() {}
         override fun resume(pipe: PipelineIo) {}
@@ -682,7 +732,7 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
             AudioEncoding.PcmShort -> AudioFormat.ENCODING_PCM_16BIT
             else -> AudioFormat.ENCODING_PCM_FLOAT
         }
-        val sampleRate = clamp(determineSamplingRate(), 44100, 48000)
+        val sampleRate = processingSampleRate()
 
         // Low latency swaps the one big block for small reads and a small output queue.
         val plan = if (preferences.get<Boolean>(R.string.key_audioformat_low_latency))
@@ -733,15 +783,27 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
             return
         }
 
-        if(engine.sampleRate.toInt() != sampleRate) {
-            Timber.d("Sampling rate changed to ${sampleRate}Hz")
-            engine.sampleRate = sampleRate.toFloat()
-        }
-
         // TODO Move all audio-related code to C++
-        recorderThread = Thread {
+        val parts = PipelineParts(track)
+        parts.source = initialSource
+        pipeline = PipelineThread("RootlessPipeline", { wakePipeline(parts, generation) }) { stop ->
             var source = initialSource
             try {
+                // The thread reads, runs the whole effect chain and writes, and a late
+                // block is a dropout, so it should not queue behind the UI, the sync
+                // workers or the garbage collector. Low latency asks for the top audio
+                // priority itself (PipelineIo). The normal pipeline has a whole buffer
+                // of slack, so it takes the ordinary audio priority, which is plenty to
+                // stay ahead of those and leaves the UI thread room on a busy device.
+                if (plan == null) {
+                    try { Process.setThreadPriority(Process.THREAD_PRIORITY_AUDIO) }
+                    catch (ex: Exception) { Timber.w(ex, "Could not raise the audio thread priority") }
+                }
+                // Setting the rate takes the engine's lock, and on a 44.1 kHz device it
+                // reloads the built-in crossfeed data, so it is not done on the main
+                // thread. Its broadcast also sends every setting to the engine, which
+                // designs each effect once, for this rate.
+                ensureEngineRate(sampleRate)
                 // How long the output takes to be heard, for smooth volume.
                 val outputLag = RootlessOutputLag.Probe(sampleRate, bufferSize / 2)
                 // What the recording gets is exactly what goes to the track, so it is
@@ -766,8 +828,9 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
                         Timber.e(ex, "Shizuku capture could not start")
                         val reason = ex.message ?: ex.javaClass.simpleName
                         mainHandler.post { onShizukuCaptureEnded(reason) }
-                        return@Thread
+                        return@PipelineThread
                     }
+                    parts.source = source
                     mainHandler.post {
                         if (!isServiceDisposing && shizukuCapture) {
                             shizukuCaptureStarted = true
@@ -778,10 +841,7 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
 
                 // Rebuilding the processing pipeline must not overwrite the current
                 // session-aware notification with a false "idle" state.
-                ServiceNotificationHelper.pushServiceNotification(
-                    applicationContext,
-                    notificationSessions,
-                )
+                scheduleStatusNotification()
 
                 val floatBuffer = FloatArray(bufferSize)
                 val floatOutBuffer = FloatArray(bufferSize)
@@ -794,7 +854,26 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
                 // first non-silent buffer resumes instantly and loses nothing.
                 var bufferGated = false
                 val bufferSecs = (bufferSize / 2.0) / sampleRate.toDouble()
-                while (!isProcessorDisposing) {
+                val readGuard = CaptureReadGuard()
+
+                // What to do with a read result that is not a full buffer. True when
+                // there is audio to process; false when this pass has none and the
+                // loop starts over (after the pause the guard asks for).
+                fun hasAudio(read: Int, wanted: Int): Boolean {
+                    // A read that failed because the stop woke it is not a failure
+                    if (stop.requested) return false
+                    when (readGuard.onRead(read, wanted)) {
+                        CaptureReadGuard.Verdict.Process -> return true
+                        CaptureReadGuard.Verdict.Wait -> {}
+                        CaptureReadGuard.Verdict.Rebuild -> requestRecreate()
+                        CaptureReadGuard.Verdict.GiveUp ->
+                            throw IllegalStateException("The capture stopped delivering audio (read result $read)")
+                    }
+                    Timber.w("Capture read returned $read, pausing ${readGuard.pauseMs} ms")
+                    Thread.sleep(readGuard.pauseMs)
+                    return false
+                }
+                while (!stop.requested && !isProcessorDisposing) {
                     if(recreateRecorderRequested) {
                         recreateRecorderRequested = false
                         Timber.d("Recreating recorder without stopping thread...")
@@ -814,7 +893,7 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
                             shizukuClient?.stopCapture()
                             try { old.release() } catch (_: Exception) {}
                             val fresh = openShizukuSource(encodingFormat, sampleRate, bufferSize, pipeBacklogFrames)
-                            if (isProcessorDisposing || generation != pipelineGeneration) {
+                            if (stop.requested || isProcessorDisposing || generation != pipelineGeneration) {
                                 // A restart or stop arrived while the new route was
                                 // being made, after its own stopCapture() had run.
                                 // Closing our end alone would leave the route up and
@@ -822,7 +901,7 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
                                 // pipeline, if there is one, owns the helper now.)
                                 if (generation == pipelineGeneration) shizukuClient?.stopCapture()
                                 try { fresh.release() } catch (_: Exception) {}
-                                return@Thread
+                                return@PipelineThread
                             }
                             source = fresh
                         }
@@ -833,7 +912,7 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
                             if (mediaProjection == null) {
                                 Timber.e("Media projection handle is null, stopping service")
                                 stopSelf()
-                                return@Thread
+                                return@PipelineThread
                             }
 
                             // Recreate recorder with new AudioPlaybackRecordingConfiguration
@@ -842,6 +921,7 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
                         Timber.d("Recorder recreated")
                     }
                     val src = source!!
+                    parts.source = src
 
                     // Suspend core while idle. Not with the Shizuku capture: there
                     // every matched app is already routed here and nothing else
@@ -855,8 +935,13 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
                             track.stop()
 
                         src.pause()
+                        // Asleep until a session appears, a rebuild is asked for or the
+                        // thread is told to stop (an interrupt ends the wait too)
                         try {
-                            Thread.sleep(50)
+                            idleGate.awaitWhile {
+                                isProcessorIdle && suspendOnIdle && !recreateRecorderRequested &&
+                                        !stop.requested && !isProcessorDisposing
+                            }
                         }
                         catch(e: InterruptedException) {
                             break
@@ -873,7 +958,10 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
 
                     // Choose encoding and process data
                     if(encoding == AudioEncoding.PcmShort) {
-                        src.read(shortBuffer, pipe)
+                        if (!hasAudio(src.read(shortBuffer, pipe), shortBuffer.size)) continue
+                        // A short read only fills part of the buffer; the rest must not
+                        // replay what the block before left there
+                        shortBuffer.fill(0, readGuard.validSamples, shortBuffer.size)
                         var silent = suspendOnIdle
                         if (silent) {
                             for (v in shortBuffer) if (v.toInt() != 0) { silent = false; break }
@@ -887,7 +975,8 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
                         }
                     }
                     else {
-                        src.read(floatBuffer, pipe)
+                        if (!hasAudio(src.read(floatBuffer, pipe), floatBuffer.size)) continue
+                        floatBuffer.fill(0f, readGuard.validSamples, floatBuffer.size)
                         var silent = suspendOnIdle
                         if (silent) {
                             for (v in floatBuffer) if (v > 1e-7f || v < -1e-7f) { silent = false; break }
@@ -905,17 +994,23 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
                 Timber.w(e)
                 // A closed pipe while nobody asked us to stop means the helper
                 // or Shizuku went away. Screen capture ignores a closed source.
-                if (shizukuCapture && !isProcessorDisposing && !isServiceDisposing)
+                if (shizukuCapture && !stop.requested && !isProcessorDisposing && !isServiceDisposing)
                     mainHandler.post { onShizukuCaptureEnded(getString(R.string.capture_shizuku_reason_pipe_closed)) }
             } catch (e: Exception) {
-                Timber.e("Exception in recorderThread raised")
-                Timber.e(e)
-                if (shizukuCapture) {
-                    val reason = e.message ?: e.javaClass.simpleName
-                    mainHandler.post { onShizukuCaptureEnded(reason) }
+                if (stop.requested) {
+                    // A blocked call that the stop woke can fail on its way out
+                    Timber.d(e, "Pipeline thread ended by the stop")
                 }
-                else
-                    stopSelf()
+                else {
+                    Timber.e("Exception in recorderThread raised")
+                    Timber.e(e)
+                    if (shizukuCapture) {
+                        val reason = e.message ?: e.javaClass.simpleName
+                        mainHandler.post { onShizukuCaptureEnded(reason) }
+                    }
+                    else
+                        stopSelf()
+                }
             } finally {
                 // Clean up recorder and track. The route this thread owns goes
                 // first, unless a newer pipeline has already taken the helper:
@@ -930,20 +1025,71 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
                 LatencyReport.clear()
             }
         }
-        recorderThread!!.start()
+        pipeline!!.start()
     }
 
-    // Terminate recording thread
-    fun stopRecording() {
-        if (recorderThread != null) {
-            isProcessorDisposing = true
-            // The Shizuku source blocks in a pipe read, which an interrupt does
-            // not wake. Stopping the capture closes the pipe from the other end.
-            if (shizukuCapture)
-                shizukuClient?.stopCapture()
-            recorderThread!!.interrupt()
-            recorderThread!!.join(500)
-            recorderThread = null
+    /** What a pipeline thread is blocked in, so that the stop can wake it. */
+    private class PipelineParts(val track: AudioTrack) {
+        @Volatile
+        var source: CaptureSource? = null
+        /** Wake-ups so far; only touched by the thread that watches the pipeline. */
+        var wakes = 0
+    }
+
+    /**
+     * Makes whatever the pipeline thread is blocked in return: the Shizuku pipe
+     * (closed from the helper's side), the recorder, the track. Called again
+     * every few hundred milliseconds until the thread has gone, so a thread
+     * that went back into a call between two checks is woken again. Each step
+     * fails quietly: one of them not being blocked is the normal case.
+     *
+     * If that has not been enough for a couple of seconds, the recorder and
+     * the track are released from here; a call blocked in one returns when it
+     * is released, and the thread frees them again on its way out harmlessly.
+     */
+    private fun wakePipeline(parts: PipelineParts, generation: Int) {
+        if (++parts.wakes > FORCE_RELEASE_AFTER_WAKES) {
+            try { parts.source?.release() } catch (_: Exception) {}
+            try { parts.track.release() } catch (_: Exception) {}
+        }
+        if (shizukuCapture && generation == pipelineGeneration) {
+            try { shizukuClient?.stopCapture() } catch (_: Exception) {}
+        }
+        try { parts.source?.pause() } catch (_: Exception) {}
+        try {
+            val track = parts.track
+            if (track.state == AudioTrack.STATE_INITIALIZED && track.playState != AudioTrack.PLAYSTATE_STOPPED)
+                track.stop()
+        } catch (_: Exception) {}
+    }
+
+    /**
+     * Ends processing for good (the service is going away) and returns the
+     * threads that may still be inside the engine. Does not wait for them.
+     */
+    private fun stopRecording(): List<PipelineThread> {
+        isProcessorDisposing = true
+        idleGate.poke()
+        val leaving = listOfNotNull(pipeline, retiring)
+        pipeline = null
+        retiring = null
+        restartPending = false
+        leaving.forEach { it.stop() }
+        return leaving
+    }
+
+    /**
+     * Closes the engine now (its state is published as closed right away, so a
+     * service that starts next is not overwritten later) and has it freed once
+     * no pipeline thread is inside it. A thread still in a long native call (an
+     * impulse response load holds the engine's lock) would otherwise run into
+     * freed memory. Normally the threads are gone within a few milliseconds.
+     */
+    private fun closeEngineAfter(leaving: List<PipelineThread>) {
+        engine.close {
+            if (leaving.any { !it.hasExited })
+                Timber.w("A pipeline thread is still running, the engine is freed when it has left")
+            leaving.forEach { while (!it.awaitExit(1000)) { /* keep waiting */ } }
         }
     }
 
@@ -954,18 +1100,34 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
             return
         }
 
-        if (recorderThread == null) {
-            // The Shizuku helper is still connecting, so no pipeline exists yet.
-            // The start that is pending reads the preferences when it runs, so
-            // it picks up whatever this restart was for.
+        val old = pipeline
+        if (old == null) {
+            // The Shizuku helper is still connecting, or the previous restart
+            // has not got to its start yet. Either way no pipeline exists now,
+            // and the start that is pending reads the preferences when it
+            // runs, so it picks up whatever this restart was for.
             Timber.d("restartRecording: no capture thread yet, the pending start will use the new settings")
             return
         }
 
-        stopRecording()
-        isProcessorDisposing = false
-        recreateRecorderRequested = false
-        startRecording()
+        // The next pipeline starts only after this one has really left. The old
+        // thread can sit in a blocking read or write for a good while (or wait
+        // for the engine behind a long impulse response load), and two threads
+        // in one engine corrupt the audio and its state. Waiting here, on the
+        // main thread, would freeze the app instead, so the start is posted
+        // from the thread that watches the old one.
+        pipeline = null
+        retiring = old
+        restartPending = true
+        old.stop {
+            mainHandler.post {
+                if (retiring === old) retiring = null
+                restartPending = false
+                if (isProcessorDisposing || isServiceDisposing) return@post
+                recreateRecorderRequested = false
+                startRecording()
+            }
+        }
     }
 
     /**
@@ -991,6 +1153,18 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
         }
         shizukuClient = client
 
+        // The settings are sent when the engine gets its rate. Starting that now
+        // lets it run while Shizuku and the helper are being brought up (a second
+        // or more), so the engine is configured when the first block arrives.
+        // Off the main thread: it takes the engine's lock.
+        val rate = processingSampleRate()
+        Thread({
+            if (!isServiceDisposing) {
+                try { ensureEngineRate(rate) }
+                catch (ex: Exception) { Timber.w(ex, "Could not set the engine's sample rate early") }
+            }
+        }, "RootlessEngineRate").start()
+
         // After a restart of this process (redelivered start) Shizuku may not
         // have handed over its binder yet
         ShizukuCapture.awaitBinder(SHIZUKU_BINDER_WAIT_MS) {
@@ -1005,25 +1179,36 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
         }
     }
 
+    /**
+     * Tells the session list which apps to leave out or to take, and has it
+     * looked at again. The list is touched on the main thread only (the polling
+     * and the callbacks that rebuild the notification run there), so a rebuild
+     * on the capture thread hands this over instead of doing it itself.
+     */
+    private fun applySessionFilter(allowed: Array<Int>?, excluded: Array<Int>) {
+        val apply = Runnable {
+            if (isServiceDisposing) return@Runnable
+            sessionManager.sessionDatabase.setAllowedUids(allowed)
+            sessionManager.sessionDatabase.setExcludedUids(excluded)
+            sessionManager.pollOnce(false)
+        }
+        if (Looper.myLooper() == Looper.getMainLooper()) apply.run() else mainHandler.post(apply)
+    }
+
     /** Runs on the capture thread. Throws with a readable message on failure. */
     @RequiresApi(ShizukuCapturePolicy.MIN_SDK)
     private fun openShizukuSource(encodingFormat: Int, sampleRate: Int, bufferSize: Int, backlogFrames: Int): CaptureSource {
         val client = shizukuClient ?: throw IllegalStateException("Shizuku capture is not connected")
-        val listed = blockedApps.value?.map { it.uid }.orEmpty()
+        val listed = blockedUids()
         val uids = ShizukuCapturePolicy.mixUids(allowlistMode, listed, Process.myUid())
 
         // Same bookkeeping as the screen capture path, for the notification
         // and idle detection. Apps that block screen capture are not left
         // out here: this method reaches them.
-        if (uids.match.isNotEmpty()) {
-            sessionManager.sessionDatabase.setAllowedUids(uids.match.toTypedArray())
-            sessionManager.sessionDatabase.setExcludedUids(arrayOf())
-        }
-        else {
-            sessionManager.sessionDatabase.setAllowedUids(null)
-            sessionManager.sessionDatabase.setExcludedUids(uids.exclude.toTypedArray())
-        }
-        sessionManager.pollOnce(false)
+        if (uids.match.isNotEmpty())
+            applySessionFilter(uids.match.toTypedArray(), arrayOf())
+        else
+            applySessionFilter(null, uids.exclude.toTypedArray())
         Timber.d("openShizukuSource: $uids")
 
         val request = ShizukuCaptureUserService.Request(
@@ -1065,6 +1250,7 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
         Timber.w("Shizuku capture ended (during startup: $duringStartup): $reason")
 
         isProcessorDisposing = true
+        idleGate.poke()
         releaseShizukuClient()
 
         try {
@@ -1191,16 +1377,14 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
         val restricted = if (excludeRestrictedSessions)
             sessionManager.sessionPolicyDatabase.getRestrictedUids().toSet()
         else emptySet()
-        val requested = if (allowlistMode) blockedApps.value?.map { it.uid }.orEmpty() else emptyList()
+        val requested = if (allowlistMode) blockedUids() else emptyList()
         val allowed = requested.filter { it != Process.myUid() && !restricted.contains(it) }
         if (allowlistMode && requested.size != allowed.size)
             Timber.w("buildAudioRecord: ${requested.size - allowed.size} allowlisted app(s) " +
                     "cannot be captured and were skipped; processing them would silence them")
         if (allowed.isNotEmpty()) {
             allowed.forEach { configBuilder.addMatchingUid(it) }
-            sessionManager.sessionDatabase.setAllowedUids(allowed.toTypedArray())
-            sessionManager.sessionDatabase.setExcludedUids(arrayOf())
-            sessionManager.pollOnce(false)
+            applySessionFilter(allowed.toTypedArray(), arrayOf())
             Timber.d("buildAudioRecord: Allowed UIDs only: ${allowed.joinToString("; ")}")
         }
         else {
@@ -1212,15 +1396,11 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
             }).toMutableList()
 
             if (!allowlistMode)
-                blockedApps.value?.map { it.uid }?.let {
-                    excluded += it
-                }
+                excluded += blockedUids()
             excluded += Process.myUid()
 
             excluded.forEach { configBuilder.excludeUid(it) }
-            sessionManager.sessionDatabase.setAllowedUids(null)
-            sessionManager.sessionDatabase.setExcludedUids(excluded.toTypedArray())
-            sessionManager.pollOnce(false)
+            applySessionFilter(null, excluded.toTypedArray())
 
             Timber.d("buildAudioRecord: Excluded UIDs: ${excluded.joinToString("; ")}")
         }
@@ -1230,6 +1410,23 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
             .setBufferSizeInBytes(bufferSizeBytes)
             .setAudioPlaybackCaptureConfig(configBuilder.build())
             .build()
+    }
+
+    /** The rate the pipeline runs at: the device's output rate, within what the engine supports. */
+    private fun processingSampleRate() = clamp(determineSamplingRate(), 44100, 48000)
+
+    /**
+     * Gives the engine its sample rate if it does not have it yet. Setting it
+     * sends every setting to the engine, so it is done once: the Shizuku path
+     * starts it early on a background thread and the pipeline thread, which
+     * calls this too, then finds it done (or waits for it to finish).
+     */
+    private fun ensureEngineRate(rate: Int) {
+        synchronized(engineRateLock) {
+            if (engine.sampleRate.toInt() == rate) return
+            Timber.d("Sampling rate changed to ${rate}Hz")
+            engine.sampleRate = rate.toFloat()
+        }
     }
 
     // Determine HAL sampling rate
@@ -1262,6 +1459,10 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
         /** How long the app may leave the pipe full before the helper drops the route. */
         private const val SHIZUKU_STALL_TIMEOUT_MS = 1500L
         private const val SKIP_LOG_INTERVAL_MS = 10_000L
+        /** Quiet time after the last session change before the status notification is rebuilt. */
+        private const val STATUS_NOTIFICATION_DELAY_MS = 200L
+        /** Wake-ups (a quarter of a second apart) before the recorder and track are released from outside. */
+        private const val FORCE_RELEASE_AFTER_WAKES = 8
         /** Backlog the pipe reader leaves alone, in milliseconds of audio. */
         private const val SHIZUKU_MIN_BACKLOG_MS = 120
 

@@ -35,12 +35,21 @@ class JamesDspLocalEngine(context: Context, callbacks: JamesDspWrapper.JamesDspC
         attachSmoothVolume()
     }
 
-    override fun close() {
+    override fun close() = close {}
+
+    /**
+     * Closes the engine and publishes that straight away; only freeing the
+     * native engine waits, for [beforeFree] as well as the syncs. The global
+     * state (sample rate, voice isolation status) is therefore never written
+     * late, over the state of an engine that a new service has made since.
+     */
+    fun close(beforeFree: () -> Unit) {
         val oldHandle = handle
         handle = 0
         voiceAddonWatcher?.stop()
         stopVoiceIsolation()
         VoiceIsolationStatus.update(context, VoiceIsolationStatus.State.Off)
+        aliveMark.close()
         super.close()
 
         // Free only once no sync is still inside the engine; a long impulse
@@ -52,6 +61,7 @@ class JamesDspLocalEngine(context: Context, callbacks: JamesDspWrapper.JamesDspC
             // A sync that was already running may have started the stage again, and said so.
             if (stopVoiceIsolation())
                 VoiceIsolationStatus.update(context, VoiceIsolationStatus.State.Off)
+            beforeFree()
             JamesDspWrapper.free(oldHandle)
             Timber.d("Handle $oldHandle has been freed")
         }
@@ -129,11 +139,15 @@ class JamesDspLocalEngine(context: Context, callbacks: JamesDspWrapper.JamesDspC
             }
             JamesDspWrapper.processFloat(handle, input, output, offset, length)
             if (++processCounter % 2000L == 0L)
-                CrashBreadcrumb.mark(context, "audio alive")
+                aliveMark.request()
         }
     }
 
     private var processCounter = 0L
+
+    // The breadcrumb file is written from another thread: opening, appending
+    // to and sometimes rewriting a file does not belong in the audio loop.
+    private val aliveMark = AsyncMark { CrashBreadcrumb.mark(context, "audio alive") }
 
     /**
      * The voice isolation stage, or null when the card is off. It works on the captured block in
