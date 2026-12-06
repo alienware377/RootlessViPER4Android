@@ -46,6 +46,10 @@ add_library( # Sets the name of the library.
 # -O2 for every source, Debug builds included: Signalsmith Stretch is up to ten
 # times slower unoptimised, which would make a debug build useless to listen to.
 target_compile_options(jamesdsp PRIVATE -O2)
+# Fast-math must never reach the engine: its NaN and infinity guards would be
+# folded away. Contraction (a*b+c fused) is what clang does for C anyway; it is
+# written out so a toolchain that changes the default cannot change the sound.
+target_compile_options(jamesdsp PRIVATE -fno-fast-math -ffp-contract=on)
 # C only. Handed to the C++ shim as well, clang++ refuses to start.
 target_compile_options(jamesdsp PRIVATE $<$<COMPILE_LANGUAGE:C>:-std=gnu11>)
 target_include_directories(jamesdsp PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/libjamesdsp/Main/libjamesdsp/jni/jamesdsp/jdsp/)
