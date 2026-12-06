@@ -54,7 +54,8 @@ class EelParser {
 
         Timber.d("Loaded '$path'")
 
-        if(!force && lastFileHash != null && lastFileHash.contentEquals(contents?.md5)) {
+        val hash = contents?.md5
+        if(!force && lastFileHash != null && lastFileHash.contentEquals(hash)) {
             Timber.w("Parsing skipped. Script identical with previous file.")
             return false
         }
@@ -69,7 +70,7 @@ class EelParser {
             parse(skipProperties)
         }
 
-        lastFileHash = contents?.md5
+        lastFileHash = hash
         return true
     }
 

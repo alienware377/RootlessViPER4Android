@@ -41,7 +41,6 @@ import me.timschneeberger.rootlessjamesdsp.R
 import me.timschneeberger.rootlessjamesdsp.capture.ShizukuCapture
 import me.timschneeberger.rootlessjamesdsp.capture.ShizukuCapturePolicy
 import me.timschneeberger.rootlessjamesdsp.databinding.ActivityDspMainBinding
-import me.timschneeberger.rootlessjamesdsp.databinding.ContentMainBinding
 import me.timschneeberger.rootlessjamesdsp.flavor.CrashlyticsImpl
 import me.timschneeberger.rootlessjamesdsp.updates.GithubUpdater
 import me.timschneeberger.rootlessjamesdsp.fragment.DspFragment
@@ -63,7 +62,10 @@ import me.timschneeberger.rootlessjamesdsp.globalfx.GlobalPower
 import me.timschneeberger.rootlessjamesdsp.utils.Constants
 import me.timschneeberger.rootlessjamesdsp.utils.Result
 import me.timschneeberger.rootlessjamesdsp.utils.SdkCheck
+import me.timschneeberger.rootlessjamesdsp.utils.extensions.AssetManagerExtensions.hasPrivateAssetDirs
 import me.timschneeberger.rootlessjamesdsp.utils.extensions.AssetManagerExtensions.installPrivateAssets
+import me.timschneeberger.rootlessjamesdsp.utils.extensions.AssetManagerExtensions.setAssetsInstalledVersion
+import me.timschneeberger.rootlessjamesdsp.utils.extensions.AssetManagerExtensions.announceAssetsInstalled
 import me.timschneeberger.rootlessjamesdsp.utils.extensions.ContextExtensions.broadcastPresetLoadEvent
 import me.timschneeberger.rootlessjamesdsp.utils.extensions.ContextExtensions.check
 import me.timschneeberger.rootlessjamesdsp.utils.extensions.ContextExtensions.getAppName
@@ -95,7 +97,6 @@ import kotlin.concurrent.schedule
 class MainActivity : BaseActivity() {
     /* UI bindings */
     lateinit var binding: ActivityDspMainBinding
-    private lateinit var bindingContent: ContentMainBinding
     private lateinit var dspFragment: DspFragment
 
     /* Rootless version */
@@ -279,6 +280,36 @@ class MainActivity : BaseActivity() {
     val isPowerOn: Boolean
         get() = ::binding.isInitialized && binding.powerToggle.isToggled
 
+    /**
+     * Copies the bundled library files (impulse responses, DDC, scripts) when
+     * this version has not done so yet. Off the main thread: it is up to
+     * 494 files, and on a normal start there is nothing to do, so the
+     * stored version is all that is checked. Files already there are not
+     * touched unless [force] is set, so an update only adds new ones. A bundled
+     * file the user deleted therefore stays deleted until the next app update
+     * or the repair button; it no longer comes back on every start.
+     */
+    private fun installAssetsInBackground(force: Boolean) {
+        val version = BuildConfig.VERSION_CODE
+        if (!force &&
+            prefsVar.get<Int>(R.string.key_assets_installed_version) == version &&
+            assets.hasPrivateAssetDirs(this))
+            return
+
+        val app = applicationContext
+        Thread {
+            android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND)
+            val result = app.assets.installPrivateAssets(app, force)
+            if (result.ok)
+                app.setAssetsInstalledVersion(version)
+            // The cards and the engine may already have read settings that
+            // point at files that were not there yet (settings restored from
+            // a backup or moved from another phone). Tell them to look again.
+            if (result.copied > 0)
+                app.announceAssetsInstalled()
+        }.apply { name = "AssetInstall" }.start()
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
@@ -323,11 +354,17 @@ class MainActivity : BaseActivity() {
         }
 
         val firstBoot = prefsVar.get<Boolean>(R.string.key_first_boot)
-        assets.installPrivateAssets(this, force = firstBoot)
+        // The root build has no onboarding, which is what clears first_boot on
+        // the rootless one. Left set, every start overwrote the bundled
+        // scripts and files (edits included) and reset the translation
+        // notice snooze. Nothing exists on a fresh install, so overwriting
+        // only ever mattered to the rootless flow.
+        if (firstBoot && isRoot())
+            prefsVar.set(R.string.key_first_boot, false)
+        installAssetsInBackground(force = firstBoot && !isRoot())
 
         mediaProjectionManager = getSystemService<MediaProjectionManager>()!!
         binding = ActivityDspMainBinding.inflate(layoutInflater)
-        bindingContent = ContentMainBinding.inflate(layoutInflater)
 
         val check = applicationContext.check()
         if(check != 0) {

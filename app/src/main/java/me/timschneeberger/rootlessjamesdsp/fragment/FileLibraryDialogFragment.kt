@@ -40,6 +40,8 @@ import me.timschneeberger.rootlessjamesdsp.interop.JdspImpResToolbox
 import me.timschneeberger.rootlessjamesdsp.liveprog.EelParser
 import me.timschneeberger.rootlessjamesdsp.utils.Constants
 import me.timschneeberger.rootlessjamesdsp.utils.extensions.ContextExtensions.sendLocalBroadcast
+import me.timschneeberger.rootlessjamesdsp.utils.extensions.ContextExtensions.registerLocalReceiver
+import me.timschneeberger.rootlessjamesdsp.utils.extensions.ContextExtensions.unregisterLocalReceiver
 import me.timschneeberger.rootlessjamesdsp.utils.FileLibraryLayout
 import me.timschneeberger.rootlessjamesdsp.utils.LiveprogSlots
 import me.timschneeberger.rootlessjamesdsp.model.preset.Preset
@@ -425,6 +427,30 @@ class FileLibraryDialogFragment : ListPreferenceDialogFragmentCompat(), TargetFr
         }
 
         return super.onCreateView(inflater, container, savedInstanceState)
+    }
+
+    /**
+     * The bundled files can finish copying while this list is open (first
+     * start after an install or update); show them when they land.
+     */
+    private val assetsInstalledReceiver = object : android.content.BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            if (::dialog.isInitialized && dialog.isShowing && ::binding.isInitialized)
+                refresh()
+        }
+    }
+
+    override fun onStart() {
+        super.onStart()
+        requireContext().registerLocalReceiver(
+            assetsInstalledReceiver,
+            android.content.IntentFilter(Constants.ACTION_ASSETS_INSTALLED)
+        )
+    }
+
+    override fun onStop() {
+        requireContext().unregisterLocalReceiver(assetsInstalledReceiver)
+        super.onStop()
     }
 
     // A rotation destroys the library dialog without calling onDialogClosed,
