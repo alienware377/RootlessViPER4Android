@@ -212,6 +212,7 @@ Output limiter (with selectable peak / soft-saturation modes), auto-loudness com
 - ~~**Voice isolation**~~ *(rootless, v4.6.0)*: a small speech model (GTCRN) on the phone finds the voice in whatever is playing, so the rest can be turned down for clearer dialogue, or the voice itself for karaoke. Needs the separate voice isolation add-on (ARM phones), and adds about 34 ms of delay
 - ~~**Sub-harmonic expander**~~ *(v4.6.0)*: adds notes an octave and more below the bass, locked to the bass line at half, a third and a quarter of its pitch, the way a subwoofer that is not there would. Nothing lands below about 20 Hz
 - ~~**AIDL effect HAL**~~ *(v4.6.0, experimental)*: a separate root module for phones whose audio effects run through the newer AIDL system, which cannot load the normal module. It carries the same engine and effects. Test builds were confirmed on a OnePlus 15 and a Realme GT8 ([#26](https://github.com/alienware377/RootlessViPER4Android/issues/26)), and it needs root that starts at boot
+- ~~**squig.link in Match EQ**~~ *(v4.6.2)*: Match EQ can also search the graphs on squig.link, about 27,000 headphones and earphones from over a hundred reviewers, and use a reviewer's own target curves. The lists are kept on the phone for a few days, so a search still works when a site cannot be reached
 
 ### Planned
 
