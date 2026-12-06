@@ -93,6 +93,19 @@ static int runScript(const char *src, int blk, Result *r, double *nsPerSample)
 	return rc;
 }
 
+// Scripts that are not in the app but isolate one cost. They run and hash like
+// the bundled ones. "memloop" does 1024 memory reads and 512 multiplies per
+// sample, "arith" the same arithmetic without memory, "memwrite" 1024 writes.
+static const char *extraNames[] = { "(extra) memloop", "(extra) arith", "(extra) memwrite" };
+static const char *extraSrc[] = {
+	"@init\nbuf = 1000; i = 0; loop(1100, buf[i] = sin(i); i += 1;);\n"
+	"@sample\ns = 0; i = 0; loop(512, s += buf[i] * buf[i + 1]; i += 1;); spl0 += s * 1e-6; spl1 += s * 1e-6;\n",
+	"@init\na = 0.5; b = 0.25;\n"
+	"@sample\ns = 0; i = 0; loop(512, s += a * b; a += 1e-9; b -= 1e-9; i += 1;); spl0 += s * 1e-6; spl1 += s * 1e-6;\n",
+	"@init\nbuf = 1000; i = 0;\n"
+	"@sample\ni = 0; loop(512, buf[i] = spl0 * i; buf[i + 512] = spl1; i += 1;); spl0 += buf[7] * 1e-3;\n",
+};
+
 int main(int argc, char **argv)
 {
 	const char *dir = argc > 1 ? argv[1] : "app/src/main/assets/Liveprog";
@@ -146,6 +159,25 @@ int main(int argc, char **argv)
 		if (!same) printf("NOTE %s output depends on the block size\n", names[k]);
 		if (rc == 1) compiled++;
 		free(src);
+	}
+	for (int k = 0; k < 3; k++)
+	{
+		Result res[8];
+		double best = 1e30;
+		int rc = 0;
+		for (int b = 0; b < nb; b++)
+		{
+			rc = runScript(extraSrc[k], blocks[b], &res[b], NULL);
+			printf("HASH %-40s blk %4d rc %2d out %08x bad %d\n", extraNames[k], blocks[b], rc, (unsigned)res[b].h, res[b].bad);
+		}
+		for (int rep = 0; rep < 3; rep++)
+		{
+			Result t; double ns;
+			runScript(extraSrc[k], 128, &t, &ns);
+			if (ns < best) best = ns;
+		}
+		printf("TIME %-40s %8.1f ns/sample\n", extraNames[k], best);
+		CHECK(rc == 1 && res[0].bad == 0, "%s compiles and stays finite", extraNames[k]);
 	}
 	CHECK(compiled >= 30, "%d of %d bundled scripts compile and run", compiled, n);
 	printf(failures ? "FAIL (%d)\n" : "PASS\n", failures);
