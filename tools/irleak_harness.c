@@ -20,6 +20,10 @@
 // when the block is freed. The loader is called with good and bad input many
 // times; nothing may stay outstanding afterwards.
 //
+// The curve helpers of the EQ and compander cards (ComputeEqResponse and
+// friends) get the same treatment: every double or float array they borrow
+// must come back, and with IR_DUMP set their results are checksummed too.
+//
 // With IR_DUMP set it also prints a checksum of every result, so a build of
 // the old loader and one of the new can be compared line by line.
 #include <stdio.h>
@@ -93,7 +97,7 @@ void *__wrap_realloc(void *q, size_t n)
 
 // ---- stand-in JNIEnv -------------------------------------------------------
 typedef struct { int len; void *data; } Arr;
-static int strOut = 0, intOut = 0;
+static int strOut = 0, intOut = 0, dblOut = 0, fltOut = 0;
 static const char *getUtf(JNIEnv *e, jstring s, jboolean *c)
 {
 	size_t n = strlen((const char *)s) + 1;
@@ -122,6 +126,33 @@ static jfloatArray newFloats(JNIEnv *e, jsize n)
 	return (jfloatArray)a;
 }
 static void setFloats(JNIEnv *e, jfloatArray a, jsize s, jsize n, const jfloat *b) { memcpy((float *)((Arr *)a)->data + s, b, n * sizeof(float)); }
+static jdouble *getDbls(JNIEnv *e, jdoubleArray a, jboolean *c)
+{
+	Arr *x = (Arr *)a;
+	jdouble *p = malloc(x->len * sizeof(jdouble) + 1);
+	memcpy(p, x->data, x->len * sizeof(jdouble));
+	dblOut++; return p;
+}
+static void relDbls(JNIEnv *e, jdoubleArray a, jdouble *p, jint mode)
+{
+	Arr *x = (Arr *)a;
+	if (mode != 2) memcpy(x->data, p, x->len * sizeof(jdouble));
+	free(p); dblOut--;
+}
+static jfloat *getFlts(JNIEnv *e, jfloatArray a, jboolean *c)
+{
+	Arr *x = (Arr *)a;
+	jfloat *p = malloc(x->len * sizeof(jfloat) + 1);
+	memcpy(p, x->data, x->len * sizeof(jfloat));
+	fltOut++; return p;
+}
+static void relFlts(JNIEnv *e, jfloatArray a, jfloat *p, jint mode)
+{
+	Arr *x = (Arr *)a;
+	if (mode != 2) memcpy(x->data, p, x->len * sizeof(jfloat));
+	free(p); fltOut--;
+}
+static void setDbls(JNIEnv *e, jdoubleArray a, jsize s, jsize n, const jdouble *b) { memcpy((double *)((Arr *)a)->data + s, b, n * sizeof(double)); }
 static void freeFloats(jfloatArray a) { if (a) { free(((Arr *)a)->data); free(a); } }
 
 static void writeWav(const char *path, const float *x, int frames, int ch, int fs)
@@ -201,6 +232,11 @@ int main(int argc, char **argv)
 	fn.SetIntArrayRegion = setInts;
 	fn.NewFloatArray = newFloats;
 	fn.SetFloatArrayRegion = setFloats;
+	fn.GetDoubleArrayElements = getDbls;
+	fn.ReleaseDoubleArrayElements = relDbls;
+	fn.GetFloatArrayElements = getFlts;
+	fn.ReleaseFloatArrayElements = relFlts;
+	fn.SetDoubleArrayRegion = setDbls;
 	env = &fn;
 
 	// a click train with some tail, so every mode has something to crop and shift
@@ -262,6 +298,44 @@ int main(int argc, char **argv)
 		CHECK(name == 0 && strOut == s0, "OfflineAudioResample, empty name: result %p, %d strings unreleased", (void *)name, strOut - s0);
 		remove("./32000_irl_mono44.wav");
 		remove("./32000_irl_stereo.wav");
+	}
+
+	// The curve helpers behind the EQ and compander cards.
+	{
+		enum { NQ = 128, NP = 15, ND = 7 };
+		double fr[NP], ga[NP], frd[ND], gad[ND], disp[NQ], re[NQ], im[NQ], dre[NQ], dim[NQ];
+		float resp[NQ], respC[NQ], respI[NQ];
+		for (int i = 0; i < NP; i++) { fr[i] = 25.0 * pow(1.55, i); ga[i] = 6.0 * sin(i * 0.9); }
+		for (int i = 0; i < ND; i++) { frd[i] = 30.0 * pow(2.2, i); gad[i] = -3.0 * i; }
+		for (int i = 0; i < NQ; i++) disp[i] = 20.0 * pow(1000.0, i / (double)(NQ - 1));
+		Arr aF = {NP, fr}, aG = {NP, ga}, aFd = {ND, frd}, aGd = {ND, gad}, aD = {NQ, disp};
+		Arr aR = {NQ, resp}, aRc = {NQ, respC}, aRi = {NQ, respI}, aRe = {NQ, re}, aIm = {NQ, im};
+		long b0 = liveBlocks, y0 = liveBytes;
+		int d0 = dblOut, f0 = fltOut;
+		for (int r = 0; r < 60; r++)
+		{
+			for (int i = 0; i < NQ; i++) { resp[i] = respC[i] = respI[i] = 777.0f; re[i] = im[i] = 555.0; }
+			Java_me_timschneeberger_rootlessjamesdsp_interop_JdspImpResToolbox_ComputeEqResponse(
+				&env, 0, 15, (jdoubleArray)&aF, (jdoubleArray)&aG, r & 1, NQ, (jdoubleArray)&aD, (jfloatArray)&aR);
+			Java_me_timschneeberger_rootlessjamesdsp_interop_JdspImpResToolbox_ComputeCompResponse(
+				&env, 0, (jdoubleArray)&aFd, (jdoubleArray)&aGd, NQ, (jdoubleArray)&aD, (jfloatArray)&aRc);
+			Java_me_timschneeberger_rootlessjamesdsp_interop_JdspImpResToolbox_ComputeIIREqualizerCplx(
+				&env, 0, 48000, 2 + (r & 3), (jdoubleArray)&aF, (jdoubleArray)&aG, NQ, (jdoubleArray)&aD, (jdoubleArray)&aRe, (jdoubleArray)&aIm);
+			Java_me_timschneeberger_rootlessjamesdsp_interop_JdspImpResToolbox_ComputeIIREqualizerResponse(
+				&env, 0, NQ, (jdoubleArray)&aRe, (jdoubleArray)&aIm, (jfloatArray)&aRi);
+			if (r == 0 && dump)
+				printf("SUM curves eq %08x comp %08x iir %08x\n", sum(resp, NQ), sum(respC, NQ), sum(respI, NQ));
+			if (r == 0)
+			{
+				int wrote = 1;
+				for (int i = 0; i < NQ; i++)
+					wrote = wrote && resp[i] != 777.0f && respC[i] != 777.0f && respI[i] != 777.0f && re[i] != 555.0 && im[i] != 555.0;
+				CHECK(wrote, "curve helpers fill every output point");
+			}
+		}
+		CHECK(dblOut == d0 && fltOut == f0 && labs(liveBlocks - b0) <= 3,
+			"curve helpers: 60 rounds left %d double and %d float arrays unreleased (%ld blocks, %ld bytes)",
+			dblOut - d0, fltOut - f0, liveBlocks - b0, liveBytes - y0);
 	}
 
 	CHECK(guardHits == 0, "no block was written before its start (%ld hits)", guardHits);
