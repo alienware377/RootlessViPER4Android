@@ -820,7 +820,15 @@ static void GLUE_CALL_CODE(INT_PTR bp, INT_PTR cp, INT_PTR rt)
       break;
       case EEL_BC_MEGABUF:
         {
-		  p1 = ((float*)rt) + (uint32_t)(fp_pop() + NSEEL_CLOSEFACTOR);
+          float v = fp_pop() + NSEEL_CLOSEFACTOR;
+          if (v > -1.0f && v < (float)NSEEL_RAM_ITEMSPERBLOCK)
+            p1 = ((float*)rt) + (uint32_t)v;
+          else
+          {
+            // outside the script memory (or not a number): a cell that reads zero
+            p1 = ((float*)rt) + NSEEL_RAM_ITEMSPERBLOCK;
+            *p1 = 0.0f;
+          }
         }
       break;
       case EEL_BC_GENERIC1PARM:

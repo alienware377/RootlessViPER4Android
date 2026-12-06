@@ -26,11 +26,21 @@
 #define inline __inline
 #endif
 #endif
+// A script number as a 32 bit integer, saturating and the same on every CPU
+// (a plain cast is undefined out of range, and differs between x86 and ARM).
+// The callers do their sums in 64 bits so that big values cannot wrap.
+static int64_t scriptInt(float v)
+{
+	const float f = v + 0.0001f;
+	if (!(f >= -2147483648.0f)) return INT32_MIN;
+	if (f >= 2147483648.0f) return INT32_MAX;
+	return (int64_t)f;
+}
 float * NSEEL_CGEN_CALL __NSEEL_RAM_MemCpy(float *blocks, float *dest, float *src, float *lenptr)
 {
-	int32_t dest_offs = (int32_t)(*dest + 0.0001f);
-	int32_t src_offs = (int32_t)(*src + 0.0001f);
-	int32_t len = (int32_t)(*lenptr + 0.0001f);
+	int64_t dest_offs = scriptInt(*dest);
+	int64_t src_offs = scriptInt(*src);
+	int64_t len = scriptInt(*lenptr);
 	int32_t want_mmove = 0;
 	// trim to front
 	if (src_offs < 0)
@@ -56,9 +66,9 @@ float * NSEEL_CGEN_CALL __NSEEL_RAM_MemCpy(float *blocks, float *dest, float *sr
 		dest_offs += len;
 		while (len > 0)
 		{
-			const int32_t maxdlen = ((dest_offs - 1)&(NSEEL_RAM_ITEMSPERBLOCK - 1)) + 1;
-			const int32_t maxslen = ((src_offs - 1)&(NSEEL_RAM_ITEMSPERBLOCK - 1)) + 1;
-			int32_t copy_len = len;
+			const int64_t maxdlen = ((dest_offs - 1)&(NSEEL_RAM_ITEMSPERBLOCK - 1)) + 1;
+			const int64_t maxslen = ((src_offs - 1)&(NSEEL_RAM_ITEMSPERBLOCK - 1)) + 1;
+			int64_t copy_len = len;
 			float *srcptr, *destptr;
 			if (copy_len > maxdlen) copy_len = maxdlen;
 			if (copy_len > maxslen) copy_len = maxslen;
@@ -80,9 +90,9 @@ float * NSEEL_CGEN_CALL __NSEEL_RAM_MemCpy(float *blocks, float *dest, float *sr
 	}
 	while (len > 0)
 	{
-		const int32_t maxdlen = NSEEL_RAM_ITEMSPERBLOCK - (dest_offs&(NSEEL_RAM_ITEMSPERBLOCK - 1));
-		const int32_t maxslen = NSEEL_RAM_ITEMSPERBLOCK - (src_offs&(NSEEL_RAM_ITEMSPERBLOCK - 1));
-		int32_t copy_len = len;
+		const int64_t maxdlen = NSEEL_RAM_ITEMSPERBLOCK - (dest_offs&(NSEEL_RAM_ITEMSPERBLOCK - 1));
+		const int64_t maxslen = NSEEL_RAM_ITEMSPERBLOCK - (src_offs&(NSEEL_RAM_ITEMSPERBLOCK - 1));
+		int64_t copy_len = len;
 		float *srcptr, *destptr;
 		if (copy_len > maxdlen) copy_len = maxdlen;
 		if (copy_len > maxslen) copy_len = maxslen;
@@ -99,8 +109,8 @@ float * NSEEL_CGEN_CALL __NSEEL_RAM_MemCpy(float *blocks, float *dest, float *sr
 }
 float * NSEEL_CGEN_CALL __NSEEL_RAM_MemSet(float *blocks, float *dest, float *v, float *lenptr)
 {
-	int32_t offs = (int32_t)(*dest + 0.0001f);
-	int32_t len = (int32_t)(*lenptr + 0.0001f);
+	int64_t offs = scriptInt(*dest);
+	int64_t len = scriptInt(*lenptr);
 	float t;
 	if (offs < 0)
 	{
@@ -114,7 +124,7 @@ float * NSEEL_CGEN_CALL __NSEEL_RAM_MemSet(float *blocks, float *dest, float *v,
   //  int32_t lastBlock=-1;
 	while (len > 0)
 	{
-		int32_t lcnt;
+		int64_t lcnt;
 		float *ptr = __NSEEL_RAMAlloc(blocks, offs);
 //		if (ptr == &nseel_ramalloc_onfail) break;
 		lcnt = NSEEL_RAM_ITEMSPERBLOCK - (offs&(NSEEL_RAM_ITEMSPERBLOCK - 1));

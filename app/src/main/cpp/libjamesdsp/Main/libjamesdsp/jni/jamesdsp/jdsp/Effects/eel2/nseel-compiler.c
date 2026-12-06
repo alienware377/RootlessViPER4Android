@@ -1591,8 +1591,8 @@ static float * fft_func(int32_t dir, float *blocks, float *start, float *length)
 	if (bitl < ((dir & 4) ? EEL_FFT_MINBITLEN_REORDER : EEL_FFT_MINBITLEN))  // smallest FFT is 16 item, smallest reorder is 8 item
 		return start;
 	ilen = 1 << bitl;
-	// check to make sure we don't cross a boundary
-	if (offs / NSEEL_RAM_ITEMSPERBLOCK != (offs + (ilen << itemSizeShift) - 1) / NSEEL_RAM_ITEMSPERBLOCK)
+	// the whole transform has to sit inside the script memory
+	if ((uint32_t)offs > (uint32_t)NSEEL_RAM_ITEMSPERBLOCK - (uint32_t)(ilen << itemSizeShift))
 	{
 		return start;
 	}
@@ -7826,9 +7826,9 @@ void NSEEL_init_memRegion(NSEEL_VMCTX _ctx)
 // ever compiled cost the full 64 MiB of resident memory).
 static float *ramMap(void)
 {
-	const size_t bytes = (size_t)NSEEL_RAM_ITEMSPERBLOCK * sizeof(float);
+	const size_t bytes = ((size_t)NSEEL_RAM_ITEMSPERBLOCK + NSEEL_RAM_SCRATCHITEMS) * sizeof(float);
 #ifdef _WIN32
-	return (float*)calloc(NSEEL_RAM_ITEMSPERBLOCK, sizeof(float));
+	return (float*)calloc(NSEEL_RAM_ITEMSPERBLOCK + NSEEL_RAM_SCRATCHITEMS, sizeof(float));
 #else
 	void *p = mmap(NULL, bytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
 	return p == MAP_FAILED ? NULL : (float*)p;
@@ -7890,7 +7890,7 @@ void NSEEL_VM_free(NSEEL_VMCTX _ctx) // free when done with a VM and ALL of its 
 		free(ctx->ram_state);
 #else
 		if (ctx->ram_state)
-			munmap(ctx->ram_state, (size_t)NSEEL_RAM_ITEMSPERBLOCK * sizeof(float));
+			munmap(ctx->ram_state, ((size_t)NSEEL_RAM_ITEMSPERBLOCK + NSEEL_RAM_SCRATCHITEMS) * sizeof(float));
 #endif
 		free(ctx);
 	}
