@@ -433,6 +433,9 @@ typedef struct
 	// next point on the way.
 	int glide, glideLen, segLeft;
 	float fs;
+	// Counts the designs started. A volume step designs outside the lock and
+	// only installs the result if no newer design was started meanwhile.
+	unsigned designGen;
 } LoudnessCorrection;
 typedef struct
 {

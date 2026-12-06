@@ -41,7 +41,9 @@ internal class SincResampler(
     val inputStep: Int
     val outputStep: Int
     private val kernels: Array<FloatArray>
-    private val ring = FloatArray(RING_SIZE)
+    // Every sample is stored twice, RING_SIZE apart, so that the kernel window starting anywhere in
+    // the first copy is one contiguous run and the tap loop needs no wrapping.
+    private val ring = FloatArray(2 * RING_SIZE)
 
     private var written = 0L
     private var produced = 0L
@@ -69,7 +71,9 @@ internal class SincResampler(
     fun push(input: FloatArray, offset: Int, stride: Int, count: Int) {
         var index = offset
         repeat(count) {
-            ring[(written and RING_MASK).toInt()] = input[index]
+            val slot = (written and RING_MASK).toInt()
+            ring[slot] = input[index]
+            ring[slot + RING_SIZE] = input[index]
             index += stride
             written++
         }
@@ -90,10 +94,9 @@ internal class SincResampler(
 
             val kernel = kernels[(position % outputStep).toInt()]
             var accumulator = 0f
-            var sample = oldest
+            val start = (oldest and RING_MASK).toInt()
             for (tap in kernel.indices) {
-                accumulator += ring[(sample and RING_MASK).toInt()] * kernel[tap]
-                sample++
+                accumulator += ring[start + tap] * kernel[tap]
             }
             destination[index] = accumulator
             index += stride
@@ -101,6 +104,16 @@ internal class SincResampler(
             emitted++
         }
         return emitted
+    }
+
+    /**
+     * How many outputs [poll] could hand out if [extraInput] more samples were pushed now. Works
+     * from the same bound [poll] stops at, so the two agree.
+     */
+    fun outputsReadyAfter(extraInput: Int): Long {
+        val limit = (written + extraInput - 2L * halfWidth) * outputStep - phaseOffset
+        if (limit <= 0) return 0
+        return maxOf(0L, (limit + inputStep - 1) / inputStep - produced)
     }
 
     fun reset() {

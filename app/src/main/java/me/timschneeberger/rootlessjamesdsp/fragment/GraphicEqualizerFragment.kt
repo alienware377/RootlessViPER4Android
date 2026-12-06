@@ -82,8 +82,8 @@ class GraphicEqualizerFragment : Fragment() {
     private val autoEqSelectorLauncher =
         registerForActivityResult(AutoEqSelectorContract()) { result ->
             result?.let {
+                // The list's change callback saves, once, with the whole curve.
                 adapter.nodes.deserialize(it)
-                save()
             }
         }
 
@@ -107,10 +107,8 @@ class GraphicEqualizerFragment : Fragment() {
 
             when (val parsed = GraphicEqFile.parse(text)) {
                 is GraphicEqFile.Parsed.Ok -> {
-                    adapter.nodes.clear()
-                    adapter.nodes.addAll(parsed.nodes)
+                    adapter.nodes.replaceWith(parsed.nodes)
                     updateViewState()
-                    save()
                     ctx.toast(getString(R.string.geq_import_success, parsed.nodes.size))
                 }
                 is GraphicEqFile.Parsed.Error -> ctx.toast(importError(parsed))
@@ -146,7 +144,6 @@ class GraphicEqualizerFragment : Fragment() {
             result?.let {
                 adapter.nodes.deserialize(it.graphicEq)
                 updateViewState()
-                save()
                 if (it.enable) switchOn()
             }
         }
@@ -222,7 +219,6 @@ class GraphicEqualizerFragment : Fragment() {
                     adapter.nodes.deserialize(Constants.DEFAULT_GEQ)
                     updateViewState()
                     editorDiscard()
-                    save()
                 }
             }
         }
@@ -239,7 +235,6 @@ class GraphicEqualizerFragment : Fragment() {
                 it?.let {
                     adapter.nodes.deserialize(it)
                 }
-                save()
             }
         }
 
@@ -589,12 +584,14 @@ class GraphicEqualizerFragment : Fragment() {
             getString(if(collapsed) R.string.geq_preview else R.string.geq_preview_collapsed)
     }
 
-    @SuppressLint("ApplySharedPref")
+    // apply(), not commit(): the node editor saves on every knob step, and commit() writes the
+    // file on the main thread each time. The in-memory copy that listeners read is updated at
+    // once, and Android waits for pending writes when the screen stops.
     private fun save() {
         requireContext().getSharedPreferences(Constants.PREF_GEQ, Context.MODE_PRIVATE)
             .edit()
             .putString(getString(R.string.key_geq_nodes), adapter.nodes.serialize())
-            .commit()
+            .apply()
         requireContext().sendLocalBroadcast(Intent(Constants.ACTION_GRAPHIC_EQ_CHANGED))
     }
 

@@ -20,6 +20,7 @@ import androidx.preference.PreferenceScreen
 import androidx.lifecycle.lifecycleScope
 import android.widget.Toast
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import androidx.recyclerview.widget.RecyclerView
@@ -73,6 +74,7 @@ class PreferenceGroupFragment : PreferenceFragmentCompat(), KoinComponent {
     private var voiceIsolationChanged: ((String?) -> Unit)? = null
     private var voiceAddonUpdater: (() -> Unit)? = null
     private var voiceAddonWatcher: VoiceAddonWatcher? = null
+    private var voiceAddonCheck: Job? = null
 
     private val listener =
         SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
@@ -956,9 +958,7 @@ class PreferenceGroupFragment : PreferenceFragmentCompat(), KoinComponent {
      */
     private fun setupVoiceAddon() {
         val row = findPreference<Preference>("voice_isolation_addon") ?: return
-        fun update() {
-            val context = context ?: return
-            val check = VoiceAddon.check(context)
+        fun show(check: VoiceAddon.Check) {
             row.summary = when (check) {
                 VoiceAddon.Check.Unsupported -> getString(R.string.voice_isolation_addon_device)
                 VoiceAddon.Check.Needs64BitApp -> getString(R.string.voice_isolation_addon_app_32bit)
@@ -983,6 +983,17 @@ class PreferenceGroupFragment : PreferenceFragmentCompat(), KoinComponent {
                         Toast.LENGTH_LONG).show()
                 }
                 true
+            }
+        }
+
+        // The package manager and the certificate hashing are binder calls, so they stay off the
+        // main thread. A newer check replaces one still running, so the last answer is the one shown.
+        fun update() {
+            val context = context?.applicationContext ?: return
+            voiceAddonCheck?.cancel()
+            voiceAddonCheck = lifecycleScope.launch {
+                val check = withContext(Dispatchers.IO) { VoiceAddon.check(context) }
+                if (isAdded) show(check)
             }
         }
         voiceAddonUpdater = ::update
@@ -1044,6 +1055,8 @@ class PreferenceGroupFragment : PreferenceFragmentCompat(), KoinComponent {
         voiceIsolationChanged = null
         voiceAddonWatcher?.stop()
         voiceAddonWatcher = null
+        voiceAddonCheck?.cancel()
+        voiceAddonCheck = null
         voiceAddonUpdater = null
         super.onDestroy()
         requireContext().unregisterLocalReceiver(receiver)

@@ -41,10 +41,26 @@ class PcmPipeReader(
      * most of every burst.
      */
     private val minBacklogFrames: Int = 0,
+    /**
+     * Frames the helper puts into the pipe per write, when known. The pipe then
+     * fills in steps of this size however big the processing block is, so the
+     * backlog limits follow the step and the time floor instead of the block:
+     * with the usual big block, two blocks of backlog is well over a tenth of
+     * a second of standing delay.
+     */
+    private val chunkFrames: Int = 0,
 ) {
     /** Frames dropped to catch up with live audio, over the life of this reader. */
     @Volatile
     var skippedFrames = 0L
+        private set
+
+    /**
+     * Frames that were waiting behind the block the last read took, after any
+     * catch-up: how far this side is behind the helper. -1 until a read, or
+     * when the pipe could not say how much was waiting.
+     */
+    var backlogFrames = -1
         private set
 
     /** How many times audio was dropped to catch up. */
@@ -58,9 +74,16 @@ class PcmPipeReader(
     private var floats: FloatBuffer = FloatBuffer.allocate(0)
     private var shorts: ShortBuffer = ShortBuffer.allocate(0)
 
+    /** Size of the scratch array, for tests. */
+    internal val scratchSize: Int get() = bytes.size
+
     private fun ensure(size: Int) {
         if (bytes.size < size) {
-            bytes = ByteArray(size)
+            // Never smaller than ART's large object limit (12 KB). A small array
+            // can be moved by the garbage collector, so every read into it goes
+            // through a temporary copy in and out; a large one is pinned for
+            // free. Low latency blocks (2 to 4 KB) are the ones that gain.
+            bytes = ByteArray(maxOf(size, MIN_SCRATCH_BYTES))
             val view = ByteBuffer.wrap(bytes).order(order)
             floats = view.asFloatBuffer()
             shorts = view.asShortBuffer()
@@ -69,8 +92,13 @@ class PcmPipeReader(
 
     /** Drops old audio if far more than one block is waiting. [frameBytes] is one stereo frame. */
     private fun trimBacklog(blockBytes: Int, frameBytes: Int) {
-        val waiting = try { input.available() } catch (e: IOException) { return }
-        var left = backlogToDiscard(waiting, blockBytes, frameBytes, minBacklogFrames.toLong() * frameBytes)
+        val waiting = try { input.available() } catch (e: IOException) { backlogFrames = -1; return }
+        var left = backlogToDiscard(
+            waiting, blockBytes, frameBytes,
+            minBacklogFrames.toLong() * frameBytes,
+            chunkFrames.toLong() * frameBytes
+        )
+        backlogFrames = (maxOf(0, waiting - left - blockBytes)) / frameBytes
         if (left <= 0) return
         val dropped = left
         // Not blocking: the bytes are already in the pipe. The scratch array is
@@ -126,6 +154,8 @@ class PcmPipeReader(
         /** The helper records stereo. */
         const val FRAME_CHANNELS = 2
 
+        const val MIN_SCRATCH_BYTES = 16 * 1024
+
         /**
          * More than this many blocks waiting beyond the one about to be read
          * counts as too far behind. Two blocks is about 20 to 40 ms of
@@ -142,13 +172,22 @@ class PcmPipeReader(
          * [minBacklogBytes], so the catch-up is a rare, single skip rather
          * than a nibble every time drift crosses the line. Always a whole
          * number of frames, so the stereo pairs stay together.
+         *
+         * With [chunkBytes] (what the helper writes at a time) the block no
+         * longer sets either number: the limit is the larger of two chunks and
+         * [minBacklogBytes], and what is left is the larger of one chunk and
+         * half of [minBacklogBytes]. The time floor stays as it was.
          */
-        fun backlogToDiscard(available: Int, blockBytes: Int, frameBytes: Int, minBacklogBytes: Long = 0): Int {
+        fun backlogToDiscard(
+            available: Int, blockBytes: Int, frameBytes: Int,
+            minBacklogBytes: Long = 0, chunkBytes: Long = 0,
+        ): Int {
             if (blockBytes <= 0 || frameBytes <= 0) return 0
             val backlog = available.toLong() - blockBytes
-            val limit = maxOf(MAX_BACKLOG_BLOCKS.toLong() * blockBytes, minBacklogBytes)
+            val unit = if (chunkBytes > 0) chunkBytes else blockBytes.toLong()
+            val limit = maxOf(MAX_BACKLOG_BLOCKS.toLong() * unit, minBacklogBytes)
             if (backlog <= limit) return 0
-            val keep = maxOf(blockBytes.toLong(), minBacklogBytes / 2)
+            val keep = maxOf(unit, minBacklogBytes / 2)
             val excess = backlog - keep
             return (excess - excess % frameBytes).toInt()
         }

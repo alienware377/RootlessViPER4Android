@@ -23,11 +23,10 @@ class AutoEqClient(val context: Context, callTimeout: Long = 10, customBaseUrl: 
 
     private val preferences: Preferences.App by inject()
 
-    private val http = OkHttpClient
-        .Builder()
+    // Only the timeout is this instance's own; the connections and threads are
+    // shared, so a later search reuses the TLS connection of the one before.
+    private val http = shared.newBuilder()
         .callTimeout(callTimeout, TimeUnit.SECONDS)
-        .addInterceptor(PlutoInterceptor())
-        .addInterceptor(UserAgentInterceptor("RootlessJamesDSP v${BuildConfig.VERSION_NAME}"))
         .build()
 
     private val retrofit: Retrofit
@@ -48,7 +47,8 @@ class AutoEqClient(val context: Context, callTimeout: Long = 10, customBaseUrl: 
         service = retrofit.create(AutoEqService::class.java)
     }
 
-    fun queryProfiles(query: String, onResponse: ((Array<AeqSearchResult>, Boolean /* isPartialResult */) -> Unit), onFailure: ((String) -> Unit)?) {
+    /** @return the running request, so the screen that asked can cancel it. A cancelled request reports nothing. */
+    fun queryProfiles(query: String, onResponse: ((Array<AeqSearchResult>, Boolean /* isPartialResult */) -> Unit), onFailure: ((String) -> Unit)?): Call<*> {
         val call = service.queryProfiles(query)
         call.enqueue(object : Callback<Array<AeqSearchResult>> {
             override fun onResponse(call: Call<Array<AeqSearchResult>>, response: Response<Array<AeqSearchResult>>) {
@@ -64,13 +64,16 @@ class AutoEqClient(val context: Context, callTimeout: Long = 10, customBaseUrl: 
             }
 
             override fun onFailure(call: Call<Array<AeqSearchResult>>, t: Throwable) {
+                if (call.isCanceled) return
                 Timber.e("queryProfiles: $t")
                 onFailure?.invoke(context.getString(R.string.geq_api_network_error, t.localizedMessage))
             }
         })
+        return call
     }
 
-    fun getProfile(id: Long, onResponse: ((String, AeqSearchResult) -> Unit), onFailure: ((String) -> Unit)?) {
+    /** @return the running request, so the screen that asked can cancel it. A cancelled request reports nothing. */
+    fun getProfile(id: Long, onResponse: ((String, AeqSearchResult) -> Unit), onFailure: ((String) -> Unit)?): Call<*> {
         val call = service.getProfile(id)
         call.enqueue(object : Callback<String> {
             override fun onResponse(call: Call<String>, response: Response<String>) {
@@ -93,13 +96,22 @@ class AutoEqClient(val context: Context, callTimeout: Long = 10, customBaseUrl: 
             }
 
             override fun onFailure(call: Call<String>, t: Throwable) {
+                if (call.isCanceled) return
                 Timber.e("getProfile: $t")
                 onFailure?.invoke(context.getString(R.string.geq_api_network_error, t.localizedMessage))
             }
         })
+        return call
     }
 
     companion object {
+        private val shared: OkHttpClient by lazy {
+            OkHttpClient.Builder()
+                .addInterceptor(PlutoInterceptor())
+                .addInterceptor(UserAgentInterceptor("RootlessJamesDSP v${BuildConfig.VERSION_NAME}"))
+                .build()
+        }
+
         private const val HEADER_PARTIAL_RESULT = "X-Partial-Result"
         private const val HEADER_PROFILE_ID = "X-Profile-Id"
         private const val HEADER_PROFILE_NAME = "X-Profile-Name"

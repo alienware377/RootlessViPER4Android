@@ -24,6 +24,10 @@ target_include_directories(jamesdsp-wrapper PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/l
 target_include_directories(jamesdsp-wrapper PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/libjdspimptoolbox/main)
 target_include_directories(jamesdsp-wrapper PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/libcrashlytics-connector)
 
+# The wrapper only needs to export its JNI entry points. Without this the C++
+# runtime and the logging code linked in statically would be exported too.
+target_link_options(jamesdsp-wrapper PRIVATE -Wl,--exclude-libs,ALL)
+
 # Link libjamesdsp with the wrapper library
 target_link_libraries( # Specifies the target library.
         jamesdsp-wrapper

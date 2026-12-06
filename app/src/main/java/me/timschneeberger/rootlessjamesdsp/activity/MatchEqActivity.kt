@@ -6,6 +6,8 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.content.SharedPreferences
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import androidx.activity.result.contract.ActivityResultContract
 import androidx.core.view.isVisible
 import com.google.android.material.snackbar.Snackbar
@@ -35,7 +37,15 @@ class MatchEqActivity : BaseActivity() {
     private lateinit var binding: ActivityMatchEqBinding
     private var result: MatchEqResult? = null
 
-    private val listener = SharedPreferences.OnSharedPreferenceChangeListener { _, _ -> recompute() }
+    // One edit changes several keys and the listener fires once per key, so the
+    // solve waits until they have all arrived instead of running for each.
+    private val handler = Handler(Looper.getMainLooper())
+    private val recomputeLater = Runnable { recompute() }
+
+    private val listener = SharedPreferences.OnSharedPreferenceChangeListener { _, _ ->
+        handler.removeCallbacks(recomputeLater)
+        handler.post(recomputeLater)
+    }
 
     // A preset or profile load replaces everything this screen shows, and the
     // graphic EQ screen underneath closes itself for the same reason.
@@ -63,10 +73,10 @@ class MatchEqActivity : BaseActivity() {
         registerLocalReceiver(presetReceiver, IntentFilter(Constants.ACTION_PRESET_LOADED))
         binding.cancel.setOnClickListener { finish() }
         binding.apply.setOnClickListener { apply() }
-        recompute()
     }
 
     override fun onDestroy() {
+        handler.removeCallbacks(recomputeLater)
         unregisterLocalReceiver(presetReceiver)
         super.onDestroy()
     }
@@ -74,11 +84,13 @@ class MatchEqActivity : BaseActivity() {
     override fun onResume() {
         super.onResume()
         MatchEqStore.prefs(this).registerOnSharedPreferenceChangeListener(listener)
+        handler.removeCallbacks(recomputeLater)
         recompute()
     }
 
     override fun onPause() {
         MatchEqStore.prefs(this).unregisterOnSharedPreferenceChangeListener(listener)
+        handler.removeCallbacks(recomputeLater)
         super.onPause()
     }
 

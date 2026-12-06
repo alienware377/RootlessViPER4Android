@@ -250,4 +250,29 @@ class HopPipelineTest {
         for (index in from until to) sum += signal[index].toDouble() * signal[index]
         return sqrt(sum / (to - from))
     }
+
+    @Test
+    fun completesHopAgreesWithTheHopsThatRun() {
+        for (rate in intArrayOf(8_000, 16_000, 22_050, 44_100, 48_000, 96_000, 192_000)) {
+            val stage = NeutralStage()
+            val pipeline = neutral(rate, stage)
+            val random = Random(rate.toLong())
+            var blocks = 0
+            var withHop = 0
+            repeat(600) {
+                val frames = 1 + random.nextInt(if (random.nextInt(8) == 0) 5_000 else 300)
+                val buffer = FloatArray(frames * 2) { random.nextFloat() - 0.5f }
+                val predicted = pipeline.completesHop(frames)
+                val before = stage.hops
+                pipeline.process(buffer, 0, frames, 0, settings)
+                val ran = stage.hops > before
+                if (frames <= HopPipeline.MAX_SLICE) assertEquals("$rate Hz, $frames frames", ran, predicted)
+                else assertTrue(predicted)
+                blocks++
+                if (ran) withHop++
+            }
+            // Short blocks are the case that matters: most of them finish no hop.
+            assertTrue("$rate Hz: $withHop of $blocks blocks ran a hop", withHop in 1 until blocks)
+        }
+    }
 }

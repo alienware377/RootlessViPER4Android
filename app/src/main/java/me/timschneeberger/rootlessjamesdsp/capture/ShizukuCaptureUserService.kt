@@ -15,6 +15,7 @@ import android.os.Bundle
 import android.os.IBinder
 import android.os.ParcelFileDescriptor
 import android.os.Process
+import android.os.SystemClock
 import android.system.Os
 import android.util.Log
 import me.timschneeberger.rootlessjamesdsp.BuildConfig
@@ -239,6 +240,7 @@ class ShizukuCaptureUserService(private val context: Context) : IShizukuCaptureS
             readEnd = pipe[0]
             writeEnd = pipe[1]
             growPipe(pipe[1])
+            val nonBlocking = FdPipeEnd.makeNonBlocking(pipe[1].fileDescriptor)
 
             appToken = token
             appDeath = IBinder.DeathRecipient {
@@ -254,7 +256,7 @@ class ShizukuCaptureUserService(private val context: Context) : IShizukuCaptureS
 
             val out = pipe[1]
             val gen = generation
-            pumpThread = Thread({ pump(ar, out, req, gen) }, "ShizukuCapturePump").apply { start() }
+            pumpThread = Thread({ pump(ar, out, req, gen, nonBlocking) }, "ShizukuCapturePump").apply { start() }
             lastStatus = "capturing ${req.sampleRate} Hz enc ${req.encoding}; " +
                     "match=${matchUids.joinToString(",")} exclude=${excludeUids.joinToString(",")}"
             Log.i(TAG, lastStatus)
@@ -266,7 +268,7 @@ class ShizukuCaptureUserService(private val context: Context) : IShizukuCaptureS
         }
     }
 
-    private fun pump(ar: AudioRecord, out: ParcelFileDescriptor, req: Request, gen: Int) {
+    private fun pump(ar: AudioRecord, out: ParcelFileDescriptor, req: Request, gen: Int, nonBlocking: Boolean) {
         // A late pump overruns the recorder and the gap is heard. Best effort:
         // the shell user may not be allowed to raise it.
         try { Process.setThreadPriority(Process.THREAD_PRIORITY_URGENT_AUDIO) }
@@ -274,8 +276,9 @@ class ShizukuCaptureUserService(private val context: Context) : IShizukuCaptureS
         val frameBytes = if (req.encoding == AudioFormat.ENCODING_PCM_FLOAT) 8 else 4
         val buffer = ByteBuffer.allocateDirect(req.readFrames * frameBytes)
         val current = { running && generation == gen }
-        val writer = CapturePipeWriter(out.fileDescriptor, req.stallTimeoutMs, current)
+        val writer = CapturePipeWriter(FdPipeEnd(out.fileDescriptor), req.stallTimeoutMs, nonBlocking, current)
         var reason = "capture ended"
+        val zeroReads = ZeroReadWatch(SystemClock::elapsedRealtime)
         try {
             while (current()) {
                 buffer.clear()
@@ -284,7 +287,17 @@ class ShizukuCaptureUserService(private val context: Context) : IShizukuCaptureS
                     reason = "recorder error $read"
                     break
                 }
-                if (read == 0) continue
+                if (read == 0) {
+                    // A recorder that was stopped under us answers at once, forever
+                    val verdict = zeroReads.onZero()
+                    if (verdict is ZeroReadWatch.Verdict.GiveUp) {
+                        reason = ZeroReadWatch.REASON
+                        break
+                    }
+                    if (verdict is ZeroReadWatch.Verdict.Sleep) Thread.sleep(verdict.ms)
+                    continue
+                }
+                zeroReads.onData()
                 buffer.position(0)
                 buffer.limit(read)
                 if (!writer.writeAll(buffer)) {
@@ -294,6 +307,9 @@ class ShizukuCaptureUserService(private val context: Context) : IShizukuCaptureS
             }
         } catch (e: IOException) {
             reason = if (current()) "the app closed the capture pipe" else "stopped"
+        } catch (e: InterruptedException) {
+            // The teardown wakes a sleeping pump with an interrupt
+            reason = "stopped"
         } catch (e: Throwable) {
             reason = "capture failed: ${unwrap(e)}"
             Log.e(TAG, "pump failed", e)

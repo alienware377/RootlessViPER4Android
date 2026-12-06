@@ -28,6 +28,8 @@ class ParametricEqSurface(context: Context?, attrs: AttributeSet?) : View(contex
     // Interactive bands (freq, gainDb, q). Editable by dragging.
     private var mBands: ParametricEqBandList? = null
     private var mSelectedBand = -1
+    /** The index of the selected band, or -1. */
+    val selectedBand: Int get() = mSelectedBand
     private var mDragging = false
     private var mLastPinchDist = -1f
     private var mLongPressFired = false

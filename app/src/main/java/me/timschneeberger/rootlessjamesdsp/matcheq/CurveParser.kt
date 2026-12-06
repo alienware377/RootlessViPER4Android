@@ -19,6 +19,8 @@ import kotlin.math.log2
  */
 object CurveParser {
 
+    private val WHITESPACE = Regex("\\s+")
+
     enum class Problem { EMPTY, TOO_FEW_POINTS, TOO_NARROW, OUT_OF_RANGE }
 
     sealed class Result {
@@ -76,7 +78,7 @@ object CurveParser {
         val f = ArrayList<Double>()
         val g = ArrayList<Double>()
         text.substringAfter(':').replace('\n', ' ').split(';').forEach { pair ->
-            val parts = pair.trim().split(Regex("\\s+")).filter { it.isNotEmpty() }
+            val parts = pair.trim().split(WHITESPACE).filter { it.isNotEmpty() }
             if (parts.size >= 2) {
                 val a = parts[0].toDoubleOrNull()
                 val b = parts[1].toDoubleOrNull()
@@ -119,7 +121,7 @@ object CurveParser {
     }
 
     private fun split(line: String, sep: Char): List<String> =
-        if (sep == ' ') line.split(Regex("\\s+")).filter { it.isNotEmpty() }
+        if (sep == ' ') line.split(WHITESPACE).filter { it.isNotEmpty() }
         else line.split(sep).map { it.trim() }
 
     private fun number(token: String, sep: Char): Double? {

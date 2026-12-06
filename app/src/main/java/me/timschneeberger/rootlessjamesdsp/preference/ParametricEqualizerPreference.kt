@@ -23,6 +23,10 @@ class ParametricEqualizerPreference : Preference {
     private var binding: PreferenceParametricEqualizerBinding? = null
     private var initialValue: String = ""
 
+    // What the preview shows now, so a broadcast about a change it already drew is skipped.
+    private var shownBands: String? = null
+    private var shownPreamp = Float.NaN
+
     private val broadcastReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
             updateFromPreferences()
@@ -75,24 +79,34 @@ class ParametricEqualizerPreference : Preference {
     }
 
     fun updateFromPreferences() {
-        initialValue = getPersistedString(initialValue)
+        val persisted = getPersistedString(initialValue)
+        // The preview's own drag saves and then broadcasts; the broadcast comes back here with
+        // nothing new, and drawing it again would redo the curve a second time per move.
+        if (binding != null && persisted == shownBands && readPreamp() == shownPreamp) return
+        initialValue = persisted
         setEqualizerViewValues(initialValue)
     }
+
+    private fun readPreamp(): Float =
+        context.getSharedPreferences(Constants.PREF_PEQ, Context.MODE_PRIVATE)
+            .getFloat(context.getString(R.string.key_peq_preamp), 0f)
 
     private fun setEqualizerViewValues(value: String) {
         val bands = ParametricEqBandList()
         bands.deserialize(value)
 
         // Read preamp from SharedPreferences so the main screen preview reflects it
-        val preampDb = context.getSharedPreferences(Constants.PREF_PEQ, Context.MODE_PRIVATE)
-            .getFloat(context.getString(R.string.key_peq_preamp), 0f)
-            .toDouble()
+        val preamp = readPreamp()
+        val preampDb = preamp.toDouble()
+        shownBands = value
+        shownPreamp = preamp
 
         binding?.layoutEqualizer?.interactive = true
         binding?.layoutEqualizer?.setBands(bands, preampDb)
         binding?.layoutEqualizer?.onBandsChanged = { changed ->
             val serialized = changed.serialize()
             initialValue = serialized
+            shownBands = serialized
             persistString(serialized)
             context.sendLocalBroadcast(Intent(Constants.ACTION_PARAMETRIC_EQ_CHANGED))
         }

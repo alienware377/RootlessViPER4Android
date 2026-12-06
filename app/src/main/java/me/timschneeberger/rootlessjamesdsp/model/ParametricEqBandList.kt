@@ -1,7 +1,6 @@
 package me.timschneeberger.rootlessjamesdsp.model
 
 import android.os.Bundle
-import androidx.databinding.ObservableArrayList
 import me.timschneeberger.rootlessjamesdsp.utils.extensions.CompatExtensions.getSerializableAs
 import timber.log.Timber
 import java.text.DecimalFormat
@@ -18,7 +17,7 @@ data class ApoImportResult(
     val preampDb: Double
 )
 
-class ParametricEqBandList : ObservableArrayList<ParametricEqBand>() {
+class ParametricEqBandList : BulkObservableList<ParametricEqBand>() {
     private val dfFreq = DecimalFormat("0", DecimalFormatSymbols.getInstance(Locale.ENGLISH))
     private val dfGain = DecimalFormat("0", DecimalFormatSymbols.getInstance(Locale.ENGLISH))
     private val dfQ = DecimalFormat("0", DecimalFormatSymbols.getInstance(Locale.ENGLISH))
@@ -50,7 +49,7 @@ class ParametricEqBandList : ObservableArrayList<ParametricEqBand>() {
      * Parse the internal serialization format.
      */
     fun deserialize(str: String) {
-        this.clear()
+        val parsed = ArrayList<ParametricEqBand>()
 
         str.replace("PEQ:", "")
             .replace("\n", " ")
@@ -66,11 +65,13 @@ class ParametricEqBandList : ObservableArrayList<ParametricEqBand>() {
                 val channel = parts.getOrNull(4)?.toIntOrNull()
 
                 if (freq != null && gain != null && q != null && type != null) {
-                    this.add(ParametricEqBand(freq, gain, q,
+                    parsed.add(ParametricEqBand(freq, gain, q,
                         ParametricEqFilterType.fromCode(type),
                         ParametricEqChannel.fromCode(channel ?: 0)))
                 }
             }
+
+        replaceWith(parsed)
     }
 
     /**
@@ -114,7 +115,7 @@ class ParametricEqBandList : ObservableArrayList<ParametricEqBand>() {
      * Returns [ApoImportResult] with the parsed preamp and number of skipped filters.
      */
     fun fromApoString(text: String): ApoImportResult {
-        this.clear()
+        val parsed = ArrayList<ParametricEqBand>()
         var skipped = 0
         var preampDb = 0.0
 
@@ -183,26 +184,30 @@ class ParametricEqBandList : ObservableArrayList<ParametricEqBand>() {
                 continue
             }
 
-            this.add(ParametricEqBand(freq, gain, q, filterType, channel))
+            parsed.add(ParametricEqBand(freq, gain, q, filterType, channel))
         }
 
+        replaceWith(parsed)
         return ApoImportResult(skippedFilters = skipped, preampDb = preampDb)
     }
 
     fun fromBundle(bundle: Bundle) {
-        this.clear()
-
-        val freq = bundle.getDoubleArray(STATE_FREQ) ?: return
-        val gain = bundle.getDoubleArray(STATE_GAIN) ?: return
-        val q = bundle.getDoubleArray(STATE_Q) ?: return
-        val types = bundle.getIntArray(STATE_TYPE) ?: return
+        val freq = bundle.getDoubleArray(STATE_FREQ)
+        val gain = bundle.getDoubleArray(STATE_GAIN)
+        val q = bundle.getDoubleArray(STATE_Q)
+        val types = bundle.getIntArray(STATE_TYPE)
+        if (freq == null || gain == null || q == null || types == null) {
+            replaceWith(emptyList())
+            return
+        }
         val uuids = bundle.getSerializableAs<Array<UUID>>(STATE_UUID)
         // Absent in a bundle saved before this existed, which reads as BOTH.
         val channels = bundle.getIntArray(STATE_CHANNEL)
 
         val count = minOf(freq.size, gain.size, q.size, types.size)
+        val restored = ArrayList<ParametricEqBand>(count)
         for (i in 0 until count) {
-            this.add(
+            restored.add(
                 ParametricEqBand(
                     freq[i], gain[i], q[i],
                     ParametricEqFilterType.fromCode(types[i]),
@@ -211,6 +216,7 @@ class ParametricEqBandList : ObservableArrayList<ParametricEqBand>() {
                 )
             )
         }
+        replaceWith(restored)
     }
 
     fun toBundle(): Bundle {

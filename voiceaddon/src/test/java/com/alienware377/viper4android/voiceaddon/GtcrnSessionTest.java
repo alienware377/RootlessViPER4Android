@@ -2,6 +2,7 @@ package com.alienware377.viper4android.voiceaddon;
 
 import static org.junit.Assert.assertArrayEquals;
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertSame;
 import static org.junit.Assert.assertTrue;
 import static org.junit.Assert.fail;
 
@@ -39,7 +40,11 @@ public class GtcrnSessionTest {
     }
 
     private static float[][] noiseFrames(int count) {
-        Random random = new Random(7);
+        return noiseFrames(count, 7);
+    }
+
+    private static float[][] noiseFrames(int count, long seed) {
+        Random random = new Random(seed);
         float[][] frames = new float[count][GtcrnSession.FRAME_FLOATS];
         for (float[] frame : frames) {
             for (int i = 0; i < frame.length; i++) frame[i] = (float) random.nextGaussian();
@@ -101,6 +106,61 @@ public class GtcrnSessionTest {
         }
         // The caches carry state: a model that ignored them would still give finite output.
         assertTrue("the model gave nothing back", energy > 0f);
+    }
+
+    /** Runs [frames] through a session and returns what it gave back for each hop. */
+    private static float[][] sessionRun(GtcrnSession session, float[][] frames) {
+        float[][] voice = new float[frames.length][GtcrnSession.FRAME_FLOATS];
+        for (int hop = 0; hop < frames.length; hop++) session.accept(frames[hop], voice[hop]);
+        return voice;
+    }
+
+    @Test
+    public void channelsShareOneRuntimeSessionAndStayApart() throws Exception {
+        byte[] model = ModelAssetTest.model();
+        float[][] left = noiseFrames(120, 11);
+        float[][] right = noiseFrames(120, 12);
+        float[][] expectedLeft = plainRun(model, left);
+        float[][] expectedRight = plainRun(model, right);
+
+        float[][][] got = new float[2][][];
+        Throwable[] failure = new Throwable[1];
+        try (GtcrnSession a = new GtcrnSession(model); GtcrnSession b = new GtcrnSession(model.clone())) {
+            assertSame(a.runtimeSession(), b.runtimeSession());
+            Thread other = new Thread(() -> {
+                try {
+                    got[1] = sessionRun(b, right);
+                } catch (Throwable e) {
+                    failure[0] = e;
+                }
+            });
+            other.start();
+            got[0] = sessionRun(a, left);
+            other.join();
+        }
+        if (failure[0] != null) throw new AssertionError(failure[0]);
+        for (int hop = 0; hop < left.length; hop++) {
+            assertArrayEquals("left " + hop, expectedLeft[hop], got[0][hop], 1e-5f);
+            assertArrayEquals("right " + hop, expectedRight[hop], got[1][hop], 1e-5f);
+        }
+    }
+
+    @Test
+    public void closingOneChannelLeavesTheOtherRunning() throws Exception {
+        byte[] model = ModelAssetTest.model();
+        float[][] frames = noiseFrames(40, 21);
+        float[][] expected = plainRun(model, frames);
+        GtcrnSession first = new GtcrnSession(model);
+        try (GtcrnSession second = new GtcrnSession(model)) {
+            first.close();
+            float[][] got = sessionRun(second, frames);
+            for (int hop = 0; hop < frames.length; hop++) assertArrayEquals("hop " + hop, expected[hop], got[hop], 1e-5f);
+        }
+        // Everything is closed now; a new session builds its own runtime session again.
+        try (GtcrnSession again = new GtcrnSession(model)) {
+            float[][] got = sessionRun(again, frames);
+            for (int hop = 0; hop < frames.length; hop++) assertArrayEquals("hop " + hop, expected[hop], got[hop], 1e-5f);
+        }
     }
 
     @Test

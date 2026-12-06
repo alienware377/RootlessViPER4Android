@@ -137,7 +137,10 @@ class SmoothVolumeController(private val context: Context) : KoinComponent {
     private var lingering = false
 
     private val localReceiver = object : BroadcastReceiver() {
-        override fun onReceive(ctx: Context?, intent: Intent?) = refresh()
+        // A loaded preset or a restored backup can change anything the card shows; every
+        // other card's slider tick, which is what the other action means, changes nothing here.
+        override fun onReceive(ctx: Context?, intent: Intent?) =
+            refresh(force = intent?.action != Constants.ACTION_PREFERENCES_UPDATED)
     }
 
     private val volumeReceiver = object : BroadcastReceiver() {
@@ -152,6 +155,12 @@ class SmoothVolumeController(private val context: Context) : KoinComponent {
             key == context.getString(R.string.key_global_mode)) refresh()
     }
 
+    /** The switch on the card (and anything that writes it) is the one setting that changes what holds. */
+    private val settingsListener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+        if (key == null || key == context.getString(R.string.key_smooth_volume_enable)) refresh()
+    }
+    private val settingsPrefs = settings
+
     private val routingCallback = object : RoutingObserver.RoutingChangedCallback {
         override fun onRoutingDeviceChanged(device: RoutingObserver.Device?) = onOutputChanged()
     }
@@ -163,6 +172,7 @@ class SmoothVolumeController(private val context: Context) : KoinComponent {
             addAction(Constants.ACTION_BACKUP_RESTORED)
         })
         prefsApp.registerOnSharedPreferenceChangeListener(appPrefsListener)
+        settingsPrefs.registerOnSharedPreferenceChangeListener(settingsListener)
         routing.registerOnRoutingChangeListener(routingCallback)
         putBackStaleHold(false)
         refresh()
@@ -262,8 +272,13 @@ class SmoothVolumeController(private val context: Context) : KoinComponent {
 
     // ---- state -----------------------------------------------------------------
 
-    /** Works out whether to hold, and starts or stops holding to match. */
-    fun refresh() {
+    /**
+     * Works out whether to hold, and starts or stops holding to match. Listeners
+     * hear about it when holding starts or stops or the reason it is not
+     * holding changes, or always with [force].
+     */
+    fun refresh(force: Boolean = false) {
+        val before = blocked
         blocked = when {
             !enabled -> Blocked.OFF
             !modeAllows -> Blocked.MODE
@@ -276,7 +291,7 @@ class SmoothVolumeController(private val context: Context) : KoinComponent {
         val shouldHold = blocked == Blocked.NONE
         if (shouldHold && !active) startHolding()
         else if (!shouldHold && active) stopHolding()
-        else notifyListeners()
+        else if (refreshNeedsNotify(force, before, blocked)) notifyListeners()
     }
 
     private fun isModuleTooOld(): Boolean = moduleTooOld ?: run {
@@ -622,6 +637,13 @@ class SmoothVolumeController(private val context: Context) : KoinComponent {
     }
 
     companion object {
+        /**
+         * Whether a refresh that neither started nor stopped holding has anything to say. The
+         * card's line and the tile follow [blocked], and the level moves notify on their own.
+         */
+        internal fun refreshNeedsNotify(force: Boolean, before: Blocked, after: Blocked) =
+            force || before != after
+
         private const val STATE_PREFS = "smooth_volume_state"
         /** While holding: the index to put back, and the one held. */
         private const val KEY_PREVIOUS_INDEX = "previous_index"

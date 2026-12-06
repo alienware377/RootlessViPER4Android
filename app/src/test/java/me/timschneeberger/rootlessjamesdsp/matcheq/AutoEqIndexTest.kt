@@ -65,4 +65,30 @@ class AutoEqIndexTest {
         assertEquals("caf%C3%A9", AutoEqIndex.encodeSegment("caf\u00e9"))
         assertEquals("caf\u00e9 +", AutoEqIndex.percentDecode("caf%C3%A9%20+"))
     }
+
+    @Test
+    fun `finding in the text gives what finding in the parsed list gives`() {
+        val entries = AutoEqIndex.parse(text)
+        val queries = listOf(
+            "Acme One" to null, "Acme One" to "oratory1990", "Acme One" to "crinacle on GRAS 43AG-7",
+            "Acme One" to "nobody", "acme one" to null, "ACME ONE" to "ORATORY1990", "Zed [v2]" to null,
+            "Pair" to "crinacle on EARS + 711", "Nada by Somebody Buds (ANC on, warm)" to null,
+            "Missing" to null, "Nada" to null, "" to null,
+        )
+        for ((name, source) in queries)
+            assertEquals("$name / $source", AutoEqIndex.find(entries, name, source), AutoEqIndex.find(text, name, source))
+    }
+
+    @Test
+    fun `an exact name later in the list beats a looser one earlier`() {
+        val t = "- [acme one](./a/over-ear/x) by s\n- [Acme One](./b/over-ear/y) by s\n"
+        assertEquals("b/over-ear/y", AutoEqIndex.find(t, "Acme One", "s")!!.path)
+        assertEquals("a/over-ear/x", AutoEqIndex.find(t, "ACME ONE", "s")!!.path)
+    }
+
+    @Test
+    fun `text without percent signs decodes to itself`() {
+        assertEquals("a/b c+d", AutoEqIndex.percentDecode("a/b c+d"))
+        assertNull(AutoEqIndex.percentDecode("bad%zz"))
+    }
 }
