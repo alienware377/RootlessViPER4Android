@@ -90,41 +90,61 @@ object Cache {
     fun cleanupNow(context: Context) {
         thread {
             cleanup(
-                context,
-                Pair(RELEASE_DIR, Duration.ZERO),
-                Pair(TEMP_DIR, Duration.ZERO)
+                context.cacheDir,
+                aged = listOf(Pair(RELEASE_DIR, Duration.ZERO), Pair(TEMP_DIR, Duration.ZERO)),
             )
         }
     }
 
+    /**
+     * Call once from the application's onCreate. The leftovers are removed
+     * right here, before any preset load, restore or save can start: they are
+     * one stat call when absent, and doing it on a thread would let it delete
+     * the folder a load had just extracted into. The aged folders go on a thread.
+     */
     fun cleanup(context: Context) {
+        removeLeftovers(context.cacheDir)
         thread {
             cleanup(
-                context,
-                Pair(RELEASE_DIR, 24.hours),
-                Pair(TEMP_DIR, 1.hours)
+                context.cacheDir,
+                aged = listOf(Pair(RELEASE_DIR, 24.hours), Pair(TEMP_DIR, 1.hours)),
             )
         }
     }
 
-    private fun cleanup(context: Context, vararg dirHours: Pair<String, Duration>) {
+    /**
+     * Folders and files that preset loads, backup restores and preset saves
+     * extract into and delete again when they finish. Only a crashed run leaves
+     * one behind, and the extraction does not clear a folder that has files in
+     * it, so a stale one would mix into the next load.
+     *
+     * Every other entry in the cache folder is left alone: the squig, matcheq
+     * and github caches are meant to survive restarts, and the log is written
+     * from the moment the app starts.
+     */
+    internal val LEFTOVERS = listOf("preset", "preset_layout", "restore", "liveprog", "metadata")
+
+    internal fun removeLeftovers(cacheDir: File) {
+        LEFTOVERS.forEach { name ->
+            val file = File(cacheDir, name)
+            if (file.exists()) file.deleteRecursively()
+        }
+    }
+
+    /** Ages out the [aged] folders by last use. */
+    internal fun cleanup(
+        cacheDir: File,
+        aged: List<Pair<String, Duration>>,
+        lastUsed: (File) -> Long? = ::accessedSeconds,
+        nowMs: Long = System.currentTimeMillis(),
+    ) {
         Timber.i("cleaning up")
 
-        val knownNames = dirHours.asSequence().map { it.first }.toSet()
-        val files = context.cacheDir.listFiles().orEmpty()
-        files.asSequence().filter { it.name !in knownNames }.forEach {
-            if (it.isDirectory) {
-                cleanupDir(it, Duration.ZERO)
-                it.delete()
-            } else {
-                it.delete()
-            }
-        }
-        dirHours.forEach { (name, duration) ->
-            val file = File(context.cacheDir, name)
+        aged.forEach { (name, duration) ->
+            val file = File(cacheDir, name)
             if (file.exists()) {
                 if (file.isDirectory) {
-                    cleanupDir(file, duration)
+                    cleanupDir(file, duration, lastUsed, nowMs)
                 } else {
                     file.delete()
                 }
@@ -132,20 +152,22 @@ object Cache {
         }
     }
 
-    private fun cleanupDir(dir: File, duration: Duration) {
+    private fun accessedSeconds(file: File): Long? = try {
+        Os.lstat(file.path).st_atime
+    } catch (e: Exception) {
+        null
+    }
+
+    private fun cleanupDir(dir: File, duration: Duration, lastUsed: (File) -> Long?, nowMs: Long) {
         dir.listFiles()?.forEach {
             val older = duration <= Duration.ZERO || run {
-                val olderThan = System.currentTimeMillis() / 1000L - duration.inWholeSeconds
-                try {
-                    val stat = Os.lstat(it.path)
-                    stat.st_atime < olderThan
-                } catch (e: Exception) {
-                    false
-                }
+                val olderThan = nowMs / 1000L - duration.inWholeSeconds
+                val used = lastUsed(it)
+                used != null && used < olderThan
             }
             if (older) {
                 if (it.isDirectory) {
-                    cleanupDir(it, duration)
+                    cleanupDir(it, duration, lastUsed, nowMs)
                     if (it.isDirectory) {
                         it.delete()
                     }
