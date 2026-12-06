@@ -45,6 +45,12 @@ object UpdateInstaller {
     private const val REMIND_MS = 3 * 3600_000L
 
     private val main by lazy { Handler(Looper.getMainLooper()) }
+    // While a screen is in front, remind every three hours.
+    private val reminder by lazy {
+        ForegroundTicker(10 * 60_000L, { r, ms -> main.postDelayed(r, ms) }, { r -> main.removeCallbacks(r) }) {
+            current?.get()?.let { checkReady(it, fresh = false) }
+        }
+    }
     @Volatile private var downloading = false
     @Volatile private var progress = 0
     private var label = ""
@@ -68,21 +74,18 @@ object UpdateInstaller {
                 if (downloading) showBar(a)
                 checkReady(a, fresh = !startChecked)
                 startChecked = true
+                reminder.onResumed()
             }
-            override fun onActivityPaused(a: Activity) { if (current?.get() === a) hideBar() }
+            override fun onActivityPaused(a: Activity) {
+                reminder.onPaused()
+                if (current?.get() === a) hideBar()
+            }
             override fun onActivityCreated(a: Activity, b: Bundle?) {}
             override fun onActivityStarted(a: Activity) {}
             override fun onActivityStopped(a: Activity) {}
             override fun onActivitySaveInstanceState(a: Activity, b: Bundle) {}
             override fun onActivityDestroyed(a: Activity) {}
         })
-        // While the app stays open, remind every three hours.
-        main.postDelayed(object : Runnable {
-            override fun run() {
-                current?.get()?.let { checkReady(it, fresh = false) }
-                main.postDelayed(this, 10 * 60_000L)
-            }
-        }, 10 * 60_000L)
     }
 
     /** Not the cache: Cache.cleanup empties every folder there it does not know at each start. */
