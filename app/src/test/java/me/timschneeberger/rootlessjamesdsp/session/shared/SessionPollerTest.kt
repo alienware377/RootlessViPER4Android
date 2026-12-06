@@ -350,4 +350,60 @@ class SessionPollerTest {
         assertEquals(listOf(4), fresh.handled)
         assertEquals(1, old.reads)
     }
+
+    // ---- a loop that is turned off or changed while it is reading ----
+
+    @Test
+    fun turningTheLoopOffMidReadStillAnswersARequestThatCameInMeanwhile() {
+        val r = Rig()
+        r.state = 1
+        r.poller.setContinuous(3000)
+        r.scheduler.runCurrent()          // the loop's read has started and is not finished
+        r.state = 2
+        r.poller.pollOnce(false)          // sees the lock held and leaves the answer to the holder
+        r.scheduler.runCurrent()
+        r.poller.setContinuous(null)
+        r.settle()
+        assertEquals(listOf(1, 2), r.handled)
+        r.advance(30_000)
+        assertEquals("the loop is off", 2, r.reads)
+    }
+
+    @Test
+    fun aReadThatWasUnderWayWhenTheLoopStoppedIsStillHandled() {
+        val r = Rig()
+        r.state = 7
+        r.poller.setContinuous(3000)
+        r.scheduler.runCurrent()
+        r.poller.setContinuous(null)
+        r.settle()
+        assertEquals(listOf(7), r.handled)
+    }
+
+    @Test
+    fun changingTheIntervalMidReadKeepsEarlierRequestsAnswered() {
+        val r = Rig()
+        r.poller.setContinuous(3000)
+        r.scheduler.runCurrent()
+        r.state = 5
+        r.poller.pollOnce(false)
+        r.scheduler.runCurrent()
+        r.poller.setContinuous(1000)
+        r.advance(100)
+        assertEquals(5, r.handled.last())
+        r.poller.destroy()
+    }
+
+    @Test
+    fun anEventWhileTheLoopReadIsCancelledStillGetsItsPoll() {
+        val r = Rig()
+        r.poller.setContinuous(3000)
+        r.scheduler.runCurrent()
+        r.state = 4
+        r.poller.requestPoll()
+        r.scheduler.runCurrent()
+        r.poller.setContinuous(null)
+        r.advance(2000)
+        assertEquals(4, r.handled.last())
+    }
 }

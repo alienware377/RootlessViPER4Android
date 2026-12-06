@@ -2,6 +2,7 @@ package me.timschneeberger.rootlessjamesdsp.session.shared
 
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
@@ -99,7 +100,11 @@ internal class SessionPoller<D>(
         continuousIntervalMs = intervalMs
         continuousJob = scope.launch {
             while (isActive) {
-                poll()
+                // Turning the loop off or changing its interval must not drop a read that is
+                // already under way, or the requests that arrived meanwhile would go unanswered
+                // (the poll holding the lock is the one that answers them). The cancel takes
+                // effect in the delay after the poll.
+                withContext(NonCancellable) { poll() }
                 delay(intervalMs)
             }
         }
@@ -118,11 +123,14 @@ internal class SessionPoller<D>(
 
         mutex.withLock {
             do {
-                explicitSeen = explicitRequests
-                eventSeen = eventRequests
+                val explicitAtStart = explicitRequests
+                val eventsAtStart = eventRequests
                 val result = withContext(readContext) { read() }
                 if (destroyed) return
                 handle(result)
+                // Only now are the requests up to the start of this read answered.
+                explicitSeen = explicitAtStart
+                eventSeen = eventsAtStart
             } while (explicitRequests > explicitSeen && !destroyed)
         }
     }
