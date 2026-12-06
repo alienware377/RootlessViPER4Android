@@ -35,6 +35,10 @@ class BackupManager(private val context: Context): KoinComponent {
     /**
      * Create backup file from database
      *
+     * An automatic backup is skipped when nothing it would hold has changed
+     * since the last one, and the older ones are only cleared out once the new
+     * one is written.
+     *
      * @param uri path of Uri
      * @param isAutoBackup backup called from scheduled backup job
      */
@@ -43,26 +47,32 @@ class BackupManager(private val context: Context): KoinComponent {
 
         var file: UniFile? = null
         try {
-            file = (if (isAutoBackup) {
-                        // Get dir of file and create
-                        var dir = UniFile.fromUri(context, uri)
-                        dir = dir.createDirectory("automatic")
+            val deviceProfiles = preferences.get<Boolean>(R.string.key_device_profiles_enable)
+            val sources = backupSources(deviceProfiles)
 
-                        // Delete older backups
-                        val numberOfBackups = preferences.get<String>(R.string.key_backup_maximum).toIntOrNull() ?: 2
-                        val backupRegex = Regex("""jamesdsp_backup_\d+-\d+-\d+_\d+-\d+.tar.gz""")
-                        dir.listFiles { _, filename -> backupRegex.matches(filename) }
-                            .orEmpty()
-                            .sortedByDescending { it.name }
-                            .drop(numberOfBackups - 1)
-                            .forEach { it.delete() }
+            var autoDir: UniFile? = null
+            var fingerprint: String? = null
+            if (isAutoBackup) {
+                fingerprint = BackupFingerprint.of(
+                    sources,
+                    listOf(BuildConfig.VERSION_CODE.toString(), BuildConfig.FLAVOR, deviceProfiles.toString())
+                )
+                // Get dir of file and create
+                autoDir = UniFile.fromUri(context, uri).createDirectory("automatic")
+                    ?: throw Exception("Couldn't create backup folder")
 
-                        // Create new file to place backup
-                        dir.createFile(getBackupFilename())
-                    } else {
-                        UniFile.fromUri(context, uri)
-                    })
-                ?: throw Exception("Couldn't create backup file")
+                runCatching { unchangedBackup(autoDir, uri, fingerprint) }.getOrNull()?.let { last ->
+                    Timber.d("Automatic backup skipped: nothing changed since ${last.name}")
+                    trimBackups(autoDir, last.name)
+                    return last.uri.toString()
+                }
+
+                // Create new file to place backup
+                file = autoDir.createFile(getBackupFilename())
+            } else {
+                file = UniFile.fromUri(context, uri)
+            }
+            file ?: throw Exception("Couldn't create backup file")
 
             if (!file.isFile) {
                 throw IllegalStateException("Failed to get handle on file")
@@ -73,38 +83,92 @@ class BackupManager(private val context: Context): KoinComponent {
                     META_MIN_VERSION_CODE to BuildConfig.VERSION_CODE.toString(),
                     META_FLAVOR to BuildConfig.FLAVOR,
                     META_IS_BACKUP to true.toString(),
-                    META_HAS_DEVICE_PROFILES to false.toString()
+                    META_HAS_DEVICE_PROFILES to deviceProfiles.toString()
                 )
 
-                File(context.applicationInfo.dataDir + "/shared_prefs")
-                    .listFiles()
-                    ?.filter { it.name.startsWith("dsp_") || it.name == FILE_EFFECT_LAYOUT || it.name == FILE_LIBRARY_SOURCES }
-                    ?.filter { it.extension == "xml" }
-                    ?.forEach { c.add(it, "shared_prefs/${it.name}") }
-
-                if(preferences.get<Boolean>(R.string.key_device_profiles_enable)) {
-                    c.metadata[META_HAS_DEVICE_PROFILES] = true.toString()
-                    File(context.applicationInfo.dataDir + "/files/profiles").let { root ->
-                        root
-                            .walkTopDown()
-                            .forEach { c.add(it, "profiles/${it.toRelativeString(root)}") }
-                    }
-                }
-
-                FileLibraryPreference.types.entries.forEach { entry ->
-                    File(context.getExternalFilesDir(null), "/${entry.key}")
-                        .listFiles()
-                        ?.filter { FileLibraryPreference.matchesType(entry.key, it.name) }
-                        ?.forEach { c.add(it, "${entry.key}/${it.name}") }
-                }
+                sources.forEach { c.add(it.file, it.entryPath) }
             }
 
+            if (autoDir != null && fingerprint != null) {
+                rememberBackup(uri, fingerprint, file)
+                trimBackups(autoDir, file.name)
+            }
 
             return file.uri.toString()
         } catch (e: Exception) {
             Timber.e(e)
             file?.delete()
             throw e
+        }
+    }
+
+    /** Every file a backup holds, with the name it has inside the archive. */
+    private fun backupSources(deviceProfiles: Boolean): List<BackupFingerprint.Source> {
+        val out = mutableListOf<BackupFingerprint.Source>()
+
+        File(context.applicationInfo.dataDir + "/shared_prefs")
+            .listFiles()
+            ?.filter { it.name.startsWith("dsp_") || it.name == FILE_EFFECT_LAYOUT || it.name == FILE_LIBRARY_SOURCES }
+            ?.filter { it.extension == "xml" }
+            ?.forEach { out.add(BackupFingerprint.Source("shared_prefs/${it.name}", it)) }
+
+        if (deviceProfiles) {
+            File(context.applicationInfo.dataDir + "/files/profiles").let { root ->
+                root
+                    .walkTopDown()
+                    .filter { it.isFile }
+                    .forEach { out.add(BackupFingerprint.Source("profiles/${it.toRelativeString(root)}", it)) }
+            }
+        }
+
+        FileLibraryPreference.types.entries.forEach { entry ->
+            File(context.getExternalFilesDir(null), "/${entry.key}")
+                .listFiles()
+                ?.filter { FileLibraryPreference.matchesType(entry.key, it.name) }
+                ?.forEach { out.add(BackupFingerprint.Source("${entry.key}/${it.name}", it)) }
+        }
+        return out
+    }
+
+    private val stateFile get() = context.getSharedPreferences(STATE_PREFS, Context.MODE_PRIVATE)
+
+    /**
+     * The newest automatic backup, when it is the one written for exactly
+     * what is there now and is still whole; null if a new one is due.
+     */
+    private fun unchangedBackup(dir: UniFile, location: Uri, fingerprint: String): UniFile? {
+        val state = stateFile
+        if (state.getString(STATE_FINGERPRINT, null) != fingerprint) return null
+        if (state.getString(STATE_LOCATION, null) != location.toString()) return null
+        val name = state.getString(STATE_NAME, null) ?: return null
+        val size = state.getLong(STATE_SIZE, -1L)
+        if (size <= 0L) return null
+
+        val newest = dir.listFiles { _, filename -> backupRegex.matches(filename) }
+            .orEmpty()
+            .maxByOrNull { it.name.orEmpty() }
+        return newest?.takeIf { it.name == name && it.length() == size }
+    }
+
+    private fun rememberBackup(location: Uri, fingerprint: String, written: UniFile) {
+        stateFile.edit()
+            .putString(STATE_FINGERPRINT, fingerprint)
+            .putString(STATE_LOCATION, location.toString())
+            .putString(STATE_NAME, written.name)
+            .putLong(STATE_SIZE, written.length())
+            .apply()
+    }
+
+    /** Keeps as many of the newest backups as the setting allows; the one just written always stays. */
+    private fun trimBackups(dir: UniFile, justWritten: String?) {
+        try {
+            val keep = preferences.get<String>(R.string.key_backup_maximum).toIntOrNull() ?: 2
+            val backups = dir.listFiles { _, filename -> backupRegex.matches(filename) }.orEmpty()
+            val remove = BackupFingerprint.expired(backups.mapNotNull { it.name }, keep, justWritten).toSet()
+            backups.filter { it.name in remove }.forEach { it.delete() }
+        } catch (e: Exception) {
+            // The new backup is good; an old one left behind is the lesser problem
+            Timber.w(e, "Could not clear older backups")
         }
     }
 
@@ -177,6 +241,13 @@ class BackupManager(private val context: Context): KoinComponent {
     }
 
     companion object {
+        private val backupRegex = Regex("""jamesdsp_backup_\d+-\d+-\d+_\d+-\d+.tar.gz""")
+        private const val STATE_PREFS = "backup_state"
+        private const val STATE_FINGERPRINT = "auto_fingerprint"
+        private const val STATE_LOCATION = "auto_location"
+        private const val STATE_NAME = "auto_name"
+        private const val STATE_SIZE = "auto_size"
+
         private const val META_MIN_VERSION_CODE = "min_version_code"
         private const val META_FLAVOR = "flavor"
         private const val META_HAS_DEVICE_PROFILES = "has_device_profiles"
