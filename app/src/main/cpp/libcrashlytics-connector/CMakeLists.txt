@@ -20,6 +20,12 @@ find_library( # Sets the name of the path variable.
         # you want CMake to locate.
         log)
 
+# The F-Droid build passes NO_CRASHLYTICS to CMake. The sources test it as a
+# macro, so it has to reach the compiler.
+if(NO_CRASHLYTICS)
+    target_compile_definitions(crashlytics-connector PUBLIC NO_CRASHLYTICS)
+endif()
+
 target_link_libraries( # Specifies the target library.
         crashlytics-connector
 

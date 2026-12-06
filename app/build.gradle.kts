@@ -123,7 +123,11 @@ android {
         create("fdroid") {
             dimension = "dependencies"
             buildConfigField("boolean", "FOSS_ONLY", "true")
-            android.defaultConfig.externalNativeBuild.cmake.arguments += "-DNO_CRASHLYTICS=1"
+            externalNativeBuild {
+                cmake {
+                    arguments("-DNO_CRASHLYTICS=1")
+                }
+            }
         }
         create("full") {
             dimension = "dependencies"
