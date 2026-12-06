@@ -209,9 +209,35 @@ static double loudFirstOrderDb(double g, double freq, double fs)
 	return 10.0 * log10(t * t / (1.0 + t * t));
 }
 
+/* What a design reads of the effect's state: the settings and the volume. Taken
+   under the lock, so the design itself can run without it. */
+typedef struct
+{
+	int mode, subsonic, subOrder;
+	float refLevel, refOffset, strength;
+	float lsFreq, lsSlope, lsRatio, hsFreq, hsSlope, hsRatio, basePhon;
+	float subFreq, subQ, volumeDb;
+} LoudSettings;
+
+// A finished design: every section's parameters, the first-order stage and the overall gain.
+typedef struct
+{
+	double p[LOUD_SECTIONS][3], fo[2], pre;
+} LoudDesign;
+
+static void loudTake(const LoudnessCorrection *lc, LoudSettings *s)
+{
+	s->mode = lc->mode; s->subsonic = lc->subsonic; s->subOrder = lc->subOrder;
+	s->refLevel = lc->refLevel; s->refOffset = lc->refOffset; s->strength = lc->strength;
+	s->lsFreq = lc->lsFreq; s->lsSlope = lc->lsSlope; s->lsRatio = lc->lsRatio;
+	s->hsFreq = lc->hsFreq; s->hsSlope = lc->hsSlope; s->hsRatio = lc->hsRatio;
+	s->basePhon = lc->basePhon;
+	s->subFreq = lc->subFreq; s->subQ = lc->subQ; s->volumeDb = lc->volumeDb;
+}
+
 // Works out the two shelf gains, and returns the cut in dB EqualizerAPO puts
 // ahead of them.
-static double loudDesignClassic(const LoudnessCorrection *lc, double volDiff, double att,
+static double loudDesignClassic(const LoudSettings *lc, double volDiff, double att,
 	double *lowDb, double *highDb)
 {
 	const double r = lc->lsRatio * 0.01;
@@ -269,7 +295,7 @@ static void loudSolve(double a[LOUD_ISO_BANDS][LOUD_ISO_BANDS], double *b)
 }
 
 // Works out the 29 band gains in dB; tw holds each centre prewarped.
-static void loudDesignIso(const LoudnessCorrection *lc, double volDiff, double att, double fs,
+static void loudDesignIso(const LoudSettings *lc, double volDiff, double att, double fs,
 	const double *tw, double *gains)
 {
 	double refPhon = lc->basePhon, curPhon = lc->basePhon - volDiff;
@@ -340,7 +366,7 @@ static void loudDesignIso(const LoudnessCorrection *lc, double volDiff, double a
 
 /* Designs every section, p, and the first-order stage, fo, from the kept
    settings and volume at fs, and returns the overall gain in dB. */
-static double loudDesign(const LoudnessCorrection *lc, double fs, double (*p)[3], double fo[2])
+static double loudDesign(const LoudSettings *lc, double fs, double (*p)[3], double fo[2])
 {
 	// The subsonic filter: a one-pole for odd orders, then the second-order
 	// sections, all at its frequency and flat while it is off.
@@ -483,15 +509,20 @@ static void loudSegment(LoudnessCorrection *lc)
 	lc->segLeft = len;
 }
 
+static double loudRate(const JamesDSPLib *jdsp)
+{
+	return jdsp->fs > 0.0f ? jdsp->fs : 48000.0;
+}
+
 // Under the lock. With glide set and the effect running, it moves there over
 // LOUD_GLIDE_MS; otherwise it is there at once.
-static void loudInstall(JamesDSPLib *jdsp, int glide)
+static void loudInstallDesign(JamesDSPLib *jdsp, const LoudDesign *design, double fs, int glide)
 {
 	LoudnessCorrection *lc = &jdsp->loudness;
-	const double fs = jdsp->fs > 0.0f ? jdsp->fs : 48000.0;
 	lc->fs = (float)fs;
-	double p[LOUD_SECTIONS][3], fo[2];
-	const double pre = loudDesign(lc, fs, p, fo);
+	const double (*p)[3] = (const double (*)[3])design->p;
+	const double *fo = design->fo;
+	const double pre = design->pre;
 	const int len = (int)(LOUD_GLIDE_MS * 0.001 * fs);
 	glide = glide && jdsp->loudnessEnabled && len > 0;
 	if (glide)
@@ -530,6 +561,19 @@ static void loudInstall(JamesDSPLib *jdsp, int glide)
 	}
 }
 
+// Under the lock: designs and installs in one go.
+static void loudInstall(JamesDSPLib *jdsp, int glide)
+{
+	LoudnessCorrection *lc = &jdsp->loudness;
+	const double fs = loudRate(jdsp);
+	LoudSettings settings;
+	LoudDesign design;
+	loudTake(lc, &settings);
+	design.pre = loudDesign(&settings, fs, design.p, design.fo);
+	++lc->designGen;
+	loudInstallDesign(jdsp, &design, fs, glide);
+}
+
 void LoudnessSetParam(JamesDSPLib *jdsp, int mode, float refLevelDb, float refOffsetDb,
 	float strengthPct, float bassHz, float bassSlope, float bassPct,
 	float trebleHz, float trebleSlope, float treblePct, float phon,
@@ -566,11 +610,29 @@ void LoudnessSetVolume(JamesDSPLib *jdsp, float volumeDb)
 	jdsp_lock(jdsp);
 	LoudnessCorrection *lc = &jdsp->loudness;
 	const float v = loudHold(volumeDb, -100.0f, 0.0f);
-	if (v != lc->volumeDb)
+	if (v == lc->volumeDb)
 	{
-		lc->volumeDb = v;
-		loudInstall(jdsp, 1);
+		jdsp_unlock(jdsp);
+		return;
 	}
+	lc->volumeDb = v;
+	LoudSettings settings;
+	loudTake(lc, &settings);
+	const double fs = loudRate(jdsp);
+	const unsigned gen = ++lc->designGen;
+	jdsp_unlock(jdsp);
+
+	// The design is a few thousand transcendentals: worked out here so the
+	// audio thread, which waits on the lock, is not held up by it.
+	LoudDesign design;
+	design.pre = loudDesign(&settings, fs, design.p, design.fo);
+
+	jdsp_lock(jdsp);
+	// Anything that designed in the meantime (other settings, a new rate, a
+	// newer volume) already used this volume or a later one, so this design
+	// is out of date and must not replace it.
+	if (lc->designGen == gen)
+		loudInstallDesign(jdsp, &design, fs, 1);
 	jdsp_unlock(jdsp);
 }
 

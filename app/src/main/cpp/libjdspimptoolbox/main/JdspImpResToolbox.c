@@ -644,8 +644,8 @@ JNIEXPORT jint JNICALL Java_me_timschneeberger_rootlessjamesdsp_interop_JdspImpR
 	jfloat *javaResponsePtr = (jfloat*) (*env)->GetFloatArrayElements(env, response, 0);
 	memcpy(freq + 1, javaFreqPtr, NUMPTS * sizeof(double));
 	memcpy(gain + 1, javaGainPtr, NUMPTS * sizeof(double));
-	(*env)->ReleaseDoubleArrayElements(env, jfreq, javaFreqPtr, 0);
-	(*env)->ReleaseDoubleArrayElements(env, jgain, javaGainPtr, 0);
+	(*env)->ReleaseDoubleArrayElements(env, jfreq, javaFreqPtr, JNI_ABORT);
+	(*env)->ReleaseDoubleArrayElements(env, jgain, javaGainPtr, JNI_ABORT);
 	freq[0] = 0.0;
 	gain[0] = gain[1];
 	freq[NUMPTS + 1] = 24000.0;
@@ -665,8 +665,9 @@ JNIEXPORT jint JNICALL Java_me_timschneeberger_rootlessjamesdsp_interop_JdspImpR
 	{
 		javaResponsePtr[i] = (float)getValueAt(&lerpPtr->cb, javadispFreqPtr[i]);
 	}
-	(*env)->ReleaseDoubleArrayElements(env, dispFreq, javadispFreqPtr, 0);
-	(*env)->SetFloatArrayRegion(env, response, 0, queryPts, javaResponsePtr);
+	(*env)->ReleaseDoubleArrayElements(env, dispFreq, javadispFreqPtr, JNI_ABORT);
+	// Release copies the curve back and frees the buffer; the Get above made it.
+	(*env)->ReleaseFloatArrayElements(env, response, javaResponsePtr, 0);
 	return 0;
 }
 
@@ -682,8 +683,8 @@ JNIEXPORT void JNICALL Java_me_timschneeberger_rootlessjamesdsp_interop_JdspImpR
 
     memcpy(freqComp + 1, javaFreqPtr, NUMPTS_DRS * sizeof(double));
     memcpy(gainComp + 1, javaGainPtr, NUMPTS_DRS * sizeof(double));
-    (*env)->ReleaseDoubleArrayElements(env, jfreq, javaFreqPtr, 0);
-    (*env)->ReleaseDoubleArrayElements(env, jgain, javaGainPtr, 0);
+    (*env)->ReleaseDoubleArrayElements(env, jfreq, javaFreqPtr, JNI_ABORT);
+    (*env)->ReleaseDoubleArrayElements(env, jgain, javaGainPtr, JNI_ABORT);
 
     freqComp[0] = 0.0;
     gainComp[0] = gainComp[1];
@@ -694,8 +695,8 @@ JNIEXPORT void JNICALL Java_me_timschneeberger_rootlessjamesdsp_interop_JdspImpR
     for (int i = 0; i < queryPts; i++)
         javaResponsePtr[i] = (float)getValueAt(&lerpPtr->cb, javadispFreqPtr[i]);
 
-    (*env)->ReleaseDoubleArrayElements(env, dispFreq, javadispFreqPtr, 0);
-    (*env)->SetFloatArrayRegion(env, response, 0, queryPts, javaResponsePtr);
+    (*env)->ReleaseDoubleArrayElements(env, dispFreq, javadispFreqPtr, JNI_ABORT);
+    (*env)->ReleaseFloatArrayElements(env, response, javaResponsePtr, 0);
 }
 
 JNIEXPORT void JNICALL Java_me_timschneeberger_rootlessjamesdsp_interop_JdspImpResToolbox_ComputeIIREqualizerCplx(JNIEnv *env, jobject obj, jint srate, jint order, jdoubleArray jfreq, jdoubleArray jgain, jint nPts, jdoubleArray jdispFreq, jdoubleArray jcplxRe, jdoubleArray jcplxIm)
@@ -724,11 +725,11 @@ JNIEXPORT void JNICALL Java_me_timschneeberger_rootlessjamesdsp_interop_JdspImpR
         HSHOResponse(48000.0, designFreq, (unsigned int)order, dB, overallGain, nPts, dispFreq, cplxRe, cplxIm);
     }
 
-    (*env)->SetDoubleArrayRegion(env, jcplxRe, 0, nPts, cplxRe);
-    (*env)->SetDoubleArrayRegion(env, jcplxIm, 0, nPts, cplxIm);
-    (*env)->ReleaseDoubleArrayElements(env, jfreq, freqs, 0);
-    (*env)->ReleaseDoubleArrayElements(env, jgain, gains, 0);
-    (*env)->ReleaseDoubleArrayElements(env, jdispFreq, dispFreq, 0);
+    (*env)->ReleaseDoubleArrayElements(env, jcplxRe, cplxRe, 0);
+    (*env)->ReleaseDoubleArrayElements(env, jcplxIm, cplxIm, 0);
+    (*env)->ReleaseDoubleArrayElements(env, jfreq, freqs, JNI_ABORT);
+    (*env)->ReleaseDoubleArrayElements(env, jgain, gains, JNI_ABORT);
+    (*env)->ReleaseDoubleArrayElements(env, jdispFreq, dispFreq, JNI_ABORT);
 }
 
 JNIEXPORT void JNICALL Java_me_timschneeberger_rootlessjamesdsp_interop_JdspImpResToolbox_ComputeIIREqualizerResponse(JNIEnv *env, jobject obj, jint nPts, jdoubleArray jcplxRe, jdoubleArray jcplxIm, jfloatArray jresponse)
@@ -739,9 +740,9 @@ JNIEXPORT void JNICALL Java_me_timschneeberger_rootlessjamesdsp_interop_JdspImpR
     for(int i = 0; i < nPts; i++) {
         response[i] = 20.0f * log10f(hypot(cplxRe[i], cplxIm[i]));
     }
-    (*env)->SetFloatArrayRegion(env, jresponse, 0, nPts, response);
-    (*env)->ReleaseDoubleArrayElements(env, jcplxRe, cplxRe, 0);
-    (*env)->ReleaseDoubleArrayElements(env, jcplxIm, cplxIm, 0);
+    (*env)->ReleaseFloatArrayElements(env, jresponse, response, 0);
+    (*env)->ReleaseDoubleArrayElements(env, jcplxRe, cplxRe, JNI_ABORT);
+    (*env)->ReleaseDoubleArrayElements(env, jcplxIm, cplxIm, JNI_ABORT);
 }
 
 /* Resamples count short responses of frames samples each, one by one, with the

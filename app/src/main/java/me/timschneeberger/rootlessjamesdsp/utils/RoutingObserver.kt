@@ -226,6 +226,14 @@ class RoutingObserver(val context: Context) : MediaRouter.Callback(), KoinCompon
             }
 
 
+        // Same output, same device: the route callbacks build a new instance for every event,
+        // and currentDevice only tells listeners when the output really changed.
+        override fun equals(other: Any?): Boolean =
+            this === other || (other is Device && group == other.group &&
+                address == other.address && productName == other.productName)
+
+        override fun hashCode(): Int = 31 * (31 * group.hashCode() + address.hashCode()) + productName.hashCode()
+
         override fun toString() = "Device(id=$id, group=$group, name='$name', productName='$productName', address='$address')"
         private fun hasProductName(): Boolean {
             // Special case: you can connect two phones of the same model name via bluetooth

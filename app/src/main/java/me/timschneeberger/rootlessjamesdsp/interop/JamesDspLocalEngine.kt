@@ -15,8 +15,7 @@ import me.timschneeberger.rootlessjamesdsp.voiceisolation.VoiceIsolationSettings
 import me.timschneeberger.rootlessjamesdsp.voiceisolation.VoiceIsolationStatus
 import me.timschneeberger.rootlessjamesdsp.voiceisolation.VoiceStatsLog
 import timber.log.Timber
-import java.util.Timer
-import kotlin.concurrent.schedule
+import kotlin.concurrent.thread
 
 class JamesDspLocalEngine(context: Context, callbacks: JamesDspWrapper.JamesDspCallbacks? = null) : JamesDspBaseEngine(context, callbacks) {
     var handle: JamesDspHandle = JamesDspWrapper.alloc(callbacks ?: DummyCallbacks())
@@ -56,8 +55,10 @@ class JamesDspLocalEngine(context: Context, callbacks: JamesDspWrapper.JamesDspC
         // Free only once no sync is still inside the engine; a long impulse
         // response load or Liveprog compile could otherwise return into a freed
         // engine. The 100 ms covers a process call that started before the
-        // handle was cleared.
-        Timer().schedule(100) {
+        // handle was cleared. A thread of its own, gone when the work is done:
+        // a Timer would stay behind, idle, until it is collected.
+        thread(name = "EngineFree") {
+            Thread.sleep(100)
             cancelAndAwaitSyncs()
             // A sync that was already running may have started the stage again, and said so.
             if (stopVoiceIsolation())

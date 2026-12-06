@@ -85,6 +85,10 @@ object MediaVolume {
         return usablePlatformDb(platformDb(), index, max) ?: indexToDb(index, min(), max)
     }
 
+    /** Whether a notice from smooth volume can have moved the heard level, given what it said last and now. */
+    internal fun needsReport(followingSmooth: Boolean, heardDb: Double?): Boolean =
+        followingSmooth || heardDb != null
+
     /** The current media volume in dB, 0 when it cannot be read. */
     fun currentDb(context: Context): Double {
         val am = context.getSystemService<AudioManager>() ?: return 0.0
@@ -149,8 +153,15 @@ object MediaVolume {
     class Tracker(private val context: Context, private val onChange: (Double) -> Unit) {
         private var last = Double.NaN
         private var registered = false
+        /** The last level came from smooth volume rather than the platform. */
+        private var followingSmooth = false
         private val smoothVolume = smoothVolume()
-        private val smoothVolumeListener = SmoothVolumeController.Listener { if (registered) report() }
+        // Smooth volume says something whenever its card or tile changes. Only a level that
+        // moves, or one that was following it and has stopped, changes what is heard; asking
+        // the platform for the volume (several binder calls) on every other notice is waste.
+        private val smoothVolumeListener = SmoothVolumeController.Listener {
+            if (registered && needsReport(followingSmooth, smoothVolume?.heardDb)) report()
+        }
 
         private val receiver = object : BroadcastReceiver() {
             override fun onReceive(ctx: Context, intent: Intent) {
@@ -163,7 +174,9 @@ object MediaVolume {
 
         /** Reads the volume again and passes it on if it moved. */
         fun report() {
-            val db = listeningDb(context)
+            val smooth = smoothVolumeDb()
+            followingSmooth = smooth != null
+            val db = smooth ?: currentDb(context)
             if (db != last) {
                 last = db
                 onChange(db)
