@@ -45,6 +45,36 @@ void CrossfeedProcessTwoStageFFTConvolver2x4x2(JamesDSPLib *jdsp, size_t n)
 {
 	TwoStageFFTConvolver2x4x2Process(jdsp->advXF.convLong_T_S, jdsp->tmpBuffer[0], jdsp->tmpBuffer[1], jdsp->tmpBuffer[0], jdsp->tmpBuffer[1], (unsigned int)n);
 }
+/* The three short HRTF convolvers, built for the plain-convolver partition.
+   Called with the lock held. */
+static void crossfeedBuildShort(JamesDSPLib *jdsp)
+{
+	for (int i = 0; i < 3; i++)
+	{
+		if (jdsp->advXF.conv[i])
+		{
+			FFTConvolver2x4x2Free(jdsp->advXF.conv[i]);
+			free(jdsp->advXF.conv[i]);
+		}
+		jdsp->advXF.conv[i] = (FFTConvolver2x4x2 *)malloc(sizeof(FFTConvolver2x4x2));
+		FFTConvolver2x4x2Init(jdsp->advXF.conv[i]);
+		FFTConvolver2x4x2LoadImpulseResponse(jdsp->advXF.conv[i], jdsp->convBlock, jdsp->blobsCh1[i], jdsp->blobsCh2[i], jdsp->blobsCh3[i], jdsp->blobsCh4[i], jdsp->blobsResampledLen);
+	}
+}
+static int crossfeedShortStale(JamesDSPLib *jdsp)
+{
+	return jdsp->advXF.conv[0] && jdsp->advXF.conv[0]->_blockSize != upper_power_of_two(jdsp->convBlock);
+}
+/* The callback size changed. The short convolvers follow it while they are in
+   use; otherwise they are left and the next enable or mode change rebuilds
+   them. The long one belongs to the benchmark's partition choice and stays. */
+void CrossfeedRepartition(JamesDSPLib *jdsp)
+{
+	jdsp_lock(jdsp);
+	if (jdsp->crossfeedEnabled && jdsp->advXF.mode >= 2 && jdsp->advXF.mode < 5 && crossfeedShortStale(jdsp))
+		crossfeedBuildShort(jdsp);
+	jdsp_unlock(jdsp);
+}
 void CrossfeedEnable(JamesDSPLib *jdsp, char enable)
 {
     jdsp_lock(jdsp);
@@ -55,15 +85,7 @@ void CrossfeedEnable(JamesDSPLib *jdsp, char enable)
 	if (jdsp->crossfeedForceRefresh || !jdsp->advXF.conv[0] || !jdsp->advXF.conv[1] || !jdsp->advXF.conv[2] || (!jdsp->advXF.convLong_S_S && !jdsp->advXF.convLong_T_S))
 	{
 		CrossfeedDestructor(jdsp);
-		jdsp->advXF.conv[0] = (FFTConvolver2x4x2 *)malloc(sizeof(FFTConvolver2x4x2));
-		FFTConvolver2x4x2Init(jdsp->advXF.conv[0]);
-		FFTConvolver2x4x2LoadImpulseResponse(jdsp->advXF.conv[0], (unsigned int)jdsp->blockSize, jdsp->blobsCh1[0], jdsp->blobsCh2[0], jdsp->blobsCh3[0], jdsp->blobsCh4[0], jdsp->blobsResampledLen);
-		jdsp->advXF.conv[1] = (FFTConvolver2x4x2 *)malloc(sizeof(FFTConvolver2x4x2));
-		FFTConvolver2x4x2Init(jdsp->advXF.conv[1]);
-		FFTConvolver2x4x2LoadImpulseResponse(jdsp->advXF.conv[1], (unsigned int)jdsp->blockSize, jdsp->blobsCh1[1], jdsp->blobsCh2[1], jdsp->blobsCh3[1], jdsp->blobsCh4[1], jdsp->blobsResampledLen);
-		jdsp->advXF.conv[2] = (FFTConvolver2x4x2 *)malloc(sizeof(FFTConvolver2x4x2));
-		FFTConvolver2x4x2Init(jdsp->advXF.conv[2]);
-		FFTConvolver2x4x2LoadImpulseResponse(jdsp->advXF.conv[2], (unsigned int)jdsp->blockSize, jdsp->blobsCh1[2], jdsp->blobsCh2[2], jdsp->blobsCh3[2], jdsp->blobsCh4[2], jdsp->blobsResampledLen);
+		crossfeedBuildShort(jdsp);
 		unsigned int seg2Len = 0;
 		if (selectConvPartitions(jdsp, jdsp->frameLenSVirResampled, &seg2Len) == 1)
 		{
@@ -82,6 +104,8 @@ void CrossfeedEnable(JamesDSPLib *jdsp, char enable)
 		}
 		jdsp->crossfeedForceRefresh = 0;
 	}
+	else if (crossfeedShortStale(jdsp))
+		crossfeedBuildShort(jdsp);
 	if (jdsp->advXF.mode < 2)
 	{
 		memset(&jdsp->advXF.bs2b, 0, sizeof(jdsp->advXF.bs2b));
@@ -114,6 +138,8 @@ void CrossfeedChangeMode(JamesDSPLib *jdsp, int nMode)
 			BS2BInit(&jdsp->advXF.bs2b[1], (unsigned int)jdsp->fs, BS2B_JMEIER_CLEVEL);
 	}
 	jdsp->advXF.mode = nMode;
+	if (jdsp->crossfeedEnabled && nMode >= 2 && nMode < 5 && crossfeedShortStale(jdsp))
+		crossfeedBuildShort(jdsp);
 	jdsp_unlock(jdsp);
 }
 void CrossfeedProcess(JamesDSPLib *jdsp, size_t n)

@@ -71,6 +71,7 @@ static void setup(JamesDSPLib *j, int phase)
 {
 	memset(j, 0, sizeof(*j));
 	j->blockSize = BS;
+	j->convBlock = BS;
 	j->fs = 48000.0f;
 	ArbitraryResponseEqualizerConstructor(j);
 	ArbitraryResponseEqualizerSetPhaseMode(j, phase);

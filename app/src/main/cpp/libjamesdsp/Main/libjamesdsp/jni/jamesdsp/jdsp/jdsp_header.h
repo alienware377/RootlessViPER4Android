@@ -1510,6 +1510,10 @@ typedef struct dspsys
 	float postGain;
 	JLimiter limiter;
 	size_t blockSize, blockSizeMax, pw2BlockMemSize;
+	/* Block size the plain FFT convolvers (FIR EQ, graphic EQ, short crossfeed set)
+	   are partitioned for, and when it last changed. See JamesDSPRefreshConvolutions. */
+	unsigned int convBlock;
+	double convBlockTime;
 	float *tmpBuffer[6];
 	// Internal function pointer
 	void(*processInternal)(struct dspsys *, size_t);
@@ -1868,6 +1872,7 @@ extern void DDCProcess(JamesDSPLib *jdsp, size_t n);
 extern void CrossfeedConstructor(JamesDSPLib *jdsp);
 extern void CrossfeedDestructor(JamesDSPLib *jdsp);
 extern void CrossfeedEnable(JamesDSPLib *jdsp, char enable);
+extern void CrossfeedRepartition(JamesDSPLib *jdsp);
 extern void CrossfeedDisable(JamesDSPLib *jdsp);
 extern void CrossfeedChangeMode(JamesDSPLib *jdsp, int nMode);
 extern void CrossfeedProcess(JamesDSPLib *jdsp, size_t n);

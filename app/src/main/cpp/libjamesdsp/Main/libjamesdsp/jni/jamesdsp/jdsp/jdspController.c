@@ -328,15 +328,81 @@ void JamesDSPReallocateBlock(JamesDSPLib *jdsp, size_t n)
 	if (tmp1)
 		free(tmp1);
 }
+/* Partition size for the plain FFT convolvers. They have one partition size
+   and no benchmark to pick it, so it simply follows the block the effects see:
+   the next power of two, inside the range where it pays. Below 64 the segment
+   count (and the multiply-add per frame) grows faster than the transforms
+   shrink; above 4096 one block already spans most of an 8192-tap filter. When
+   the engine resamples, the effects see fewer or more frames than the caller
+   hands in. */
+#define CONV_PART_MIN 64
+#define CONV_PART_MAX 4096
+/* A partition more than this many times too big is worth giving up. */
+#define CONV_SHRINK_RATIO 4
+/* Seconds after a partition change before another shrink is allowed. */
+#define CONV_SHRINK_HOLD 10.0
+static unsigned int convPartitionFor(JamesDSPLib *jdsp)
+{
+	double n = (double)jdsp->blockSize;
+	if (jdsp->enableASRC && jdsp->trueSampleRate > 0.0f)
+		n = ceil(n * (double)jdsp->fs / (double)jdsp->trueSampleRate);
+	unsigned int p = next_pow_2(n < 1.0 ? 1u : (n > 1e6 ? 1000000u : (unsigned int)n));
+	if (p < CONV_PART_MIN)
+		p = CONV_PART_MIN;
+	if (p > CONV_PART_MAX)
+		p = CONV_PART_MAX;
+	return p;
+}
+/* Without benchmark data (always in root mode, off by default in the app) the
+   plain convolvers used to stay at the size the engine was created with: 4096
+   in the HAL, 128 in the app. Re-partition them when the callback size says so.
+
+   A bigger block is taken at once: a callback larger than the partition is
+   still correct but spends its time in the multiply-add. A smaller one has to
+   be at least CONV_SHRINK_RATIO times smaller and not follow another change
+   within CONV_SHRINK_HOLD seconds, so that a driver that alternates between
+   two sizes, or jitters around a power of two, does not rebuild (and drop the
+   convolver tails) on every call. A rebuild only ever costs efficiency, never
+   correctness, so skipping one is always safe.
+
+   A disabled effect is left as it is: its next Enable sees the stale
+   partition and rebuilds. The two-stage choice for the user convolver and the
+   long crossfeed stays with the benchmark. */
+static void JamesDSPRepartitionPlainConvolvers(JamesDSPLib *jdsp, char refreshAll)
+{
+	const unsigned int target = convPartitionFor(jdsp);
+	const unsigned int cur = next_pow_2(jdsp->convBlock);
+	if (target == cur)
+		return;
+	const double now = crossPlatformCurTime();
+	if (target < cur)
+	{
+		if (target * CONV_SHRINK_RATIO > cur)
+			return;
+		if (jdsp->convBlockTime > 0.0 && now >= jdsp->convBlockTime && now - jdsp->convBlockTime < CONV_SHRINK_HOLD)
+			return;
+	}
+	jdsp->convBlock = target;
+	jdsp->convBlockTime = now;
+	CrossfeedRepartition(jdsp);
+	if (refreshAll)
+	{
+		if (jdsp->arbitraryMagEnabled)
+			ArbitraryResponseEqualizerEnable(jdsp, 1);
+		if (jdsp->equalizerEnabled)
+			MultimodalEqualizerEnable(jdsp, 1);
+	}
+}
 void JamesDSPRefreshConvolutions(JamesDSPLib *jdsp, char refreshAll)
 {
-    // Temporary(?) bug fix when benchmarks are off
-   if(!benchmarkEnable) {
-#ifdef DEBUG
-        __android_log_print(ANDROID_LOG_INFO, TAG, "ignoring call to JamesDSPRefreshConvolutions(...) because benchmarks are disabled");
-#endif
-        return;
-    }
+	if (!benchmarkEnable)
+	{
+		JamesDSPRepartitionPlainConvolvers(jdsp, refreshAll);
+		return;
+	}
+	/* Benchmark data present: everything is rebuilt for the exact block size. */
+	jdsp->convBlock = (unsigned int)jdsp->blockSize;
+	jdsp->convBlockTime = crossPlatformCurTime();
 
 #ifdef DEBUG
 	__android_log_print(ANDROID_LOG_INFO, TAG, "Buffer size changed, update convolution object to maximize performance");
@@ -1584,6 +1650,8 @@ void JamesDSPInit(JamesDSPLib *jdsp, int n, float sample_rate)
 	// Init buffer
 	jdsp->blockSize = n;
 	jdsp->blockSizeMax = n;
+	jdsp->convBlock = (unsigned int)n;
+	jdsp->convBlockTime = 0.0;
 	// Function pointer
 	jdsp->processInt16Deinterleaved = pint16;
 	jdsp->processInt32Deinterleaved = pint32;

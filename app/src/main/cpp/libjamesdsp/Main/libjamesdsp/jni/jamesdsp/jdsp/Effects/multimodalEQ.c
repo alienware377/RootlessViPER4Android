@@ -21,8 +21,11 @@ void MultimodalEqualizerConstructor(JamesDSPLib *jdsp)
 	float *kDelta = (float*)malloc(jdsp->mEQ.instance.filterLen * sizeof(float));
 	memset(kDelta, 0, jdsp->mEQ.instance.filterLen * sizeof(float));
 	kDelta[0] = 1.0f;
-	FFTConvolver2x2LoadImpulseResponse(&jdsp->mEQ.instance.convState, (unsigned int)jdsp->blockSize, kDelta, kDelta, jdsp->mEQ.instance.filterLen);
-	FFTConvolver2x2LoadImpulseResponse(&jdsp->mEQ.conv, (unsigned int)jdsp->blockSize, kDelta, kDelta, jdsp->mEQ.instance.filterLen);
+	FFTConvolver2x2LoadImpulseResponse(&jdsp->mEQ.instance.convState, jdsp->convBlock, kDelta, kDelta, jdsp->mEQ.instance.filterLen);
+	FFTConvolver2x2LoadImpulseResponse(&jdsp->mEQ.conv, jdsp->convBlock, kDelta, kDelta, jdsp->mEQ.instance.filterLen);
+	/* The generator keeps the last filter it designed, and a later partition
+	   change reloads from it, so it starts out as what the convolvers hold. */
+	memcpy(jdsp->mEQ.instance.coeffGen.impulseResponse, kDelta, jdsp->mEQ.instance.filterLen * sizeof(float));
 	free(kDelta);
 }
 void MultimodalEqualizerDestructor(JamesDSPLib *jdsp)
@@ -259,9 +262,22 @@ void MultimodalEqualizerEnable(JamesDSPLib *jdsp, char enable)
 		}
 		FFTConvolver2x2Free(&jdsp->mEQ.instance.convState);
 		FFTConvolver2x2Free(&jdsp->mEQ.conv);
-		FFTConvolver2x2LoadImpulseResponse(&jdsp->mEQ.instance.convState, (unsigned int)jdsp->blockSize, eqFil, eqFil, jdsp->mEQ.instance.filterLen);
-		FFTConvolver2x2LoadImpulseResponse(&jdsp->mEQ.conv, (unsigned int)jdsp->blockSize, eqFil, eqFil, jdsp->mEQ.instance.filterLen);
+		FFTConvolver2x2LoadImpulseResponse(&jdsp->mEQ.instance.convState, jdsp->convBlock, eqFil, eqFil, jdsp->mEQ.instance.filterLen);
+		FFTConvolver2x2LoadImpulseResponse(&jdsp->mEQ.conv, jdsp->convBlock, eqFil, eqFil, jdsp->mEQ.instance.filterLen);
 		jdsp->equalizerForceRefresh = 0;
+		jdsp_unlock(jdsp);
+	}
+	else if (jdsp->mEQ.conv._blockSize != upper_power_of_two(jdsp->convBlock))
+	{
+		/* The callback size changed while this was off, or since it was last
+		   built. The filter the convolvers hold is still the generator's
+		   last design: no need to design it again. */
+		jdsp_lock(jdsp);
+		const float *eqFil = jdsp->mEQ.instance.coeffGen.impulseResponse;
+		FFTConvolver2x2Free(&jdsp->mEQ.instance.convState);
+		FFTConvolver2x2Free(&jdsp->mEQ.conv);
+		FFTConvolver2x2LoadImpulseResponse(&jdsp->mEQ.instance.convState, jdsp->convBlock, eqFil, eqFil, jdsp->mEQ.instance.filterLen);
+		FFTConvolver2x2LoadImpulseResponse(&jdsp->mEQ.conv, jdsp->convBlock, eqFil, eqFil, jdsp->mEQ.instance.filterLen);
 		jdsp_unlock(jdsp);
 	}
 	if (enable)
