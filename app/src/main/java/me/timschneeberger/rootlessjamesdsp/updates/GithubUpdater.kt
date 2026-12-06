@@ -32,6 +32,7 @@ import me.timschneeberger.rootlessjamesdsp.utils.isPlugin
 import me.timschneeberger.rootlessjamesdsp.utils.isRoot
 import org.json.JSONArray
 import timber.log.Timber
+import java.io.File
 import java.net.HttpURLConnection
 import java.net.URL
 
@@ -59,6 +60,11 @@ object GithubUpdater {
     private const val KEY_SKIP = "skip_tag"
     private const val KEY_LAST_CHECK = "last_check"
     private const val KEY_LAST_SHOWN = "last_shown"
+
+    private val TAG_RE = Regex("v?\\d+\\.\\d+\\.\\d+")
+    private val VERSION_RE = Regex("(\\d+)\\.(\\d+)\\.(\\d+)")
+    private val BULLET_RE = Regex("^\\s*[-*] ")
+    private val LINK_RE = Regex("\\[([^\\]]+)]\\([^)]*\\)")
 
     private val main by lazy { Handler(Looper.getMainLooper()) }
     @Volatile private var startedThisRun = false
@@ -101,7 +107,7 @@ object GithubUpdater {
             if (System.currentTimeMillis() - state.getLong(KEY_LAST_CHECK, 0L) < CHECK_EVERY_MS) return
         }
         Thread({
-            val newer = runCatching { fetchNewer() }
+            val newer = runCatching { fetchNewer(File(app.cacheDir, "updater/releases")) }
                 .onFailure { Timber.w(it, "update check failed") }
                 .getOrNull()
             // Only a check that reached GitHub counts: opening the app offline must not skip six hours.
@@ -138,13 +144,45 @@ object GithubUpdater {
             setRequestProperty("Accept", "application/vnd.github+json")
         }
 
-    private fun fetchNewer(): List<Release> {
-        val conn = httpConnect(API)
-        val text = try {
-            if (conn.responseCode != 200) throw IllegalStateException("HTTP ${conn.responseCode}")
-            conn.inputStream.bufferedReader().use { it.readText() }
-        } finally { conn.disconnect() }
+    private fun fetchNewer(store: File): List<Release> {
+        val text = releaseText(store) { etag ->
+            val conn = httpConnect(API)
+            etag?.let { conn.setRequestProperty("If-None-Match", it) }
+            try {
+                val code = conn.responseCode
+                if (code == 200) ReleaseReply(code, conn.getHeaderField("ETag")?.trim(),
+                    conn.inputStream.bufferedReader().use { it.readText() })
+                else ReleaseReply(code, null, null)
+            } finally { conn.disconnect() }
+        }
         return parseReleases(text, current)
+    }
+
+    internal class ReleaseReply(val code: Int, val etag: String?, val text: String?)
+
+    /**
+     * The release list as text. GitHub is sent the ETag of the copy kept in [store]
+     * and answers "not modified" with no body when nothing was published since, so
+     * a check that finds nothing new downloads and parses nothing new: the kept
+     * copy is the current list. [send] makes the request with the ETag, if any.
+     */
+    internal fun releaseText(store: File, send: (etag: String?) -> ReleaseReply): String {
+        val saved = runCatching { store.readText() }.getOrNull()
+        val etag = saved?.substringBefore('\n')?.trim()?.ifEmpty { null }
+        val body = saved?.substringAfter('\n', "").orEmpty()
+        val usable = etag != null && body.isNotBlank()
+        val r = send(if (usable) etag else null)
+        if (r.code == 304 && usable) return body
+        if (r.code != 200 || r.text == null) throw IllegalStateException("HTTP ${r.code}")
+        runCatching {
+            if (r.etag.isNullOrEmpty()) {
+                store.delete()
+            } else {
+                store.parentFile?.mkdirs()
+                store.writeText(r.etag + "\n" + r.text)
+            }
+        }
+        return r.text
     }
 
     /** The app releases in GitHub's release list newer than [have], newest first. */
@@ -156,7 +194,7 @@ object GithubUpdater {
             if (r.optBoolean("draft") || r.optBoolean("prerelease")) continue
             val tag = r.optString("tag_name")
             // Only app releases: tags like "v4.4.0". Add-on releases ("rubberband-v4.0.0") are not.
-            if (!tag.matches(Regex("v?\\d+\\.\\d+\\.\\d+"))) continue
+            if (!tag.matches(TAG_RE)) continue
             val v = parse(tag) ?: continue
             if (compare(v, have) <= 0) continue
             val assets = ArrayList<Pair<String, String>>()
@@ -171,7 +209,7 @@ object GithubUpdater {
     }
 
     internal fun parse(s: String): IntArray? =
-        Regex("(\\d+)\\.(\\d+)\\.(\\d+)").find(s)?.groupValues?.drop(1)?.map { it.toInt() }?.toIntArray()
+        VERSION_RE.find(s)?.groupValues?.drop(1)?.map { it.toInt() }?.toIntArray()
 
     internal fun compare(a: IntArray, b: IntArray): Int {
         for (i in 0 until 3) if (a[i] != b[i]) return a[i].compareTo(b[i])
@@ -340,7 +378,7 @@ object GithubUpdater {
                 sb.append("\n"); blank = false
                 continue
             }
-            val bullet = Regex("^\\s*[-*] ").find(line)
+            val bullet = BULLET_RE.find(line)
             if (bullet != null) {
                 sb.append("•  "); appendInline(sb, line.substring(bullet.range.last + 1))
             } else appendInline(sb, line)
@@ -350,7 +388,7 @@ object GithubUpdater {
 
     /** Markdown inline bits: **bold**, `code`, [text](link). */
     internal fun appendInline(sb: SpannableStringBuilder, text: String) {
-        val t = text.replace(Regex("\\[([^\\]]+)]\\([^)]*\\)"), "$1")
+        val t = text.replace(LINK_RE, "$1")
         var i = 0
         while (i < t.length) {
             when {
