@@ -138,13 +138,17 @@ class ProcessedRecording(context: Context, private val onChanged: () -> Unit) {
             }
 
             val entry = Active(recorder, uri, rate)
+            // The pipeline may have been rebuilt at another rate while the file
+            // was being set up; samples at the wrong rate would play too fast
+            // or too slow, so such a file is not used.
             val accepted = synchronized(lock) {
-                if (closed || active != null) false
+                if (closed || active != null || rate != sampleRate) false
                 else { active = entry; tapTarget = recorder; true }
             }
             if (!accepted) {
                 recorder.finish()
                 discard(uri)
+                if (!closed && rate != sampleRate) say(R.string.record_failed_start)
                 return
             }
             RecordingState.isActive = true
