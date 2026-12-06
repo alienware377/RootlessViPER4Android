@@ -160,4 +160,26 @@ class QueueGovernorTest {
         }
         assertEquals(0, dropped)
     }
+
+    @Test
+    fun `steady dropouts grow the cushion step by step until they stop`() {
+        val g = governor()
+        var underruns = 0
+        var t = 0L
+        // A dropout every half second, for six seconds. A growth is allowed every
+        // settle period (1.5 s) however many dropouts come in between.
+        while (t < 6000) {
+            t += 500
+            g.onBlock(t, 0, ++underruns, plan.blockFrames, 0, out)
+        }
+        assertEquals(4, g.growCount)
+        assertEquals(plan.startMarginFrames + 4 * plan.stepFrames, g.marginFrames)
+        // They stop: nothing more happens.
+        val settled = g.marginFrames
+        while (t < 20_000) {
+            t += 8
+            g.onBlock(t, g.marginFrames, underruns, plan.blockFrames, 0, out)
+        }
+        assertEquals(settled, g.marginFrames)
+    }
 }
