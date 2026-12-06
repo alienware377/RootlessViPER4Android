@@ -7,6 +7,7 @@ import androidx.annotation.StringRes
 import me.timschneeberger.rootlessjamesdsp.BuildConfig
 import me.timschneeberger.rootlessjamesdsp.flavor.CrashlyticsImpl
 import me.timschneeberger.rootlessjamesdsp.utils.Constants
+import java.util.concurrent.ConcurrentHashMap
 import kotlin.reflect.KClass
 
 class Preferences(val context: Context) {
@@ -22,11 +23,25 @@ class Preferences(val context: Context) {
     abstract class AbstractPreferences(val context: Context) {
         abstract fun namespace(): String
 
+        /** The preference key a string resource names; open so a test can do without a real Context. */
+        protected open fun keyOf(@StringRes nameRes: Int): String = context.getString(nameRes)
+
         val preferences: SharedPreferences by lazy {
             context.getSharedPreferences(namespace(), Context.MODE_PRIVATE)
         }
 
-        private val defaultCache: HashMap<String, Any> = hashMapOf()
+        // Read from the main, IO and capture threads alike.
+        private val defaultCache = ConcurrentHashMap<String, Any>()
+
+        // The last value handed to the crash reporter for each key, so a read only builds
+        // the report key and calls out when the value is not what was last reported.
+        private val reported = ConcurrentHashMap<String, Any>()
+
+        private fun report(key: String, value: Any) {
+            if (reported[key] == value) return
+            reported[key] = value
+            CrashlyticsImpl.setCustomKey("${namespace()}_$key", value.toString())
+        }
 
         /**
          * @remarks This function takes a StringRes pointing to a preference key.
@@ -37,7 +52,7 @@ class Preferences(val context: Context) {
          */
         @Suppress("UNCHECKED_CAST")
         fun <T : Any> get(@StringRes nameRes: Int, default: T? = null, type: KClass<T>): T {
-            val key = context.getString(nameRes)
+            val key = keyOf(nameRes)
             val defValue = default ?: getDefault(nameRes, type)
 
             return when(type) {
@@ -48,7 +63,7 @@ class Preferences(val context: Context) {
                 Float::class -> preferences.getFloat(key, defValue as Float) as T
                 else -> throw IllegalArgumentException("Unknown type ${type.qualifiedName}")
             }.also {
-                CrashlyticsImpl.setCustomKey("${namespace()}_$key", it.toString())
+                report(key, it)
             }
         }
 
@@ -58,7 +73,7 @@ class Preferences(val context: Context) {
 
         @Suppress("UNCHECKED_CAST")
         fun <T : Any> getDefault(@StringRes nameRes: Int, type: KClass<T>): T {
-            val key = context.getString(nameRes)
+            val key = keyOf(nameRes)
             return if(defaultCache.containsKey(key)) {
                 defaultCache[key] as T
             }
@@ -110,9 +125,9 @@ class Preferences(val context: Context) {
 
         @SuppressLint("ApplySharedPref")
         fun <T : Any> set(@StringRes nameRes: Int, value: T, async: Boolean = true, type: KClass<T>) {
-            val key = context.getString(nameRes)
+            val key = keyOf(nameRes)
             val edit = preferences.edit()
-            CrashlyticsImpl.setCustomKey("${namespace()}_$key", value.toString())
+            report(key, value)
 
             when(type) {
                 Boolean::class -> edit.putBoolean(key, value as Boolean)
