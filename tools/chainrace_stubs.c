@@ -4,6 +4,7 @@ void AgcProcess(void) {}
 void ArbitraryResponseEqualizerEnable(void) {}
 void Convolver1DLoadImpulseResponse(void) {}
 void CrossfeedEnable(void) {}
+void CrossfeedRepartition(void) {}
 void DDCProcess(void) {}
 void DiffSurroundProcess(void) {}
 void FFTConvolver1x1Free(void) {}
