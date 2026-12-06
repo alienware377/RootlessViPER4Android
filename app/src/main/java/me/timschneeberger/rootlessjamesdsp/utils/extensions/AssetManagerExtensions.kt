@@ -5,8 +5,26 @@ import android.content.res.AssetManager
 import timber.log.Timber
 import java.io.File
 import java.io.FileOutputStream
+import java.io.InputStream
+import java.util.zip.GZIPInputStream
 
 object AssetManagerExtensions {
+    /**
+     * An asset with this ending is stored gzipped (the APK would keep a .wav
+     * uncompressed) and is written out without it. Not ".gz": the build's asset
+     * merge unpacks those itself, which brings the full size straight back.
+     */
+    private const val GZIP_SUFFIX = ".packed"
+
+    /** Where the copy of [assetPath] goes under [destDirPath]. */
+    internal fun destinationFor(assetPath: String, destDirPath: String): String =
+        "$destDirPath/${assetPath.removeSuffix(GZIP_SUFFIX)}"
+
+    internal fun isGzipped(assetPath: String) = assetPath.endsWith(GZIP_SUFFIX)
+
+    internal fun InputStream.unpackedIf(gzipped: Boolean): InputStream =
+        if (gzipped) GZIPInputStream(this, 64 * 1024) else this
+
     fun AssetManager.installPrivateAssets(context: Context, force: Boolean) {
         Timber.d("Installing private assets; force=$force")
         context.getExternalFilesDir(null)?.absolutePath?.let {
@@ -24,7 +42,7 @@ object AssetManagerExtensions {
 
     private fun AssetManager.copyAssetDir(assetPath: String, destDirPath: String, force: Boolean) {
         this.walkAssetDir(assetPath, force) {
-            this.copyAssetFile(it, "$destDirPath/$it", force)
+            this.copyAssetFile(it, destinationFor(it, destDirPath), force)
         }
     }
 
@@ -48,9 +66,11 @@ object AssetManagerExtensions {
         File(destFile.parent!!).mkdirs()
         destFile.createNewFile()
 
-        this.open(assetPath).use { src ->
-            FileOutputStream(destFile).use { dest ->
-                src.copyTo(dest)
+        this.open(assetPath).use { raw ->
+            raw.unpackedIf(isGzipped(assetPath)).use { src ->
+                FileOutputStream(destFile).use { dest ->
+                    src.copyTo(dest)
+                }
             }
         }
 

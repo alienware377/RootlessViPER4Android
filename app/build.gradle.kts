@@ -202,6 +202,12 @@ android {
         jvmTarget = "17"
     }
 
+    // The packed assets are gzipped already; deflating them again would only
+    // cost a second inflate when they are copied out.
+    androidResources {
+        noCompress += "packed"
+    }
+
     buildFeatures {
         viewBinding = true
         // The Shizuku capture helper talks to the app over a binder interface
