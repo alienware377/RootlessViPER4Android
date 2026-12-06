@@ -41,6 +41,7 @@ class JamesDspLocalEngine(context: Context, callbacks: JamesDspWrapper.JamesDspC
         voiceAddonWatcher?.stop()
         stopVoiceIsolation()
         VoiceIsolationStatus.update(context, VoiceIsolationStatus.State.Off)
+        aliveMark.close()
         super.close()
 
         // Free only once no sync is still inside the engine; a long impulse
@@ -129,11 +130,15 @@ class JamesDspLocalEngine(context: Context, callbacks: JamesDspWrapper.JamesDspC
             }
             JamesDspWrapper.processFloat(handle, input, output, offset, length)
             if (++processCounter % 2000L == 0L)
-                CrashBreadcrumb.mark(context, "audio alive")
+                aliveMark.request()
         }
     }
 
     private var processCounter = 0L
+
+    // The breadcrumb file is written from another thread: opening, appending
+    // to and sometimes rewriting a file does not belong in the audio loop.
+    private val aliveMark = AsyncMark { CrashBreadcrumb.mark(context, "audio alive") }
 
     /**
      * The voice isolation stage, or null when the card is off. It works on the captured block in
