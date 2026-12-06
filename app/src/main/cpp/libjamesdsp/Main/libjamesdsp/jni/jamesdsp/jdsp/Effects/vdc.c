@@ -375,17 +375,100 @@ int DDCStringParser(JamesDSPLib *jdsp, char *newStr)
 	jdsp_unlock(jdsp);
 	return 1;
 }
+/* One section for one channel: the arithmetic of SOS_DF2_StereoProcess. */
+#define DDC_STEP(x, b0, b1, b2, a1, a2, v1, v2) \
+	do { \
+		double w = x - a1*v1 - a2*v2; \
+		double yv = b0*w + b1*v1 + b2*v2; \
+		v2 = v1; \
+		v1 = w; \
+		x = yv; \
+	} while (0)
+/* Runs up to four consecutive sections over a block of doubles, in step: each
+   frame goes through all of them before the next frame starts, which is the
+   order the cascade always had, so the result is the same. The recurrences of
+   the sections are independent of one another and overlap in the CPU, and the
+   coefficients and state stay in registers. */
+static void ddcRunSections(DirectForm2 *sos, int count, double *bufL, double *bufR, size_t len)
+{
+	if (count == 4)
+	{
+		DirectForm2 *pa = &sos[0], *pb = &sos[1], *pc = &sos[2], *pd = &sos[3];
+		const double b0a = pa->b0, b1a = pa->b1, b2a = pa->b2, a1a = pa->a1, a2a = pa->a2;
+		const double b0b = pb->b0, b1b = pb->b1, b2b = pb->b2, a1b = pb->a1, a2b = pb->a2;
+		const double b0c = pc->b0, b1c = pc->b1, b2c = pc->b2, a1c = pc->a1, a2c = pc->a2;
+		const double b0d = pd->b0, b1d = pd->b1, b2d = pd->b2, a1d = pd->a1, a2d = pd->a2;
+		double v1La = pa->v1L, v2La = pa->v2L, v1Ra = pa->v1R, v2Ra = pa->v2R;
+		double v1Lb = pb->v1L, v2Lb = pb->v2L, v1Rb = pb->v1R, v2Rb = pb->v2R;
+		double v1Lc = pc->v1L, v2Lc = pc->v2L, v1Rc = pc->v1R, v2Rc = pc->v2R;
+		double v1Ld = pd->v1L, v2Ld = pd->v2L, v1Rd = pd->v1R, v2Rd = pd->v2R;
+		for (size_t i = 0; i < len; i++)
+		{
+			double xL = bufL[i], xR = bufR[i];
+			DDC_STEP(xL, b0a, b1a, b2a, a1a, a2a, v1La, v2La);
+			DDC_STEP(xR, b0a, b1a, b2a, a1a, a2a, v1Ra, v2Ra);
+			DDC_STEP(xL, b0b, b1b, b2b, a1b, a2b, v1Lb, v2Lb);
+			DDC_STEP(xR, b0b, b1b, b2b, a1b, a2b, v1Rb, v2Rb);
+			DDC_STEP(xL, b0c, b1c, b2c, a1c, a2c, v1Lc, v2Lc);
+			DDC_STEP(xR, b0c, b1c, b2c, a1c, a2c, v1Rc, v2Rc);
+			DDC_STEP(xL, b0d, b1d, b2d, a1d, a2d, v1Ld, v2Ld);
+			DDC_STEP(xR, b0d, b1d, b2d, a1d, a2d, v1Rd, v2Rd);
+			bufL[i] = xL;
+			bufR[i] = xR;
+		}
+		pa->v1L = v1La; pa->v2L = v2La; pa->v1R = v1Ra; pa->v2R = v2Ra;
+		pb->v1L = v1Lb; pb->v2L = v2Lb; pb->v1R = v1Rb; pb->v2R = v2Rb;
+		pc->v1L = v1Lc; pc->v2L = v2Lc; pc->v1R = v1Rc; pc->v2R = v2Rc;
+		pd->v1L = v1Ld; pd->v2L = v2Ld; pd->v1R = v1Rd; pd->v2R = v2Rd;
+		return;
+	}
+	for (int j = 0; j < count; j++)
+	{
+		DirectForm2 *df2 = &sos[j];
+		const double b0 = df2->b0, b1 = df2->b1, b2 = df2->b2;
+		const double a1 = df2->a1, a2 = df2->a2;
+		double v1L = df2->v1L, v2L = df2->v2L, v1R = df2->v1R, v2R = df2->v2R;
+		for (size_t i = 0; i < len; i++)
+		{
+			double xL = bufL[i], xR = bufR[i];
+			DDC_STEP(xL, b0, b1, b2, a1, a2, v1L, v2L);
+			DDC_STEP(xR, b0, b1, b2, a1, a2, v1R, v2R);
+			bufL[i] = xL;
+			bufR[i] = xR;
+		}
+		df2->v1L = v1L; df2->v2L = v2L; df2->v1R = v1R; df2->v2R = v2R;
+	}
+}
+/* The value handed from one section to the next is a double, so a chunk of
+   frames is held in a double scratch block rather than rounded to float
+   between sections. */
+#define DDC_CHUNK 256
 void DDCProcess(JamesDSPLib *jdsp, size_t n)
 {
-	if (jdsp->vdcFl.usedSOSCount)
+	const int count = jdsp->vdcFl.usedSOSCount;
+	if (count)
 	{
-		for (size_t i = 0; i < n; i++)
+		double bufL[DDC_CHUNK], bufR[DDC_CHUNK];
+		float *left = jdsp->tmpBuffer[0];
+		float *right = jdsp->tmpBuffer[1];
+		for (size_t base = 0; base < n; base += DDC_CHUNK)
 		{
-			double sampleOutL = (double)jdsp->tmpBuffer[0][i], sampleOutR = (double)jdsp->tmpBuffer[1][i];
-			for (int j = 0; j < jdsp->vdcFl.usedSOSCount; j++)
-				SOS_DF2_StereoProcess(&jdsp->vdcFl.sosPointer[j], sampleOutL, sampleOutR, &sampleOutL, &sampleOutR);
-			jdsp->tmpBuffer[0][i] = (float)sampleOutL;
-			jdsp->tmpBuffer[1][i] = (float)sampleOutR;
+			const size_t len = n - base < DDC_CHUNK ? n - base : DDC_CHUNK;
+			for (size_t i = 0; i < len; i++)
+			{
+				bufL[i] = (double)left[base + i];
+				bufR[i] = (double)right[base + i];
+			}
+			int done = 0;
+			for (; count - done >= 4; done += 4)
+				ddcRunSections(jdsp->vdcFl.sosPointer + done, 4, bufL, bufR, len);
+			if (done < count)
+				ddcRunSections(jdsp->vdcFl.sosPointer + done, count - done, bufL, bufR, len);
+			for (size_t i = 0; i < len; i++)
+			{
+				left[base + i] = (float)bufL[i];
+				right[base + i] = (float)bufR[i];
+			}
 		}
 	}
 }
