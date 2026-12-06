@@ -145,4 +145,19 @@ class QueueGovernorTest {
             t += 8
         }
     }
+
+    @Test
+    fun `an input skip clears the queue history so no more is cut on top`() {
+        val g = governor()
+        var t = 10L
+        var dropped = 0
+        while (t < 6000) {
+            g.onBlock(t, 2000, 0, plan.blockFrames, 0, out)
+            dropped += out.dropFrames
+            // The reader skips ahead every second: the window never gets to finish.
+            if (t % 1000 < 8) g.noteInputSkip(t)
+            t += 8
+        }
+        assertEquals(0, dropped)
+    }
 }

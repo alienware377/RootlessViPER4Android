@@ -56,12 +56,25 @@ class QueueGovernor(private val plan: LowLatencyPlan) {
     private var windowMin = Int.MAX_VALUE
     private var windowStartMs = 0L
     private var pendingDrop = 0
+    private var trimQuietUntilMs = 0L
 
     /** The output track is about to start again. The cushion stays; the dropout baseline does not. */
     fun restart() {
         baselinePending = true
         windowMin = Int.MAX_VALUE
         pendingDrop = 0
+    }
+
+    /**
+     * The capture side just skipped ahead by itself. Whatever the queue level
+     * showed up to now belongs to audio that is gone, so it is not used to cut
+     * more.
+     */
+    fun noteInputSkip(nowMs: Long) {
+        windowMin = Int.MAX_VALUE
+        windowStartMs = nowMs
+        pendingDrop = 0
+        trimQuietUntilMs = nowMs + SETTLE_MS
     }
 
     /**
@@ -102,7 +115,7 @@ class QueueGovernor(private val plan: LowLatencyPlan) {
             return
         }
 
-        if (levelFrames < 0 || nowMs < settleUntilMs) {
+        if (levelFrames < 0 || nowMs < settleUntilMs || nowMs < trimQuietUntilMs) {
             windowMin = Int.MAX_VALUE
             windowStartMs = nowMs
         } else {

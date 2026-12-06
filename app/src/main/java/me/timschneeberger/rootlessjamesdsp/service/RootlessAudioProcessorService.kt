@@ -630,13 +630,20 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
         private var loggedSkips = 0
         private var lastLogMs = 0L
 
-        // The reader skips ahead on its own when too much is waiting, so the
-        // pipe never gets the resync that screen capture does.
+        // The reader skips ahead on its own when too much is waiting (it sees the
+        // pipe's fill level exactly), so the pipe never gets the timing-based
+        // resync that screen capture does. Low latency is only told about a skip.
         override fun read(buffer: FloatArray, pipe: PipelineIo) {
-            reader.read(buffer); pipe.readFromPipe(this, buffer.size / 2); logSkips()
+            val before = reader.skippedFrames
+            reader.read(buffer)
+            pipe.readFromPipe(this, buffer.size / 2, reader.skippedFrames - before)
+            logSkips()
         }
         override fun read(buffer: ShortArray, pipe: PipelineIo) {
-            reader.read(buffer); pipe.readFromPipe(this, buffer.size / 2); logSkips()
+            val before = reader.skippedFrames
+            reader.read(buffer)
+            pipe.readFromPipe(this, buffer.size / 2, reader.skippedFrames - before)
+            logSkips()
         }
         override fun pause() {}
         override fun resume(pipe: PipelineIo) {}
@@ -690,6 +697,10 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
         val bufferSizeBytes = bufferSize * bytesPerSample
         val captureBytes = if (plan != null) plan.captureFrames * 2 * bytesPerSample else bufferSizeBytes
         val trackBytes = if (plan != null) plan.trackCapacityFrames * 2 * bytesPerSample else bufferSizeBytes
+        // How much old audio the Shizuku pipe reader leaves alone before it skips ahead. With low
+        // latency that is the size the screen capture buffer has, so both sources keep about the
+        // same amount of old audio; otherwise the reader's usual allowance for submix bursts.
+        val pipeBacklogFrames = plan?.captureFrames ?: (sampleRate * SHIZUKU_MIN_BACKLOG_MS / 1000)
 
         Timber.i("Sample rate: $sampleRate; Encoding: ${encoding.name}; " +
                 "Buffer size: $bufferSize; Buffer size (bytes): $bufferSizeBytes ; " +
@@ -749,7 +760,7 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
 
                 if (source == null) {
                     source = try {
-                        openShizukuSource(encodingFormat, sampleRate, bufferSize)
+                        openShizukuSource(encodingFormat, sampleRate, bufferSize, pipeBacklogFrames)
                     }
                     catch (ex: Exception) {
                         Timber.e(ex, "Shizuku capture could not start")
@@ -802,7 +813,7 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
                             source = null
                             shizukuClient?.stopCapture()
                             try { old.release() } catch (_: Exception) {}
-                            val fresh = openShizukuSource(encodingFormat, sampleRate, bufferSize)
+                            val fresh = openShizukuSource(encodingFormat, sampleRate, bufferSize, pipeBacklogFrames)
                             if (isProcessorDisposing || generation != pipelineGeneration) {
                                 // A restart or stop arrived while the new route was
                                 // being made, after its own stopCapture() had run.
@@ -996,7 +1007,7 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
 
     /** Runs on the capture thread. Throws with a readable message on failure. */
     @RequiresApi(ShizukuCapturePolicy.MIN_SDK)
-    private fun openShizukuSource(encodingFormat: Int, sampleRate: Int, bufferSize: Int): CaptureSource {
+    private fun openShizukuSource(encodingFormat: Int, sampleRate: Int, bufferSize: Int, backlogFrames: Int): CaptureSource {
         val client = shizukuClient ?: throw IllegalStateException("Shizuku capture is not connected")
         val listed = blockedApps.value?.map { it.uid }.orEmpty()
         val uids = ShizukuCapturePolicy.mixUids(allowlistMode, listed, Process.myUid())
@@ -1026,7 +1037,7 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
         )
         // Bursts of up to a submix period (about 1024 frames) are normal; only
         // a backlog of well over that is a delay worth skipping
-        return ShizukuPipeSource(client.start(request, uids), sampleRate * SHIZUKU_MIN_BACKLOG_MS / 1000)
+        return ShizukuPipeSource(client.start(request, uids), backlogFrames)
     }
 
     /** Drops the route and removes the helper. Safe to call more than once. */

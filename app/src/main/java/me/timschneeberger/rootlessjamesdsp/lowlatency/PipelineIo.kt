@@ -125,8 +125,14 @@ class PipelineIo(
     /**
      * Counts a block that came from the Shizuku pipe. The frame count and the
      * jitter timing start over whenever [source] is a new pipe.
+     *
+     * The pipe reader owns the backlog of old input and skips ahead by itself;
+     * [skippedFrames] is what it dropped just before this block. After such a
+     * skip the old timing and the output queue's recent history describe
+     * audio that is gone, so both are cleared and the output side does not
+     * cut more on top of what the reader already cut.
      */
-    fun readFromPipe(source: Any, frames: Int) {
+    fun readFromPipe(source: Any, frames: Int, skippedFrames: Long = 0) {
         val now = System.nanoTime()
         if (source !== pipeSource) {
             pipeSource = source
@@ -134,7 +140,11 @@ class PipelineIo(
             framesRead = 0
             jitter.reset()
         }
-        framesRead += frames
+        framesRead += frames + skippedFrames
+        if (skippedFrames > 0) {
+            jitter.reset()
+            governor?.noteInputSkip(now / 1_000_000L)
+        }
         if (lowLatency) jitter.add(now, framesRead, sampleRate)
         lastReadEndNs = now
     }
