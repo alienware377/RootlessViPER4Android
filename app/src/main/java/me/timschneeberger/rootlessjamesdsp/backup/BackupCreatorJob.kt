@@ -5,6 +5,7 @@ import android.content.Context
 import android.net.Uri
 import androidx.core.content.getSystemService
 import androidx.core.net.toUri
+import androidx.work.Constraints
 import androidx.work.CoroutineWorker
 import androidx.work.ExistingPeriodicWorkPolicy
 import androidx.work.ExistingWorkPolicy
@@ -74,6 +75,8 @@ class BackupCreatorJob(private val context: Context, workerParams: WorkerParamet
                     TimeUnit.MINUTES,
                 )
                     .addTag(TAG_AUTO)
+                    // A backup compresses the whole library; it can wait for a charge
+                    .setConstraints(Constraints.Builder().setRequiresBatteryNotLow(true).build())
                     .setInputData(workDataOf(IS_AUTO_BACKUP_KEY to true))
                     .build()
 
