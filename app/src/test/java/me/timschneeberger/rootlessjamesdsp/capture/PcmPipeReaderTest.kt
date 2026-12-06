@@ -223,4 +223,66 @@ class PcmPipeReaderTest {
         assertArrayEquals(floatArrayOf(1f, 2f), out, 0f)
         assertEquals(0, reader.skipCount)
     }
+
+    // --- the absolute floor for small blocks ---
+
+    /** A producer that delivers a whole burst at once whenever the reader has drained the last one. */
+    private class Burst(private val burstBytes: Int) : InputStream() {
+        private var left = 0
+        override fun read(): Int = throw UnsupportedOperationException()
+        override fun read(b: ByteArray, off: Int, len: Int): Int {
+            if (left == 0) left = burstBytes
+            val n = minOf(len, left)
+            left -= n
+            return n
+        }
+        override fun available(): Int = left
+    }
+
+    @Test
+    fun `bursts from the helper are not backlog at small block sizes`() {
+        val burstFrames = 1024
+        val floor = 48000 * 120 / 1000
+        for (samples in listOf(128, 256, 512)) {
+            // a burst arrives, the reader takes it one small block at a time
+            val reader = PcmPipeReader(Burst(burstFrames * 8), ByteOrder.LITTLE_ENDIAN, floor)
+            val out = FloatArray(samples)
+            repeat(500) { reader.read(out) }
+            assertEquals("float $samples", 0, reader.skipCount)
+            val readerShort = PcmPipeReader(Burst(burstFrames * 4), ByteOrder.LITTLE_ENDIAN, floor)
+            val outShort = ShortArray(samples)
+            repeat(500) { readerShort.read(outShort) }
+            assertEquals("short $samples", 0, readerShort.skipCount)
+        }
+    }
+
+    @Test
+    fun `without the floor the same bursts would be thrown away`() {
+        val reader = PcmPipeReader(Burst(1024 * 8), ByteOrder.LITTLE_ENDIAN)
+        val out = FloatArray(256)
+        repeat(100) { reader.read(out) }
+        assertTrue(reader.skipCount > 0)
+    }
+
+    @Test
+    fun `the floor raises the limit and the amount kept`() {
+        val block = 1024
+        val floor = 46080L
+        // within the floor: nothing
+        assertEquals(0, PcmPipeReader.backlogToDiscard(block + 46080, block, 8, floor))
+        // past it: drop down to half the floor, in whole frames
+        val drop = PcmPipeReader.backlogToDiscard(block + 100000, block, 8, floor)
+        assertEquals(0, drop % 8)
+        val left = 100000 - drop
+        assertTrue("left $left", left >= floor / 2 && left < floor / 2 + 8)
+    }
+
+    @Test
+    fun `a big backlog is still caught up with a floor`() {
+        // 1 s of 48 kHz float stereo waiting, 256-sample reads
+        val reader = PcmPipeReader(Waiting(ByteArray(48000 * 8)), ByteOrder.LITTLE_ENDIAN, 48000 * 120 / 1000)
+        reader.read(FloatArray(256))
+        assertEquals(1, reader.skipCount)
+        assertTrue(reader.skippedFrames > 40000)
+    }
 }

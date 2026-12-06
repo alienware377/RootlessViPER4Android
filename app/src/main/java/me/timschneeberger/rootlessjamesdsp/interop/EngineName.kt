@@ -28,6 +28,18 @@ object EngineName {
     const val REQUIRED_VERSION = 8
 
     /**
+     * The newest module this tree builds. Versions above [REQUIRED_VERSION]
+     * only add things the app can do without, by falling back for an older
+     * module, so they do not make the older one Outdated.
+     * 9: text payloads (graphic EQ, DDC, Liveprog) in parts of up to 16 KB
+     * under id 12003; older modules take 256-byte parts under 12001.
+     */
+    const val LATEST_VERSION = 9
+
+    /** First module that takes text payloads in large parts. */
+    const val LARGE_TEXT_SLICES_VERSION = 9
+
+    /**
      * The module only works with the rooted app, so it calls itself
      * Rootful; builds up to 4.5.0 said Rootless, and a module is often a
      * build behind the app.
@@ -38,6 +50,10 @@ object EngineName {
     /** The version in a name of this fork's engine, 0 when it carries none (the first builds). */
     fun version(name: String): Int =
         VERSION.find(name)?.groupValues?.get(1)?.toIntOrNull() ?: 0
+
+    /** Whether the engine named takes text payloads in large parts. */
+    fun takesLargeTextSlices(name: String?): Boolean =
+        name != null && OURS.any { name.contains(it) } && version(name) >= LARGE_TEXT_SLICES_VERSION
 
     fun state(name: String): PluginState = when {
         // Our own engine says so in its descriptor. Stock JamesDSP answers to

@@ -17,19 +17,13 @@ import android.os.Looper
 import androidx.annotation.CallSuper
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.getSystemService
-import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
 import me.timschneeberger.rootlessjamesdsp.R
 import me.timschneeberger.rootlessjamesdsp.model.preference.SessionUpdateMode
 import me.timschneeberger.rootlessjamesdsp.service.NotificationListenerService
 import me.timschneeberger.rootlessjamesdsp.session.dump.DumpManager
 import me.timschneeberger.rootlessjamesdsp.session.dump.data.ISessionInfoDump
+import me.timschneeberger.rootlessjamesdsp.session.dump.data.ISessionPolicyInfoDump
 import me.timschneeberger.rootlessjamesdsp.utils.Constants
 import me.timschneeberger.rootlessjamesdsp.utils.extensions.ContextExtensions.registerLocalReceiver
 import me.timschneeberger.rootlessjamesdsp.utils.extensions.ContextExtensions.unregisterLocalReceiver
@@ -57,10 +51,18 @@ abstract class BaseSessionManager(protected val context: Context) : DumpManager.
         }
     private var pollingTimeout = 3000L
 
-    // Polling job
-    private val pollingMutex = Mutex()
-    private val pollingScope = CoroutineScope(Dispatchers.Main)
-    private var continuousPollingJob: Job? = null
+    // The dump is the expensive part (nearly five seconds on a cold start), so it is read off
+    // the main thread and only the result comes back; handleSessionDump touches state the UI
+    // observes.
+    private val poller = SessionPoller(
+        Dispatchers.Main,
+        Dispatchers.IO,
+        { dumpManager.dumpSessions(wantsPolicyDump) },
+        {
+            handlePolicyDump(it.policy)
+            handleSessionDump(it.sessions)
+        }
+    )
 
     // Callbacks
     private var audioPlaybackCallback: AudioManager.AudioPlaybackCallback? = null
@@ -69,7 +71,13 @@ abstract class BaseSessionManager(protected val context: Context) : DumpManager.
     private val preferencesListener: SharedPreferences.OnSharedPreferenceChangeListener
     private val preferences: Preferences.App by inject()
 
+    /** Whether a poll also reads the capture allowlist log. It is read with the sessions, off the main thread. */
+    protected open val wantsPolicyDump: Boolean
+        get() = false
+
     protected abstract fun handleSessionDump(sessionDump: ISessionInfoDump?)
+
+    protected open fun handlePolicyDump(policyDump: ISessionPolicyInfoDump?) {}
 
     init {
         Timber.d("Initializing SessionDumpManager")
@@ -80,7 +88,7 @@ abstract class BaseSessionManager(protected val context: Context) : DumpManager.
                 super.onPlaybackConfigChanged(configs)
 
                 Timber.d("Playback config changed")
-                pollOnce(false)
+                poller.requestPoll()
             }
         }
         audioManager.registerAudioPlaybackCallback(audioPlaybackCallback!!, Handler(Looper.getMainLooper()))
@@ -106,6 +114,10 @@ abstract class BaseSessionManager(protected val context: Context) : DumpManager.
     {
         Timber.d("Destroying SessionDumpManager")
 
+        // First, so that no setting change can start a loop on a manager that is going away.
+        preferences.unregisterOnSharedPreferenceChangeListener(preferencesListener)
+        poller.destroy()
+
         dumpManager.unregisterOnDumpMethodChangeListener(this)
 
         audioPlaybackCallback?.let { audioManager.unregisterAudioPlaybackCallback(it) }
@@ -130,7 +142,6 @@ abstract class BaseSessionManager(protected val context: Context) : DumpManager.
                         ?: preferences.getDefault<String>(it).toLong()
                 }
 
-                continuousPollingJob?.cancel()
                 updatePollingMode()
                 Timber.d("Session polling interval set to ${pollingTimeout}ms")
             }
@@ -158,44 +169,12 @@ abstract class BaseSessionManager(protected val context: Context) : DumpManager.
 
     private fun updatePollingMode()
     {
-        when (sessionUpdateMode) {
-            SessionUpdateMode.ContinuousPolling -> {
-                continuousPollingJob = pollingScope.launch {
-                    while(continuousPollingJob != null && continuousPollingJob?.isCancelled == false)
-                    {
-                        pollSessionDump()
-                        delay(pollingTimeout)
-                    }
-                }
-            }
-            SessionUpdateMode.Listener -> {
-                continuousPollingJob?.cancel()
-            }
-        }
+        poller.setContinuous(
+            if (sessionUpdateMode == SessionUpdateMode.ContinuousPolling) pollingTimeout else null
+        )
     }
 
-    private suspend fun pollSessionDump(blocking: Boolean = true)
-    {
-        if(pollingMutex.isLocked && !blocking)
-        {
-            return
-        }
-
-        pollingMutex.withLock {
-            // The dump is the expensive part (nearly five seconds on a cold
-            // start), so read it off the main thread and hand only the result
-            // back; handleSessionDump touches state the UI observes.
-            val dump = withContext(Dispatchers.IO) { dumpManager.dumpSessions() }
-            handleSessionDump(dump)
-        }
-    }
-
-    fun pollOnce(blocking: Boolean)
-    {
-        pollingScope.launch {
-            pollSessionDump(blocking)
-        }
-    }
+    fun pollOnce(blocking: Boolean) = poller.pollOnce(blocking)
 
     @CallSuper
     override fun onDumpMethodChange(method: DumpManager.Method) {
@@ -210,7 +189,7 @@ abstract class BaseSessionManager(protected val context: Context) : DumpManager.
                 return
 
             Timber.d("Audio effect control session broadcast: $sessionId (${intent.getStringExtra(AudioEffect.EXTRA_PACKAGE_NAME)})")
-            pollOnce(false)
+            poller.requestPoll()
         }
     }
 
@@ -224,6 +203,6 @@ abstract class BaseSessionManager(protected val context: Context) : DumpManager.
                     "usage ${it.playbackInfo?.audioAttributes?.usage}")
         }
 
-        pollOnce(false)
+        poller.requestPoll()
     }
 }

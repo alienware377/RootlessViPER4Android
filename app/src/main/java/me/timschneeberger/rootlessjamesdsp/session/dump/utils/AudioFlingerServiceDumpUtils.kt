@@ -21,20 +21,13 @@ object AudioFlingerServiceDumpUtils {
         return process(dump)
     }
 
-    private fun process(dump: String): List<Dataset>? {
-        // API 29
-        val tableHeadRegex = """session\s+pid\s+count""".toRegex()
-        val tableBodyRegex = """(\d+)\s+(\d+)\s+(\d+)""".toRegex()
-        // API 30+
-        val tableHeadRegex30 = """session\s+cnt\s+pid\s+uid\s+name""".toRegex()
-        val tableBodyRegex30 = """(\d+)\s+(\d+)\s+(\d+)\s+(\d+)""".toRegex()
-
+    internal fun process(dump: String): List<Dataset>? {
         val dataset = mutableListOf<Dataset>()
         var tableHeadApiVersion = 29
         var headerLine = Int.MIN_VALUE
         var lastLineIsTable = false
 
-        dump.lines().forEachIndexed { index, s ->
+        dump.lineSequence().forEachIndexed { index, s ->
             if(s.contains("Global session refs"))
                 headerLine = index
 
@@ -126,4 +119,11 @@ object AudioFlingerServiceDumpUtils {
     }
 
     const val TARGET_SERVICE = "media.audio_flinger"
+
+    // API 29
+    private val tableHeadRegex = """session\s+pid\s+count""".toRegex()
+    private val tableBodyRegex = """(\d+)\s+(\d+)\s+(\d+)""".toRegex()
+    // API 30+
+    private val tableHeadRegex30 = """session\s+cnt\s+pid\s+uid\s+name""".toRegex()
+    private val tableBodyRegex30 = """(\d+)\s+(\d+)\s+(\d+)\s+(\d+)""".toRegex()
 }

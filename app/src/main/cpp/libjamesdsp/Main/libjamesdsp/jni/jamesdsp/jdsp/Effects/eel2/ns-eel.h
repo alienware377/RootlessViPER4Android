@@ -75,6 +75,7 @@ int32_t *NSEEL_getstats(); // returns a pointer to 5 ints... source bytes, stati
 void NSEEL_VM_freevars(NSEEL_VMCTX _ctx);
 void NSEEL_init_memRegion(NSEEL_VMCTX ctx);
 NSEEL_VMCTX NSEEL_VM_alloc(); // return a handle
+void NSEEL_VM_clearRam(NSEEL_VMCTX ctx); // script memory back to all zero
 void NSEEL_VM_free(NSEEL_VMCTX ctx); // free when done with a VM and ALL of its code have been freed, as well
 // validateFunc can return error message if not permitted
 void NSEEL_VM_SetFunctionValidator(NSEEL_VMCTX, const char * (*validateFunc)(const char *fn_name, void *user), void *user);

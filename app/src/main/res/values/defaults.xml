@@ -6,6 +6,7 @@
 
     <!-- Internal -->
     <bool name="default_first_boot" translatable="false" tools:keep="@bool/default_first_boot">true</bool>
+    <integer name="default_assets_installed_version" translatable="false" tools:keep="@integer/default_assets_installed_version">0</integer>
     <integer name="default_snooze_translation_notice" translatable="false" tools:keep="@integer/default_snooze_translation_notice">0</integer>
     <bool name="default_android15_screenrecord_restriction_seen" translatable="false" tools:keep="@bool/default_android15_screenrecord_restriction_seen">false</bool>
     <integer name="default_update_check_timeout" translatable="false" tools:keep="@integer/default_update_check_timeout">0</integer>
@@ -38,6 +39,7 @@
     <bool name="default_powersave_suspend" translatable="false">true</bool>
     <string name="default_audioformat_encoding" translatable="false">1</string>
     <integer name="default_audioformat_buffersize" translatable="false">8192</integer>
+    <bool name="default_audioformat_low_latency" translatable="false">false</bool>
     <bool name="default_audioformat_processing" translatable="false">true</bool>
     <bool name="default_audioformat_enhanced_processing" translatable="false">false</bool>
     <bool name="default_audioformat_optimization_benchmark" translatable="false">false</bool>

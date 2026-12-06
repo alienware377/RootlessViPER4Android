@@ -328,15 +328,90 @@ void JamesDSPReallocateBlock(JamesDSPLib *jdsp, size_t n)
 	if (tmp1)
 		free(tmp1);
 }
+/* Partition size for the plain FFT convolvers. They have one partition size
+   and no benchmark to pick it, so it simply follows the block the effects see:
+   the next power of two, inside the range where it pays. Below 64 the segment
+   count (and the multiply-add per frame) grows faster than the transforms
+   shrink; above 4096 one block already spans most of an 8192-tap filter. When
+   the engine resamples, the effects see fewer or more frames than the caller
+   hands in. */
+#define CONV_PART_MIN 64
+#define CONV_PART_MAX 4096
+/* A partition more than this many times too big is worth giving up. */
+#define CONV_SHRINK_RATIO 4
+/* Seconds after a partition change before another shrink is allowed. */
+#define CONV_SHRINK_HOLD 10.0
+static unsigned int convPartitionFor(JamesDSPLib *jdsp)
+{
+	double n = (double)jdsp->blockSize;
+	if (jdsp->enableASRC && jdsp->trueSampleRate > 0.0f)
+		n = ceil(n * (double)jdsp->fs / (double)jdsp->trueSampleRate);
+	unsigned int p = next_pow_2(n < 1.0 ? 1u : (n > 1e6 ? 1000000u : (unsigned int)n));
+	if (p < CONV_PART_MIN)
+		p = CONV_PART_MIN;
+	if (p > CONV_PART_MAX)
+		p = CONV_PART_MAX;
+	return p;
+}
+/* Without benchmark data (always in root mode, off by default in the app) the
+   plain convolvers used to stay at the size the engine was created with: 4096
+   in the HAL, 128 in the app. Re-partition them when the callback size says so.
+
+   A bigger block is taken at once: a callback larger than the partition is
+   still correct but spends its time in the multiply-add. A smaller one has to
+   be at least CONV_SHRINK_RATIO times smaller and not follow another change
+   within CONV_SHRINK_HOLD seconds, so that a driver that alternates between
+   two sizes, or jitters around a power of two, does not rebuild (and drop the
+   convolver tails) on every call. A rebuild only ever costs efficiency, never
+   correctness, so skipping one is always safe.
+
+   A disabled effect is left as it is: its next Enable sees the stale
+   partition and rebuilds. The two-stage choice for the user convolver and the
+   long crossfeed stays with the benchmark. */
+static void JamesDSPRepartitionPlainConvolvers(JamesDSPLib *jdsp, char refreshAll)
+{
+	const unsigned int target = convPartitionFor(jdsp);
+	const unsigned int cur = next_pow_2(jdsp->convBlock);
+	if (target == cur)
+		return;
+	const double now = crossPlatformCurTime();
+	if (target < cur)
+	{
+		if (target * CONV_SHRINK_RATIO > cur)
+			return;
+		if (jdsp->convBlockTime > 0.0 && now >= jdsp->convBlockTime && now - jdsp->convBlockTime < CONV_SHRINK_HOLD)
+			return;
+	}
+	/* Published under the lock: the settings thread loads convolver pairs from
+	   this value while holding it. */
+	jdsp_lock(jdsp);
+	jdsp->convBlock = target;
+	jdsp->convBlockTime = now;
+	jdsp_unlock(jdsp);
+	CrossfeedRepartition(jdsp);
+	/* Enable is asked not to switch anything on: the rebuild of a stale
+	   partition does not depend on it, and the enabled flags belong to the
+	   settings thread, which clears them without the lock. */
+	if (refreshAll)
+	{
+		if (jdsp->arbitraryMagEnabled)
+			ArbitraryResponseEqualizerEnable(jdsp, 0);
+		if (jdsp->equalizerEnabled)
+			MultimodalEqualizerEnable(jdsp, 0);
+	}
+}
 void JamesDSPRefreshConvolutions(JamesDSPLib *jdsp, char refreshAll)
 {
-    // Temporary(?) bug fix when benchmarks are off
-   if(!benchmarkEnable) {
-#ifdef DEBUG
-        __android_log_print(ANDROID_LOG_INFO, TAG, "ignoring call to JamesDSPRefreshConvolutions(...) because benchmarks are disabled");
-#endif
-        return;
-    }
+	if (!benchmarkEnable)
+	{
+		JamesDSPRepartitionPlainConvolvers(jdsp, refreshAll);
+		return;
+	}
+	/* Benchmark data present: everything is rebuilt for the exact block size. */
+	jdsp_lock(jdsp);
+	jdsp->convBlock = (unsigned int)jdsp->blockSize;
+	jdsp->convBlockTime = crossPlatformCurTime();
+	jdsp_unlock(jdsp);
 
 #ifdef DEBUG
 	__android_log_print(ANDROID_LOG_INFO, TAG, "Buffer size changed, update convolution object to maximize performance");
@@ -498,6 +573,16 @@ void JamesDSPSetChainOrder(JamesDSPLib *jdsp, const int *order, int count)
 	jdsp_unlock(jdsp);
 }
 
+// Reads an enabled flag without the engine lock. A 0 only means the effect is
+// skipped for this block, which is what the locked read gave a moment earlier
+// anyway, so the audio thread does not wait on the lock for an effect that is
+// off (a long rebuild of something unrelated would otherwise hold up every
+// block). A 1 is read again under the lock before the effect runs.
+#define JDSP_FLAG(f) __atomic_load_n(&(f), __ATOMIC_RELAXED)
+// Runs a locked effect when its flag is up, with the flag checked again under
+// the lock; the settings thread changes the effect's state under that lock.
+#define JDSP_RUN_LOCKED(flag, call) if (JDSP_FLAG(flag)) { jdsp_lock(jdsp); if (flag) call; jdsp_unlock(jdsp); }
+
 // Runs a single effect if it is enabled. Convolver, DDC and Liveprog touch
 // state that can be swapped from another thread, so they take the lock.
 static void jdspDispatchEffect(JamesDSPLib *jdsp, int id, size_t n)
@@ -512,22 +597,16 @@ static void jdspDispatchEffect(JamesDSPLib *jdsp, int id, size_t n)
 		// (transform, lengths, windows, function pointer), and a block
 		// running on the half-built result jumped through a stale pointer
 		// with the new lengths and read gigabytes out of bounds.
-		jdsp_lock(jdsp);
-		if (jdsp->compEnabled) CompressorProcess(jdsp, n);
-		jdsp_unlock(jdsp);
+		JDSP_RUN_LOCKED(jdsp->compEnabled, CompressorProcess(jdsp, n));
 		break;
 	case JDSP_EFX_PITCHSHIFT:
-		jdsp_lock(jdsp);
-		if (jdsp->pitchShiftEnabled) PitchShiftProcess(jdsp, n);
-		jdsp_unlock(jdsp);
+		JDSP_RUN_LOCKED(jdsp->pitchShiftEnabled, PitchShiftProcess(jdsp, n));
 		break;
 	case JDSP_EFX_FETCOMP:
 		if (jdsp->fetCompEnabled) FetCompProcess(jdsp, n);
 		break;
 	case JDSP_EFX_DIFFSURROUND:
-		jdsp_lock(jdsp);
-		if (jdsp->diffSurroundEnabled) DiffSurroundProcess(jdsp, n);
-		jdsp_unlock(jdsp);
+		JDSP_RUN_LOCKED(jdsp->diffSurroundEnabled, DiffSurroundProcess(jdsp, n));
 		break;
 	case JDSP_EFX_BASSBOOST:
 		if (jdsp->bassBoostEnabled) BassBoostProcess(jdsp, n);
@@ -544,50 +623,46 @@ static void jdspDispatchEffect(JamesDSPLib *jdsp, int id, size_t n)
 	case JDSP_EFX_EQUALIZER:
 		// Both EQs locked: their convolvers are rebuilt and refreshed from
 		// the settings thread, and a block must not run through them halfway.
-		jdsp_lock(jdsp);
-		if (jdsp->equalizerEnabled) MultimodalEqualizerProcess(jdsp, n);
-		jdsp_unlock(jdsp);
+		JDSP_RUN_LOCKED(jdsp->equalizerEnabled, MultimodalEqualizerProcess(jdsp, n));
 		break;
 	case JDSP_EFX_ARBITRARYMAG:
-		jdsp_lock(jdsp);
-		if (jdsp->arbitraryMagEnabled) ArbitraryResponseEqualizerProcess(jdsp, n);
-		jdsp_unlock(jdsp);
+		JDSP_RUN_LOCKED(jdsp->arbitraryMagEnabled, ArbitraryResponseEqualizerProcess(jdsp, n));
 		break;
 	case JDSP_EFX_CONVOLVER:
-		jdsp_lock(jdsp);
-		if (jdsp->convolverEnabled && jdsp->conv.process)
-			jdsp->conv.process(jdsp, n);
-		jdsp_unlock(jdsp);
+		if (JDSP_FLAG(jdsp->convolverEnabled))
+		{
+			jdsp_lock(jdsp);
+			if (jdsp->convolverEnabled && jdsp->conv.process)
+				jdsp->conv.process(jdsp, n);
+			jdsp_unlock(jdsp);
+		}
 		break;
 	case JDSP_EFX_DDC:
-		jdsp_lock(jdsp);
-		if (jdsp->ddcEnabled) DDCProcess(jdsp, n);
-		jdsp_unlock(jdsp);
+		JDSP_RUN_LOCKED(jdsp->ddcEnabled, DDCProcess(jdsp, n));
 		break;
 	case JDSP_EFX_LIVEPROG:
-		jdsp_lock(jdsp);
-		if (jdsp->liveprogEnabled) LiveProgProcess(jdsp, n);
-		jdsp_unlock(jdsp);
+		JDSP_RUN_LOCKED(jdsp->liveprogEnabled, LiveProgProcess(jdsp, n));
 		break;
 	case JDSP_EFX_LIVEPROG2:
 	case JDSP_EFX_LIVEPROG3:
 	case JDSP_EFX_LIVEPROG4:
 	{
 		int slot = id - JDSP_EFX_LIVEPROG;
-		jdsp_lock(jdsp);
 		if (slot >= 1 && slot <= JDSP_LIVEPROG_EXTRA &&
-			jdsp->liveprogExtraEnabled[slot - 1])
-			LiveProgProcessSlot(jdsp, slot, n);
-		jdsp_unlock(jdsp);
+			JDSP_FLAG(jdsp->liveprogExtraEnabled[slot - 1]))
+		{
+			jdsp_lock(jdsp);
+			if (jdsp->liveprogExtraEnabled[slot - 1])
+				LiveProgProcessSlot(jdsp, slot, n);
+			jdsp_unlock(jdsp);
+		}
 		break;
 	}
 	case JDSP_EFX_CROSSFEED:
 		// Locked like the convolver: CrossfeedEnable frees and rebuilds these
 		// convolvers from the settings thread, and a block running through
 		// them meanwhile read freed memory or a null pointer.
-		jdsp_lock(jdsp);
-		if (jdsp->crossfeedEnabled) CrossfeedProcess(jdsp, n);
-		jdsp_unlock(jdsp);
+		JDSP_RUN_LOCKED(jdsp->crossfeedEnabled, CrossfeedProcess(jdsp, n));
 		break;
 	case JDSP_EFX_CURE:
 		if (jdsp->cureEnabled) CureProcess(jdsp, n);
@@ -599,9 +674,7 @@ static void jdspDispatchEffect(JamesDSPLib *jdsp, int id, size_t n)
 		if (jdsp->fieldSurroundEnabled) FieldSurroundProcess(jdsp, n);
 		break;
 	case JDSP_EFX_HPSURROUND:
-		jdsp_lock(jdsp);
-		if (jdsp->hpSurroundEnabled) HpSurroundProcess(jdsp, n);
-		jdsp_unlock(jdsp);
+		JDSP_RUN_LOCKED(jdsp->hpSurroundEnabled, HpSurroundProcess(jdsp, n));
 		break;
 	case JDSP_EFX_SPECTRUMEXT:
 		if (jdsp->spectrumExtEnabled) SpectrumExtensionProcess(jdsp, n);
@@ -619,259 +692,170 @@ static void jdspDispatchEffect(JamesDSPLib *jdsp, int id, size_t n)
 		if (jdsp->reverbEnabled) ReverbProcess(jdsp, n);
 		break;
 	case JDSP_EFX_VREVERB:
-		jdsp_lock(jdsp);
-		if (jdsp->vreverbEnabled) VReverbProcess(jdsp, n);
-		jdsp_unlock(jdsp);
+		JDSP_RUN_LOCKED(jdsp->vreverbEnabled, VReverbProcess(jdsp, n));
 		break;
 	case JDSP_EFX_ECHODELAY:
-		jdsp_lock(jdsp);
-		if (jdsp->echoDelayEnabled) EchoDelayProcess(jdsp, n);
-		jdsp_unlock(jdsp);
+		JDSP_RUN_LOCKED(jdsp->echoDelayEnabled, EchoDelayProcess(jdsp, n));
 		break;
 	case JDSP_EFX_MULTIBANDDIST:
-		jdsp_lock(jdsp);
-		if (jdsp->multibandDistEnabled) MultibandDistProcess(jdsp, n);
-		jdsp_unlock(jdsp);
+		JDSP_RUN_LOCKED(jdsp->multibandDistEnabled, MultibandDistProcess(jdsp, n));
 		break;
 	case JDSP_EFX_MAXIMIZER:
-		jdsp_lock(jdsp);
-		if (jdsp->maximizerEnabled) MaximizerProcess(jdsp, n);
-		jdsp_unlock(jdsp);
+		JDSP_RUN_LOCKED(jdsp->maximizerEnabled, MaximizerProcess(jdsp, n));
 		break;
 	case JDSP_EFX_DYNAMICEQ:
-		jdsp_lock(jdsp);
-		if (jdsp->dynamicEqEnabled) DynamicEqProcess(jdsp, n);
-		jdsp_unlock(jdsp);
+		JDSP_RUN_LOCKED(jdsp->dynamicEqEnabled, DynamicEqProcess(jdsp, n));
 		break;
 	case JDSP_EFX_IMAGING:
-		jdsp_lock(jdsp);
-		if (jdsp->imagingEnabled) ImagingProcess(jdsp, n);
-		jdsp_unlock(jdsp);
+		JDSP_RUN_LOCKED(jdsp->imagingEnabled, ImagingProcess(jdsp, n));
 		break;
 	case JDSP_EFX_TRANSIENT:
-		jdsp_lock(jdsp);
-		if (jdsp->transientEnabled) TransientProcess(jdsp, n);
-		jdsp_unlock(jdsp);
+		JDSP_RUN_LOCKED(jdsp->transientEnabled, TransientProcess(jdsp, n));
 		break;
 	case JDSP_EFX_LOWEND:
-		jdsp_lock(jdsp);
-		if (jdsp->lowEndEnabled) LowEndProcess(jdsp, n);
-		jdsp_unlock(jdsp);
+		JDSP_RUN_LOCKED(jdsp->lowEndEnabled, LowEndProcess(jdsp, n));
 		break;
 	case JDSP_EFX_EXCITER:
-		jdsp_lock(jdsp);
-		if (jdsp->exciterEnabled) ExciterProcess(jdsp, n);
-		jdsp_unlock(jdsp);
+		JDSP_RUN_LOCKED(jdsp->exciterEnabled, ExciterProcess(jdsp, n));
 		break;
 	case JDSP_EFX_TAPE:
-		jdsp_lock(jdsp);
-		if (jdsp->tapeEnabled) TapeProcess(jdsp, n);
-		jdsp_unlock(jdsp);
+		JDSP_RUN_LOCKED(jdsp->tapeEnabled, TapeProcess(jdsp, n));
 		break;
 	case JDSP_EFX_VINYL:
-		jdsp_lock(jdsp);
-		if (jdsp->vinylEnabled) VinylProcess(jdsp, n);
-		jdsp_unlock(jdsp);
+		JDSP_RUN_LOCKED(jdsp->vinylEnabled, VinylProcess(jdsp, n));
 		break;
 	case JDSP_EFX_BALANCE:
-		jdsp_lock(jdsp);
-		if (jdsp->balanceEnabled) BalanceProcess(jdsp, n);
-		jdsp_unlock(jdsp);
+		JDSP_RUN_LOCKED(jdsp->balanceEnabled, BalanceProcess(jdsp, n));
 		break;
 	case JDSP_EFX_LUFSNORM:
-		jdsp_lock(jdsp);
-		if (jdsp->lufsNormEnabled) LufsNormalizerProcess(jdsp, n);
-		jdsp_unlock(jdsp);
+		JDSP_RUN_LOCKED(jdsp->lufsNormEnabled, LufsNormalizerProcess(jdsp, n));
 		break;
 	case JDSP_EFX_LOUDNESS:
 		// Locked: a volume change redesigns it from the settings thread.
-		jdsp_lock(jdsp);
-		if (jdsp->loudnessEnabled) LoudnessProcess(jdsp, n);
-		jdsp_unlock(jdsp);
+		JDSP_RUN_LOCKED(jdsp->loudnessEnabled, LoudnessProcess(jdsp, n));
 		break;
 	case JDSP_EFX_SHAPER:
 		// Locked: a rate change can swap its buffers from the settings thread.
-		jdsp_lock(jdsp);
-		if (jdsp->shaperEnabled) SpectralShaperProcess(jdsp, n);
-		jdsp_unlock(jdsp);
+		JDSP_RUN_LOCKED(jdsp->shaperEnabled, SpectralShaperProcess(jdsp, n));
 		break;
 	case JDSP_EFX_BINAURAL:
 		// Locked: a rate change or a new head set can swap its buffers from
 		// the settings thread.
-		jdsp_lock(jdsp);
-		if (jdsp->binauralEnabled) BinauralUpmixProcess(jdsp, n);
-		jdsp_unlock(jdsp);
+		JDSP_RUN_LOCKED(jdsp->binauralEnabled, BinauralUpmixProcess(jdsp, n));
 		break;
 	case JDSP_EFX_SUBHARMONIC:
-		jdsp_lock(jdsp);
-		if (jdsp->subHarmonicEnabled) SubHarmonicProcess(jdsp, n);
-		jdsp_unlock(jdsp);
+		JDSP_RUN_LOCKED(jdsp->subHarmonicEnabled, SubHarmonicProcess(jdsp, n));
 		break;
 	default:
 		break;
 	}
 }
 
-// Process
-void JamesDSPProcess(JamesDSPLib *jdsp, size_t n)
+// The chain order for this block, copied into the audio thread's own array
+// (chainCache) so a reorder from the settings thread cannot land in the
+// middle of a block. It is normally taken under the lock. When the settings
+// thread is holding the lock for something long, the block does not wait for
+// it and runs on the copy from the last block instead: that is a complete
+// order too, so no effect is skipped or run twice, and the new order applies
+// from the next block. The first block has no copy yet and does wait.
+static void jdspChainCopy(JamesDSPLib *jdsp)
 {
-	// Run the effects in the user-defined order
-	// A copy of the order taken under the lock, so a reorder from the settings
-	// thread cannot land in the middle of this block. The lock is released
-	// before dispatching, since the dispatch takes it again for some effects.
-	int chain[JDSP_EFX_MAX];
-	jdsp_lock(jdsp);
-	const int chainCount = jdsp->chainCount;
-	memcpy(chain, jdsp->chainOrder, chainCount * sizeof(int));
-	jdsp_unlock(jdsp);
-	for (int chainIndex = 0; chainIndex < chainCount; chainIndex++)
-		jdspDispatchEffect(jdsp, chain[chainIndex], n);
-	// Output
-	for (size_t i = 0; i < n; i++)
+	jdsp->chainCacheCount = jdsp->chainCount;
+	memcpy(jdsp->chainCache, jdsp->chainOrder, jdsp->chainCount * sizeof(int));
+	jdsp->chainCacheValid = 1;
+}
+static int jdspChainSnapshot(JamesDSPLib *jdsp)
+{
+	if (!jdsp->isMutexSuccess)
+		jdspChainCopy(jdsp);
+	else if (pthread_mutex_trylock(&jdsp->m_in_processing) == 0)
 	{
-		float xL = jdsp->tmpBuffer[0][i] * jdsp->postGain;
-		float xR = jdsp->tmpBuffer[1][i] * jdsp->postGain;
-		// A non-finite sample latched the default limiter for good: once its
-		// envelope is Inf the gain is 0 (silence) and once it is NaN every
-		// sample is NaN, and nothing but a new engine reset it. Drop it here,
-		// before any limiter mode sees it.
-		if (!isfinite(xL)) xL = 0.0f;
-		if (!isfinite(xR)) xR = 0.0f;
-		if (jdsp->limiter.mode == 2)
-		{
-			// Limiter off
-			jdsp->tmpBuffer[0][i] = xL;
-			jdsp->tmpBuffer[1][i] = xR;
-		}
-		else if (jdsp->limiter.mode == 1)
-		{
-			// Soft saturation (loudness maximizer style)
-			float th = jdsp->limiter.threshold;
-			jdsp->tmpBuffer[0][i] = th * tanhf(xL / th);
-			jdsp->tmpBuffer[1][i] = th * tanhf(xR / th);
-		}
-		else if (jdsp->limiter.mode == 3)
-		{
-			/* ViPER classic: the original V4A SoftwareLimiter behaviour.
-			   A 256-sample lookahead lets the smoothed attack duck just in
-			   time; the windowed maximum keeps low frequencies from rippling
-			   the gain; the final clamp hard-catches the residue, which is
-			   the subtle transient "bite" V4A was known for. */
-			JLimiter *lim = &jdsp->limiter;
-			float r1 = fabsf(xL);
-			float r2 = fabsf(xR);
-			float m = r1 > r2 ? r1 : r2;
-			int leaf = 256 + lim->vIdx;
-			lim->vTree[leaf] = m;
-			for (leaf >>= 1; leaf >= 1; leaf >>= 1)
-			{
-				float a = lim->vTree[leaf << 1];
-				float b = lim->vTree[(leaf << 1) | 1];
-				lim->vTree[leaf] = a > b ? a : b;
-			}
-			float wmax = lim->vTree[1];
-			float gate = lim->threshold;
-			float target = (wmax > gate) ? (gate / wmax) : 1.0f;
-			lim->vAtt = target * 0.0999f + lim->vAtt * 0.8999f;
-			float rel = lim->vGain + (1.0f - lim->relCoef) * (1.0f - lim->vGain);
-			lim->vGain = lim->vAtt < rel ? lim->vAtt : rel;
-			int rd = (lim->vIdx + 1) & 255;
-			float dL = lim->vLook[0][rd];
-			float dR = lim->vLook[1][rd];
-			lim->vLook[0][lim->vIdx] = xL;
-			lim->vLook[1][lim->vIdx] = xR;
-			lim->vIdx = rd;
-			float oL = dL * lim->vGain;
-			float oR = dR * lim->vGain;
-			float om = fabsf(oL) > fabsf(oR) ? fabsf(oL) : fabsf(oR);
-			if (om >= gate)
-			{
-				float dm = fabsf(dL) > fabsf(dR) ? fabsf(dL) : fabsf(dR);
-				float g2 = (dm > 1e-9f) ? (gate / dm) : 1.0f;
-				lim->vGain = g2;
-				oL = dL * g2;
-				oR = dR * g2;
-			}
-			jdsp->tmpBuffer[0][i] = oL;
-			jdsp->tmpBuffer[1][i] = oR;
-		}
-		else
-		{
-			float rect1 = fabsf(xL);
-			float rect2 = fabsf(xR);
-			float maxLR = max(rect1, rect2);
-			if (maxLR < jdsp->limiter.threshold)
-				maxLR = jdsp->limiter.threshold;
-			if (maxLR > jdsp->limiter.envOverThreshold)
-				jdsp->limiter.envOverThreshold = maxLR;
-			else
-				jdsp->limiter.envOverThreshold = maxLR + jdsp->limiter.relCoef * (jdsp->limiter.envOverThreshold - maxLR);
-			float gR = jdsp->limiter.threshold / jdsp->limiter.envOverThreshold;
-			jdsp->tmpBuffer[0][i] = xL * gR;
-			jdsp->tmpBuffer[1][i] = xR * gR;
-			/* This sample is limited by the full envelope above; only what is
-			   remembered for the next ones is capped, at 36 dB over the
-			   threshold. Uncapped, the decay back from one huge sample took
-			   the release time times its log: 1.4 s of silence after a 1e10
-			   glitch upstream, seconds more for bigger ones. Up to +36 dB
-			   nothing changes. */
-			if (jdsp->limiter.envOverThreshold > jdsp->limiter.threshold * 64.0f)
-				jdsp->limiter.envOverThreshold = jdsp->limiter.threshold * 64.0f;
-		}
+		jdspChainCopy(jdsp);
+		pthread_mutex_unlock(&jdsp->m_in_processing);
 	}
-	// Smooth volume, after the limiter so it never changes what the limiter
-	// does; it only scales what came out.
+	else if (!jdsp->chainCacheValid)
+	{
+		jdsp_lock(jdsp);
+		jdspChainCopy(jdsp);
+		jdsp_unlock(jdsp);
+	}
+	return jdsp->chainCacheCount;
+}
+// The smooth volume after the limiter. It only needs the lock when it has
+// work: while engaged, or on the very first block (switching on reads the
+// fresh flag to decide where its fade starts, and this block clears it).
+static void jdspSmoothVolumeStage(JamesDSPLib *jdsp, size_t n)
+{
+	if (!JDSP_FLAG(jdsp->smoothVolume.engaged) && !JDSP_FLAG(jdsp->smoothVolume.fresh))
+		return;
 	jdsp_lock(jdsp);
 	if (jdsp->smoothVolume.engaged) SmoothVolumeProcess(jdsp, n);
 	jdsp->smoothVolume.fresh = 0;
 	jdsp_unlock(jdsp);
 }
-void JamesDSPProcessCheckBenchmarkReady(JamesDSPLib *jdsp, size_t n)
+// The output stage that runs on every block: post gain, then the limiter.
+// The fields it reads are copied into locals once per block, since the stores
+// to the sample buffers might alias the limiter's floats as far as the
+// compiler can tell, which made it reload them for every sample.
+static void jdspOutputStage(JamesDSPLib *jdsp, size_t n)
 {
-	// Run the effects in the user-defined order
-	int chain[JDSP_EFX_MAX];
-	jdsp_lock(jdsp);
-	const int chainCount = jdsp->chainCount;
-	memcpy(chain, jdsp->chainOrder, chainCount * sizeof(int));
-	jdsp_unlock(jdsp);
-	for (int chainIndex = 0; chainIndex < chainCount; chainIndex++)
-		jdspDispatchEffect(jdsp, chain[chainIndex], n);
-	// Output
-	for (size_t i = 0; i < n; i++)
+	float *const left = jdsp->tmpBuffer[0];
+	float *const right = jdsp->tmpBuffer[1];
+	const float postGain = jdsp->postGain;
+	JLimiter *const lim = &jdsp->limiter;
+	const float threshold = lim->threshold;
+	const float relCoef = lim->relCoef;
+	switch (lim->mode)
 	{
-		float xL = jdsp->tmpBuffer[0][i] * jdsp->postGain;
-		float xR = jdsp->tmpBuffer[1][i] * jdsp->postGain;
-		// A non-finite sample latched the default limiter for good: once its
-		// envelope is Inf the gain is 0 (silence) and once it is NaN every
-		// sample is NaN, and nothing but a new engine reset it. Drop it here,
-		// before any limiter mode sees it.
-		if (!isfinite(xL)) xL = 0.0f;
-		if (!isfinite(xR)) xR = 0.0f;
-		if (jdsp->limiter.mode == 2)
+	case 2:
+		// Limiter off
+		for (size_t i = 0; i < n; i++)
 		{
-			// Limiter off
-			jdsp->tmpBuffer[0][i] = xL;
-			jdsp->tmpBuffer[1][i] = xR;
+			float xL = left[i] * postGain;
+			float xR = right[i] * postGain;
+			// A non-finite sample latched the default limiter for good: once its
+			// envelope is Inf the gain is 0 (silence) and once it is NaN every
+			// sample is NaN, and nothing but a new engine reset it. Drop it here,
+			// before any limiter mode sees it.
+			if (!isfinite(xL)) xL = 0.0f;
+			if (!isfinite(xR)) xR = 0.0f;
+			left[i] = xL;
+			right[i] = xR;
 		}
-		else if (jdsp->limiter.mode == 1)
+		break;
+	case 1:
+		// Soft saturation (loudness maximizer style)
+		for (size_t i = 0; i < n; i++)
 		{
-			// Soft saturation (loudness maximizer style)
-			float th = jdsp->limiter.threshold;
-			jdsp->tmpBuffer[0][i] = th * tanhf(xL / th);
-			jdsp->tmpBuffer[1][i] = th * tanhf(xR / th);
+			float xL = left[i] * postGain;
+			float xR = right[i] * postGain;
+			if (!isfinite(xL)) xL = 0.0f;
+			if (!isfinite(xR)) xR = 0.0f;
+			float th = threshold;
+			left[i] = th * tanhf(xL / th);
+			right[i] = th * tanhf(xR / th);
 		}
-		else if (jdsp->limiter.mode == 3)
+		break;
+	case 3:
+	{
+		/* ViPER classic: the original V4A SoftwareLimiter behaviour.
+		   A 256-sample lookahead lets the smoothed attack duck just in
+		   time; the windowed maximum keeps low frequencies from rippling
+		   the gain; the final clamp hard-catches the residue, which is
+		   the subtle transient "bite" V4A was known for. */
+		int vIdx = lim->vIdx;
+		float vAtt = lim->vAtt;
+		float vGain = lim->vGain;
+		for (size_t i = 0; i < n; i++)
 		{
-			/* ViPER classic: the original V4A SoftwareLimiter behaviour.
-			   A 256-sample lookahead lets the smoothed attack duck just in
-			   time; the windowed maximum keeps low frequencies from rippling
-			   the gain; the final clamp hard-catches the residue, which is
-			   the subtle transient "bite" V4A was known for. */
-			JLimiter *lim = &jdsp->limiter;
+			float xL = left[i] * postGain;
+			float xR = right[i] * postGain;
+			if (!isfinite(xL)) xL = 0.0f;
+			if (!isfinite(xR)) xR = 0.0f;
 			float r1 = fabsf(xL);
 			float r2 = fabsf(xR);
 			float m = r1 > r2 ? r1 : r2;
-			int leaf = 256 + lim->vIdx;
+			int leaf = 256 + vIdx;
 			lim->vTree[leaf] = m;
 			for (leaf >>= 1; leaf >= 1; leaf >>= 1)
 			{
@@ -880,61 +864,95 @@ void JamesDSPProcessCheckBenchmarkReady(JamesDSPLib *jdsp, size_t n)
 				lim->vTree[leaf] = a > b ? a : b;
 			}
 			float wmax = lim->vTree[1];
-			float gate = lim->threshold;
+			float gate = threshold;
 			float target = (wmax > gate) ? (gate / wmax) : 1.0f;
-			lim->vAtt = target * 0.0999f + lim->vAtt * 0.8999f;
-			float rel = lim->vGain + (1.0f - lim->relCoef) * (1.0f - lim->vGain);
-			lim->vGain = lim->vAtt < rel ? lim->vAtt : rel;
-			int rd = (lim->vIdx + 1) & 255;
+			vAtt = target * 0.0999f + vAtt * 0.8999f;
+			float rel = vGain + (1.0f - relCoef) * (1.0f - vGain);
+			vGain = vAtt < rel ? vAtt : rel;
+			int rd = (vIdx + 1) & 255;
 			float dL = lim->vLook[0][rd];
 			float dR = lim->vLook[1][rd];
-			lim->vLook[0][lim->vIdx] = xL;
-			lim->vLook[1][lim->vIdx] = xR;
-			lim->vIdx = rd;
-			float oL = dL * lim->vGain;
-			float oR = dR * lim->vGain;
+			lim->vLook[0][vIdx] = xL;
+			lim->vLook[1][vIdx] = xR;
+			vIdx = rd;
+			float oL = dL * vGain;
+			float oR = dR * vGain;
 			float om = fabsf(oL) > fabsf(oR) ? fabsf(oL) : fabsf(oR);
 			if (om >= gate)
 			{
 				float dm = fabsf(dL) > fabsf(dR) ? fabsf(dL) : fabsf(dR);
 				float g2 = (dm > 1e-9f) ? (gate / dm) : 1.0f;
-				lim->vGain = g2;
+				vGain = g2;
 				oL = dL * g2;
 				oR = dR * g2;
 			}
-			jdsp->tmpBuffer[0][i] = oL;
-			jdsp->tmpBuffer[1][i] = oR;
+			left[i] = oL;
+			right[i] = oR;
 		}
-		else
+		lim->vIdx = vIdx;
+		lim->vAtt = vAtt;
+		lim->vGain = vGain;
+		break;
+	}
+	default:
+	{
+		float envOverThreshold = lim->envOverThreshold;
+		for (size_t i = 0; i < n; i++)
 		{
+			float xL = left[i] * postGain;
+			float xR = right[i] * postGain;
+			if (!isfinite(xL)) xL = 0.0f;
+			if (!isfinite(xR)) xR = 0.0f;
 			float rect1 = fabsf(xL);
 			float rect2 = fabsf(xR);
 			float maxLR = max(rect1, rect2);
-			if (maxLR < jdsp->limiter.threshold)
-				maxLR = jdsp->limiter.threshold;
-			if (maxLR > jdsp->limiter.envOverThreshold)
-				jdsp->limiter.envOverThreshold = maxLR;
+			if (maxLR < threshold)
+				maxLR = threshold;
+			if (maxLR > envOverThreshold)
+				envOverThreshold = maxLR;
 			else
-				jdsp->limiter.envOverThreshold = maxLR + jdsp->limiter.relCoef * (jdsp->limiter.envOverThreshold - maxLR);
-			float gR = jdsp->limiter.threshold / jdsp->limiter.envOverThreshold;
-			jdsp->tmpBuffer[0][i] = xL * gR;
-			jdsp->tmpBuffer[1][i] = xR * gR;
+				envOverThreshold = maxLR + relCoef * (envOverThreshold - maxLR);
+			float gR = threshold / envOverThreshold;
+			left[i] = xL * gR;
+			right[i] = xR * gR;
 			/* This sample is limited by the full envelope above; only what is
 			   remembered for the next ones is capped, at 36 dB over the
 			   threshold. Uncapped, the decay back from one huge sample took
 			   the release time times its log: 1.4 s of silence after a 1e10
 			   glitch upstream, seconds more for bigger ones. Up to +36 dB
 			   nothing changes. */
-			if (jdsp->limiter.envOverThreshold > jdsp->limiter.threshold * 64.0f)
-				jdsp->limiter.envOverThreshold = jdsp->limiter.threshold * 64.0f;
+			if (envOverThreshold > threshold * 64.0f)
+				envOverThreshold = threshold * 64.0f;
 		}
+		lim->envOverThreshold = envOverThreshold;
+		break;
 	}
+	}
+}
+// Process
+void JamesDSPProcess(JamesDSPLib *jdsp, size_t n)
+{
+	// Run the effects in the user-defined order
+	const int chainCount = jdspChainSnapshot(jdsp);
+	for (int chainIndex = 0; chainIndex < chainCount; chainIndex++)
+		jdspDispatchEffect(jdsp, jdsp->chainCache[chainIndex], n);
+	// Output
+	jdspOutputStage(jdsp, n);
 	// Smooth volume, after the limiter so it never changes what the limiter
 	// does; it only scales what came out.
-	jdsp_lock(jdsp);
-	if (jdsp->smoothVolume.engaged) SmoothVolumeProcess(jdsp, n);
-	jdsp->smoothVolume.fresh = 0;
-	jdsp_unlock(jdsp);
+	jdspSmoothVolumeStage(jdsp, n);
+}
+void JamesDSPProcessCheckBenchmarkReady(JamesDSPLib *jdsp, size_t n)
+{
+	// Run the effects in the user-defined order
+	const int chainCount = jdspChainSnapshot(jdsp);
+	for (int chainIndex = 0; chainIndex < chainCount; chainIndex++)
+		jdspDispatchEffect(jdsp, jdsp->chainCache[chainIndex], n);
+	// Output
+	jdspOutputStage(jdsp, n);
+	// Smooth volume, after the limiter so it never changes what the limiter
+	// does; it only scales what came out.
+	jdspSmoothVolumeStage(jdsp, n);
 	if (benchmarkCompletionFlag == 1)
 	{
 #ifdef DEBUG
@@ -1022,6 +1040,11 @@ uint32_t RingBufferingStereo(RingBuffer *fifo[2], const float *buffer1, const fl
 	}
 	return lenOut;
 }
+/* Taps per phase of the rate converters. JamesDSPInit used 64 and
+   JamesDSPSetSampleRate 32, so a stream got a different filter, and a different
+   CPU cost, depending on how the engine reached its rate. Both apps create the
+   engine at 48 kHz and move it, so 32 is what has always run on devices. */
+#define JDSP_ASRC_TAPS 32
 void InitIntegerASRCHandler(IntegerASRCHandler *asrc, unsigned long long workingFs, unsigned long long inFs, unsigned int polyphaseFIRTaps, char minphase, SRCResampler *inst1, SRCResampler *inst2)
 {
 	double ratio = (double)workingFs / (double)inFs;
@@ -1151,11 +1174,17 @@ static void JamesDSPRunBlock(JamesDSPLib *jdsp, size_t n)
 	/* The output stage drops non-finite samples, but the resampler runs after
 	   it: with the limiter off, a huge but finite sample overflowed its sums
 	   to Inf and NaN on the way back to the device rate. Nothing non-finite
-	   leaves the engine; in root mode it would go straight into the mixer. */
-	for (size_t i = 0; i < n; i++)
+	   leaves the engine; in root mode it would go straight into the mixer.
+	   Without the resampler the output stage is the last thing to touch the
+	   samples (the smooth volume only turns them down), and every limiter mode
+	   turns finite input into finite output, so there is nothing to catch. */
+	if (jdsp->enableASRC)
 	{
-		if (!isfinite(jdsp->tmpBuffer[0][i])) jdsp->tmpBuffer[0][i] = 0.0f;
-		if (!isfinite(jdsp->tmpBuffer[1][i])) jdsp->tmpBuffer[1][i] = 0.0f;
+		for (size_t i = 0; i < n; i++)
+		{
+			if (!isfinite(jdsp->tmpBuffer[0][i])) jdsp->tmpBuffer[0][i] = 0.0f;
+			if (!isfinite(jdsp->tmpBuffer[1][i])) jdsp->tmpBuffer[1][i] = 0.0f;
+		}
 	}
 #if defined(__SSE__) || defined(__x86_64__)
 	__builtin_ia32_ldmxcsr(saved);
@@ -1474,30 +1503,27 @@ extern const double ccconv2Gain;
 extern const double ccconv3Gain;
 extern const double ccconv4Gain;
 extern const unsigned char CCConv[202119];
-void JamesDSPRefreshBlob(JamesDSPLib *jdsp, double targetFs)
+typedef struct
+{
+	float *ch1[3], *ch2[3], *ch3[3], *ch4[3];
+	int shortLen;
+	float *hrtf[4];
+	int longLen;
+} HrtfBlobSet;
+static void JamesDSPBuildBlobs(HrtfBlobSet *set, double targetFs)
 {
 	const int channelsBlobsShort = 4;
 	double ratio = targetFs / (double)hrtfFs;
 	int outLen = (int)ceil(hrtfLenPerChannel * ratio);
 	int i;
-	if (jdsp->blobsCh1[0])
-	{
-		for (i = 0; i < 3; i++)
-		{
-			free(jdsp->blobsCh1[i]);
-			free(jdsp->blobsCh2[i]);
-			free(jdsp->blobsCh3[i]);
-			free(jdsp->blobsCh4[i]);
-		}
-	}
 	for (i = 0; i < 3; i++)
 	{
-		jdsp->blobsCh1[i] = (float *)malloc(outLen * sizeof(float));
-		jdsp->blobsCh2[i] = (float *)malloc(outLen * sizeof(float));
-		jdsp->blobsCh3[i] = (float *)malloc(outLen * sizeof(float));
-		jdsp->blobsCh4[i] = (float *)malloc(outLen * sizeof(float));
+		set->ch1[i] = (float *)malloc(outLen * sizeof(float));
+		set->ch2[i] = (float *)malloc(outLen * sizeof(float));
+		set->ch3[i] = (float *)malloc(outLen * sizeof(float));
+		set->ch4[i] = (float *)malloc(outLen * sizeof(float));
 	}
-	jdsp->blobsResampledLen = outLen;
+	set->shortLen = outLen;
 	float *tmpBuf = (float *)malloc(outLen * channelsBlobsShort * sizeof(float));
 	memset(tmpBuf, 0, outLen * channelsBlobsShort * sizeof(float));
 
@@ -1516,16 +1542,16 @@ void JamesDSPRefreshBlob(JamesDSPLib *jdsp, double targetFs)
 	drflac_close(pFlac);
 	free(pFrameImpulse);
 
-	float *ptr1[4] = { jdsp->blobsCh1[0], jdsp->blobsCh2[0], jdsp->blobsCh3[0], jdsp->blobsCh4[0] };
+	float *ptr1[4] = { set->ch1[0], set->ch2[0], set->ch3[0], set->ch4[0] };
 	JamesDSPOfflineResampling(CorredHRTFCrossfeed, tmpBuf, hrtfLenPerChannel, outLen, channelsBlobsShort, ratio);
 	free(CorredHRTFCrossfeed);
 	channel_splitFloat(tmpBuf, outLen, ptr1, channelsBlobsShort);
-	float *ptr2[4] = { jdsp->blobsCh1[1], jdsp->blobsCh2[1], jdsp->blobsCh3[1], jdsp->blobsCh4[1] };
+	float *ptr2[4] = { set->ch1[1], set->ch2[1], set->ch3[1], set->ch4[1] };
 	memset(tmpBuf, 0, outLen * channelsBlobsShort * sizeof(float));
 	JamesDSPOfflineResampling(CorredHRTF_Surround1, tmpBuf, hrtfLenPerChannel, outLen, channelsBlobsShort, ratio);
 	free(CorredHRTF_Surround1);
 	channel_splitFloat(tmpBuf, outLen, ptr2, channelsBlobsShort);
-	float *ptr3[4] = { jdsp->blobsCh1[2], jdsp->blobsCh2[2], jdsp->blobsCh3[2], jdsp->blobsCh4[2] };
+	float *ptr3[4] = { set->ch1[2], set->ch2[2], set->ch3[2], set->ch4[2] };
 	memset(tmpBuf, 0, outLen * channelsBlobsShort * sizeof(float));
 	JamesDSPOfflineResampling(CorredHRTF_Surround2, tmpBuf, hrtfLenPerChannel, outLen, channelsBlobsShort, ratio);
 	free(CorredHRTF_Surround2);
@@ -1540,25 +1566,84 @@ void JamesDSPRefreshBlob(JamesDSPLib *jdsp, double targetFs)
 	drflac_read_pcm_frames_f32(pFlac, totalSmps, pFrameImpulse);
 	drflac_close(pFlac);
 	outLen = (int)ceil(sampleCount * ratio);
-	if (jdsp->hrtfblobsResampled[0])
-		for (i = 0; i < 4; i++)
-			free(jdsp->hrtfblobsResampled[i]);
 	for (i = 0; i < 4; i++)
-		jdsp->hrtfblobsResampled[i] = (float *)malloc(outLen * sizeof(float));
-	jdsp->frameLenSVirResampled = outLen;
+		set->hrtf[i] = (float *)malloc(outLen * sizeof(float));
+	set->longLen = outLen;
 	tmpBuf = (float *)malloc(outLen * channelsBlobsShort * sizeof(float));
 	memset(tmpBuf, 0, outLen * channelsBlobsShort * sizeof(float));
 	JamesDSPOfflineResampling(pFrameImpulse, tmpBuf, sampleCount, outLen, channelsBlobsShort, ratio);
 	free(pFrameImpulse);
-	channel_splitFloat(tmpBuf, outLen, jdsp->hrtfblobsResampled, channelsBlobsShort);
+	channel_splitFloat(tmpBuf, outLen, set->hrtf, channelsBlobsShort);
 	free(tmpBuf);
 	for (i = 0; i < outLen; i++)
 	{
-		jdsp->hrtfblobsResampled[0][i] = (float)((double)jdsp->hrtfblobsResampled[0][i] * ccconv1Gain);
-		jdsp->hrtfblobsResampled[1][i] = (float)((double)jdsp->hrtfblobsResampled[1][i] * ccconv2Gain);
-		jdsp->hrtfblobsResampled[2][i] = (float)((double)jdsp->hrtfblobsResampled[2][i] * ccconv3Gain);
-		jdsp->hrtfblobsResampled[3][i] = (float)((double)jdsp->hrtfblobsResampled[3][i] * ccconv4Gain);
+		set->hrtf[0][i] = (float)((double)set->hrtf[0][i] * ccconv1Gain);
+		set->hrtf[1][i] = (float)((double)set->hrtf[1][i] * ccconv2Gain);
+		set->hrtf[2][i] = (float)((double)set->hrtf[2][i] * ccconv3Gain);
+		set->hrtf[3][i] = (float)((double)set->hrtf[3][i] * ccconv4Gain);
 	}
+}
+/* The HRTF sets cost a FLAC decode and a resample of about 20 ms and several
+   hundred KB, and only the crossfeed reads them (under the engine lock, while it
+   builds its convolvers). So they are built when it first needs them and again
+   when the rate they were built for has changed, aside and with no lock held,
+   and only the swap happens under it: nobody else holds a pointer into the old
+   set once the lock is released, so it is freed after. Not to be called with the
+   engine lock held. */
+static void JamesDSPFreeBlobSet(HrtfBlobSet *set)
+{
+	for (int i = 0; i < 3; i++)
+	{
+		free(set->ch1[i]);
+		free(set->ch2[i]);
+		free(set->ch3[i]);
+		free(set->ch4[i]);
+	}
+	for (int i = 0; i < 4; i++)
+		free(set->hrtf[i]);
+}
+/* Whether the blobs are built for the current rate. Lock held. */
+int JamesDSPBlobsCurrent(JamesDSPLib *jdsp)
+{
+	return jdsp->blobsCh1[0] && jdsp->hrtfblobsResampled[0] && jdsp->blobsFs == (double)jdsp->fs;
+}
+void JamesDSPEnsureBlobs(JamesDSPLib *jdsp)
+{
+	const double fs = (double)jdsp->fs;
+	jdsp_lock(jdsp);
+	const int current = JamesDSPBlobsCurrent(jdsp);
+	jdsp_unlock(jdsp);
+	if (current)
+		return;
+	HrtfBlobSet fresh;
+	memset(&fresh, 0, sizeof(fresh));
+	JamesDSPBuildBlobs(&fresh, fs);
+	HrtfBlobSet old;
+	jdsp_lock(jdsp);
+	if (JamesDSPBlobsCurrent(jdsp))
+	{
+		/* Someone else built the same set while this one was being made. */
+		jdsp_unlock(jdsp);
+		JamesDSPFreeBlobSet(&fresh);
+		return;
+	}
+	for (int i = 0; i < 3; i++)
+	{
+		old.ch1[i] = jdsp->blobsCh1[i]; jdsp->blobsCh1[i] = fresh.ch1[i];
+		old.ch2[i] = jdsp->blobsCh2[i]; jdsp->blobsCh2[i] = fresh.ch2[i];
+		old.ch3[i] = jdsp->blobsCh3[i]; jdsp->blobsCh3[i] = fresh.ch3[i];
+		old.ch4[i] = jdsp->blobsCh4[i]; jdsp->blobsCh4[i] = fresh.ch4[i];
+	}
+	for (int i = 0; i < 4; i++)
+	{
+		old.hrtf[i] = jdsp->hrtfblobsResampled[i];
+		jdsp->hrtfblobsResampled[i] = fresh.hrtf[i];
+	}
+	jdsp->blobsResampledLen = fresh.shortLen;
+	jdsp->frameLenSVirResampled = fresh.longLen;
+	jdsp->blobsFs = fs;
+	jdsp_unlock(jdsp);
+	JamesDSPFreeBlobSet(&old);
 }
 // Init JamesDSP
 void JamesDSPInit(JamesDSPLib *jdsp, int n, float sample_rate)
@@ -1584,6 +1669,8 @@ void JamesDSPInit(JamesDSPLib *jdsp, int n, float sample_rate)
 	// Init buffer
 	jdsp->blockSize = n;
 	jdsp->blockSizeMax = n;
+	jdsp->convBlock = (unsigned int)n;
+	jdsp->convBlockTime = 0.0;
 	// Function pointer
 	jdsp->processInt16Deinterleaved = pint16;
 	jdsp->processInt32Deinterleaved = pint32;
@@ -1597,7 +1684,7 @@ void JamesDSPInit(JamesDSPLib *jdsp, int n, float sample_rate)
 	jdsp->processInt24PackedDeinterleaved = pintp24;
 	jdsp->processInternal = JamesDSPProcessCheckBenchmarkReady;
 	//
-	const unsigned int asrc_taps = 64;
+	const unsigned int asrc_taps = JDSP_ASRC_TAPS;
 	char isminphase = 1;
 	if (sample_rate < 44100.0f || sample_rate > 48000.0f)
 	{
@@ -1782,6 +1869,7 @@ void JamesDSPInit(JamesDSPLib *jdsp, int n, float sample_rate)
 		9.0f, 100.0f);
 	for (int i = 0; i < JDSP_LIVEPROG_EXTRA; i++)
 		jdsp->liveprogExtraEnabled[i] = 0;
+	jdsp->chainCacheValid = 0;
 	JamesDSPResetChainOrder(jdsp);
 	JLimiterSetCoefficients(jdsp, -0.1, 60.0);
 	jdsp->postGain = 1.0f;
@@ -1827,7 +1915,6 @@ void JamesDSPInit(JamesDSPLib *jdsp, int n, float sample_rate)
 		for (int j = 0; j < ((n > 1) ? (n / (i + 1)) : (128)); j++)
 			randXorshift(jdsp->rndstate);
 	}
-	JamesDSPRefreshBlob(jdsp, (double)jdsp->fs);
 	/* randXorshift is in [-1, 1), so this is in [-2, 2), and a negative value
 	   converted to an unsigned integer is undefined: arm64 gives 0, x86 wraps
 	   to a huge number, so the host harnesses ran a different noise sequence
@@ -1869,7 +1956,7 @@ void JamesDSPSetSampleRate(JamesDSPLib *jdsp, float new_sample_rate, int forceRe
 		FreeIntegerASRCHandler(&jdsp->asrc[0]);
 		FreeIntegerASRCHandler(&jdsp->asrc[1]);
 	}
-	const unsigned int asrc_taps = 32;
+	const unsigned int asrc_taps = JDSP_ASRC_TAPS;
 	char isminphase = 1;
 	if (new_sample_rate < 44100.0f || new_sample_rate > 48000.0f)
 	{
@@ -1894,9 +1981,8 @@ void JamesDSPSetSampleRate(JamesDSPLib *jdsp, float new_sample_rate, int forceRe
 		jdsp->enableASRC = 0;
 		jdsp->fs = jdsp->trueSampleRate;
 	}
-	JamesDSPRefreshBlob(jdsp, jdsp->fs);
-	// The crossfeed's HRTF blobs were just resampled, so its convolvers need
-	// building again the next time it is enabled.
+	// The crossfeed's HRTF blobs follow the rate (they are rebuilt the next
+	// time the crossfeed needs them), and so do the convolvers made from them.
 	jdsp->crossfeedForceRefresh = 1;
 	if (forceRefresh)
 	{

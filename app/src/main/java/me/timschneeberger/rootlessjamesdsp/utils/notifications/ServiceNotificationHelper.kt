@@ -6,6 +6,7 @@ import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.os.Build
+import android.os.SystemClock
 import androidx.annotation.DrawableRes
 import androidx.annotation.RequiresApi
 import androidx.annotation.StringRes
@@ -32,6 +33,9 @@ import org.koin.core.component.inject
 object ServiceNotificationHelper: KoinComponent {
     private val preferences: Preferences.App by inject()
 
+    // What the status notification shows right now, to skip posts that change nothing
+    private val statusGate = RepostGate()
+
     fun pushPermissionPromptNotification(context: Context) {
         NotificationCompat.Builder(context, Notifications.CHANNEL_SERVICE_STARTUP)
             .setContentTitle(context.getString(R.string.notification_request_permission_title))
@@ -57,27 +61,42 @@ object ServiceNotificationHelper: KoinComponent {
     }
 
     fun pushServiceNotification(context: Context, sessions: Array<IEffectSession>) {
-        context.getSystemService<NotificationManager>()
-            ?.notify(Notifications.ID_SERVICE_STATUS, createServiceNotification(context, sessions))
+        postStatus(context, statusContent(context, sessions))
     }
 
     fun pushServiceNotificationLegacy(context: Context) {
+        postStatus(context, legacyContent(context))
+    }
+
+    private fun postStatus(context: Context, content: RepostGate.Content) {
+        if (!statusGate.shouldPost(content, SystemClock.elapsedRealtime())) return
         context.getSystemService<NotificationManager>()
-            ?.notify(Notifications.ID_SERVICE_STATUS, createServiceNotificationLegacy(context))
+            ?.notify(Notifications.ID_SERVICE_STATUS, buildServiceNotification(context, content.title, content.text))
     }
 
+    private fun legacyContent(context: Context) = RepostGate.Content(
+        context.getString(
+            if(preferences.get<Boolean>(R.string.key_powered_on)) R.string.notification_processing_title
+            else R.string.notification_processing_disabled_title
+        ),
+        context.getString(R.string.notification_processing_legacy)
+    )
+
+    /** For startForeground and the like: what this builds is shown, so the next push is not skipped as a repeat. */
     fun createServiceNotificationLegacy(context: Context): Notification {
-        return createServiceNotification(
-            context,
-            context.getString(
-                if(preferences.get<Boolean>(R.string.key_powered_on)) R.string.notification_processing_title
-                else R.string.notification_processing_disabled_title
-            ),
-            context.getString(R.string.notification_processing_legacy)
-        )
+        statusGate.forget()
+        val content = legacyContent(context)
+        return buildServiceNotification(context, content.title, content.text)
     }
 
+    /** For startForeground and the like: what this builds is shown, so the next push is not skipped as a repeat. */
     fun createServiceNotification(context: Context, sessions: Array<IEffectSession>): Notification {
+        statusGate.forget()
+        val content = statusContent(context, sessions)
+        return buildServiceNotification(context, content.title, content.text)
+    }
+
+    private fun statusContent(context: Context, sessions: Array<IEffectSession>): RepostGate.Content {
         // A player can hold several audio sessions at once, so each app is
         // named only once.
         val apps = sessions.map {
@@ -96,20 +115,24 @@ object ServiceNotificationHelper: KoinComponent {
         // Rootless: if service active it is always processing audio
         val enabled = isRootless() || preferences.get<Boolean>(R.string.key_powered_on)
 
-        return createServiceNotification(context,
-            context.getString(
+        return RepostGate.Content(
+            title = context.getString(
                 when {
                     RecordingState.isActive -> R.string.notification_recording_title
                     enabled -> R.string.notification_processing_title
                     else -> R.string.notification_processing_disabled_title
                 }
-            ), when {
+            ),
+            text = when {
                 sessions.isNotEmpty() -> context.getString(R.string.notification_processing, apps)
                 else -> context.getString(R.string.notification_idle)
-            })
+            },
+            recording = isRootless() && RecordingState.isActive,
+            shizuku = isRootless() && SdkCheck.isQ && RootlessAudioProcessorService.shizukuCaptureActive,
+        )
     }
 
-    private fun createServiceNotification(
+    private fun buildServiceNotification(
         context: Context,
         title: String,
         message: String

@@ -27,10 +27,19 @@ pop() {
   [ "$(wc -l < "$1")" -gt 1 ] && sed -i 1d "$1"
   echo "$l"
 }
-if [ -n "$SEQ_HOST" ]; then rv4a_factory_pid() { pop "$SEQ_HOST"; }; fi
-pidof() { case "$1" in audioserver) pop "$SEQ_AS" ;; *) pop "$SEQ_HOST" ;; esac; }
+# Every lookup is counted in $LOOKUPS: a healthy HAL must not need any once the
+# watch has started.
+lookup() { [ -n "${LOOKUPS:-}" ] && echo "$1" >> "$LOOKUPS"; return 0; }
+if [ -n "$SEQ_HOST" ]; then rv4a_factory_pid() { lookup factory; pop "$SEQ_HOST"; }; fi
+pidof() { lookup "pidof $1"; case "$1" in audioserver) pop "$SEQ_AS" ;; *) pop "$SEQ_HOST" ;; esac; }
 cmd() { echo "notification: $*" >> "$NOTIFY"; }
 # Never a real kill: the pids here are made up and may exist on the host.
-kill() { echo "kill $*" >> "${KILLS:-/dev/null}"; }
+# The process is gone from the fake /proc too, as it would be on a phone.
+kill() {
+  echo "kill $*" >> "${KILLS:-/dev/null}"
+  for a in "$@"; do pid="$a"; done
+  [ -n "${RV4A_PROC:-}" ] && rm -rf "$RV4A_PROC/$pid"
+  return 0
+}
 mount() { echo "mount $*" >> "$MOUNTS"; }
 umount() { echo "umount $*" >> "$UMOUNT"; }

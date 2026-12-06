@@ -39,14 +39,35 @@ class EngineNameTest {
     }
 
     @Test
-    fun `the module built from this tree is the version the app asks for`() {
+    fun `the module built from this tree is the newest version, and the app accepts it`() {
         // Run from the module directory under Gradle, the project root in some IDEs.
         val src = listOf("src/main/cpp/hal/JamesDspHalEffect.cpp", "app/src/main/cpp/hal/JamesDspHalEffect.cpp")
             .map(::File).first { it.isFile }.readText()
         val name = Regex(""""(RootfulViPER4Android engine[^"]*)"""").find(src)?.groupValues?.get(1)
         assertNotNull(name)
-        assertEquals(EngineName.REQUIRED_VERSION, EngineName.version(name!!))
+        assertEquals(EngineName.LATEST_VERSION, EngineName.version(name!!))
         assertEquals(PluginState.Available, EngineName.state(name))
+    }
+
+    @Test
+    fun `only a module that says so gets large text parts`() {
+        assertTrue(EngineName.takesLargeTextSlices("RootfulViPER4Android engine v9"))
+        assertTrue(EngineName.takesLargeTextSlices("RootfulViPER4Android engine v9 AIDL"))
+        assertTrue(EngineName.takesLargeTextSlices("RootfulViPER4Android engine v12"))
+        // The current minimum still works, with the 256-byte parts.
+        assertFalse(EngineName.takesLargeTextSlices("RootfulViPER4Android engine v8"))
+        assertFalse(EngineName.takesLargeTextSlices("RootfulViPER4Android engine v8 AIDL"))
+        assertFalse(EngineName.takesLargeTextSlices("RootlessViPER4Android engine v4"))
+        // No number, stock JamesDSP, nothing installed.
+        assertFalse(EngineName.takesLargeTextSlices("RootfulViPER4Android"))
+        assertFalse(EngineName.takesLargeTextSlices("JamesDSP v4.01"))
+        assertFalse(EngineName.takesLargeTextSlices(null))
+    }
+
+    @Test
+    fun `a module without large text parts is still usable`() {
+        assertEquals(PluginState.Available, EngineName.state("RootfulViPER4Android engine v${EngineName.LARGE_TEXT_SLICES_VERSION - 1}"))
+        assertTrue(EngineName.LARGE_TEXT_SLICES_VERSION > EngineName.REQUIRED_VERSION)
     }
 
     @Test

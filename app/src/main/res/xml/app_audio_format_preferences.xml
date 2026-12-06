@@ -50,6 +50,19 @@
             app:updatesContinuously="false"
             app:showSeekBarValue="true"
             app:iconSpaceReserved="false"/>
+        <me.timschneeberger.rootlessjamesdsp.preference.MaterialSwitchPreference
+            android:key="@string/key_audioformat_low_latency"
+            android:defaultValue="@bool/default_audioformat_low_latency"
+            android:title="@string/audio_format_low_latency"
+            android:summaryOff="@string/audio_format_low_latency_off"
+            android:summaryOn="@string/audio_format_low_latency_on"
+            app:iconSpaceReserved="false" />
+        <Preference
+            android:key="@string/key_audioformat_low_latency_status"
+            android:title="@string/audio_format_delay_title"
+            android:summary="@string/audio_format_delay_idle"
+            android:selectable="false"
+            app:iconSpaceReserved="false" />
     </PreferenceCategory>
 
     <PreferenceCategory

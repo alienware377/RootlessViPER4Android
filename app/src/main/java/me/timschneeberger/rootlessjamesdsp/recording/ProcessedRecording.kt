@@ -96,6 +96,11 @@ class ProcessedRecording(context: Context, private val onChanged: () -> Unit) {
 
     fun tap(buffer: ShortArray) { tapTarget?.offerShort(buffer, buffer.size) }
 
+    /** The same for part of a buffer: [length] samples from [offset]. */
+    fun tap(buffer: FloatArray, offset: Int, length: Int) { tapTarget?.offerFloat(buffer, length, offset) }
+
+    fun tap(buffer: ShortArray, offset: Int, length: Int) { tapTarget?.offerShort(buffer, length, offset) }
+
     /** Requests only; the work runs on a thread of its own so a slow disk never stalls the screen. */
     fun start() = onWorker { startNow() }
 
