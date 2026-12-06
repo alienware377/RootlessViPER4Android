@@ -45,6 +45,7 @@ class PendingRecordings(context: Context) {
 
     /** Nothing is writing the file any more, but it stays pending and recoverable. */
     fun release(uri: Uri) {
+        sweep.leftoverAppeared()
         inUse.remove(uri.toString())
     }
 
@@ -67,11 +68,14 @@ class PendingRecordings(context: Context) {
     /** Finishes every leftover from an earlier run. Safe to call from any thread, any number of times. */
     fun recoverAll() {
         synchronized(recoverLock) {
+            if (!sweep.needed) return
+            var allDealtWith = true
             for (text in synchronized(journalLock) { read() }) {
                 if (inUse.contains(text)) continue
                 val uri = Uri.parse(text)
-                if (recover(uri)) remove(uri)
+                if (recover(uri)) remove(uri) else allDealtWith = false
             }
+            sweep.passFinished(allDealtWith)
         }
     }
 
@@ -135,6 +139,10 @@ class PendingRecordings(context: Context) {
         private val journalLock = Any()
         private val recoverLock = Any()
         private val inUse: MutableSet<String> = ConcurrentHashMap.newKeySet()
+        private val sweep = RecoverySweep()
+
+        /** False once a pass has left nothing behind, so callers can skip the thread and the journal read. */
+        val recoveryNeeded: Boolean get() = sweep.needed
 
         /**
          * Finishes leftovers off the main thread. The main screen calls this
@@ -143,6 +151,7 @@ class PendingRecordings(context: Context) {
          */
         fun recoverInBackground(context: Context) {
             if (!isRootless() || Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return
+            if (!sweep.needed) return
             val app = context.applicationContext
             Thread({
                 try { PendingRecordings(app).recoverAll() }
