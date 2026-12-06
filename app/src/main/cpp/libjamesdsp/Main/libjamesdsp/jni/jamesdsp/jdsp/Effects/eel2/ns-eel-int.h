@@ -173,7 +173,7 @@ typedef struct
   const char *function_curName; // name of current function
   float (*onString)(void *caller_this, eelStringSegmentRec *list);
   codeHandleType *tmpCodeHandle;
-  float ram_state[NSEEL_RAM_ITEMSPERBLOCK];
+  float *ram_state; // NSEEL_RAM_ITEMSPERBLOCK floats of script memory, mapped on its own so it can be reset without touching it
   void *caller_this;
   eel_builtin_memRegion *region_context;
   char printfbuf[20000];

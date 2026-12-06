@@ -42,6 +42,18 @@ object ShizukuCapturePolicy {
     fun isSelected(settingOn: Boolean, isRootless: Boolean, sdkInt: Int): Boolean =
         settingOn && isRootless && sdkInt >= MIN_SDK
 
+    /**
+     * The states that do not depend on Shizuku at all, or null when they
+     * do not decide it. Lets a caller leave Shizuku (and its binder calls)
+     * alone for everyone who does not use the method.
+     */
+    fun settingState(selected: Boolean, isRootless: Boolean, sdkInt: Int): State? = when {
+        !selected -> State.NotSelected
+        !isRootless -> State.NotRootless
+        sdkInt < MIN_SDK -> State.AndroidTooOld
+        else -> null
+    }
+
     fun state(
         selected: Boolean,
         isRootless: Boolean,
@@ -50,10 +62,7 @@ object ShizukuCapturePolicy {
         preV11: Boolean,
         permissionGranted: Boolean,
         serverUid: Int,
-    ): State = when {
-        !selected -> State.NotSelected
-        !isRootless -> State.NotRootless
-        sdkInt < MIN_SDK -> State.AndroidTooOld
+    ): State = settingState(selected, isRootless, sdkInt) ?: when {
         !binderAlive -> State.NotRunning
         preV11 -> State.ShizukuTooOld
         !permissionGranted -> State.NoPermission

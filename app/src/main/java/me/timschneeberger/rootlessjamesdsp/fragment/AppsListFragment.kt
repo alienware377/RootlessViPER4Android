@@ -52,7 +52,14 @@ class AppsListFragment : BottomSheetDialogFragment() {
         binding.filter.addTextChangedListener(watcher)
         binding.filter.text?.clear()
 
-        adapter = AppsListAdapter()
+        val packageManager = requireContext().packageManager
+        adapter = AppsListAdapter(lifecycleScope) { app ->
+            try {
+                packageManager.getApplicationIcon(app.packageName)
+            } catch (_: android.content.pm.PackageManager.NameNotFoundException) {
+                null
+            }
+        }
         adapter.setOnItemClickListener {
             viewModel.selectItem(it)
             this.dismiss()
@@ -66,7 +73,6 @@ class AppsListFragment : BottomSheetDialogFragment() {
             binding.recyclerview.isVisible = false
             binding.filter.isEnabled = false
 
-            val packageManager = requireContext().packageManager
             val appsData = withContext(Dispatchers.IO) {
                 packageManager.getInstalledApplicationsCompat(0)
                     .filterNot { (it.flags and ApplicationInfo.FLAG_INSTALLED) == 0 }
@@ -75,7 +81,7 @@ class AppsListFragment : BottomSheetDialogFragment() {
                         AppInfo(
                             it.loadLabel(packageManager).toString(),
                             it.packageName,
-                            it.loadIcon(packageManager),
+                            null,
                             (it.flags and ApplicationInfo.FLAG_SYSTEM) == 0,
                             it.uid
                         )

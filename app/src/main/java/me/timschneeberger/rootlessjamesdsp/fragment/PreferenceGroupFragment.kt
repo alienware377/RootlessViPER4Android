@@ -20,6 +20,7 @@ import androidx.preference.PreferenceScreen
 import androidx.lifecycle.lifecycleScope
 import android.widget.Toast
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import androidx.recyclerview.widget.RecyclerView
@@ -73,6 +74,7 @@ class PreferenceGroupFragment : PreferenceFragmentCompat(), KoinComponent {
     private var voiceIsolationChanged: ((String?) -> Unit)? = null
     private var voiceAddonUpdater: (() -> Unit)? = null
     private var voiceAddonWatcher: VoiceAddonWatcher? = null
+    private var voiceAddonCheck: Job? = null
 
     private val listener =
         SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
@@ -95,7 +97,7 @@ class PreferenceGroupFragment : PreferenceFragmentCompat(), KoinComponent {
                 Constants.ACTION_PRESET_LOADED -> {
                     val id = this@PreferenceGroupFragment.id
                     Timber.d("Reloading group fragment for ${this@PreferenceGroupFragment.preferenceManager.sharedPreferencesName}")
-                    (requireParentFragment() as DspFragment).restartFragment(id, cloneInstance(this@PreferenceGroupFragment))
+                    (requireParentFragment() as DspFragment).restartCard(id)
                 }
                 Constants.ACTION_GRAPHIC_EQ_SWITCHED_ON -> {
                     // Match EQ switched the graphic EQ on while this card was
@@ -116,12 +118,29 @@ class PreferenceGroupFragment : PreferenceFragmentCompat(), KoinComponent {
                 Constants.ACTION_BINAURAL_SET_READY,
                 Constants.ACTION_BINAURAL_STATUS_CHANGED -> binauralStatusUpdater?.invoke()
                 Constants.ACTION_VOICE_ISOLATION_STATUS_CHANGED -> voiceIsolationStatusUpdater?.invoke()
+                Constants.ACTION_ASSETS_INSTALLED -> {
+                    // The bundled files arrived after this card was built, so
+                    // its list of files and the name it shows were empty.
+                    refreshFileLibraries(preferenceScreen)
+                    convolverStatusUpdater?.invoke()
+                }
                 Constants.ACTION_REPORT_SAMPLE_RATE -> {
                     reportedProcessingSampleRate = intent
                         .getFloatExtra(Constants.EXTRA_SAMPLE_RATE, 0f)
                         .roundToInt()
                     convolverStatusUpdater?.invoke()
                 }
+            }
+        }
+    }
+
+    private fun refreshFileLibraries(group: androidx.preference.PreferenceGroup?) {
+        group ?: return
+        for (i in 0 until group.preferenceCount) {
+            when (val child = group.getPreference(i)) {
+                is FileLibraryPreference -> child.refreshAsync()
+                is androidx.preference.PreferenceGroup -> refreshFileLibraries(child)
+                else -> {}
             }
         }
     }
@@ -297,6 +316,7 @@ class PreferenceGroupFragment : PreferenceFragmentCompat(), KoinComponent {
             addAction(Constants.ACTION_BINAURAL_SET_READY)
             addAction(Constants.ACTION_BINAURAL_STATUS_CHANGED)
             addAction(Constants.ACTION_VOICE_ISOLATION_STATUS_CHANGED)
+            addAction(Constants.ACTION_ASSETS_INSTALLED)
         })
 
         // The ViPER4Android classic theme tints every effect icon purple.
@@ -591,8 +611,20 @@ class PreferenceGroupFragment : PreferenceFragmentCompat(), KoinComponent {
                     liveprogFile?.setTitle(R.string.liveprog_file)
                 }
 
+                // What the card currently shows: script path, modified time and
+                // size. The summary below is asked for on every bind, and
+                // reading and hashing the script each time (up to 84 KB, on
+                // the main thread, four cards) is only worth it when the file
+                // or the choice changed.
+                var shownScript: Triple<String, Long, Long>? = null
+
                 fun updateLiveprog(newValue: String) {
-                    eelParser.load(FileLibraryPreference.createFullPathCompat(requireContext(), newValue))
+                    val fullPath = FileLibraryPreference.createFullPathCompat(requireContext(), newValue)
+                    val file = File(fullPath)
+                    val stamp = Triple(fullPath, file.lastModified(), file.length())
+                    if (stamp == shownScript) return
+                    shownScript = stamp
+                    eelParser.load(fullPath)
                     val count = eelParser.properties.size
                     val filePresent = eelParser.contents != null
                     val uiUpdate = {
@@ -926,9 +958,7 @@ class PreferenceGroupFragment : PreferenceFragmentCompat(), KoinComponent {
      */
     private fun setupVoiceAddon() {
         val row = findPreference<Preference>("voice_isolation_addon") ?: return
-        fun update() {
-            val context = context ?: return
-            val check = VoiceAddon.check(context)
+        fun show(check: VoiceAddon.Check) {
             row.summary = when (check) {
                 VoiceAddon.Check.Unsupported -> getString(R.string.voice_isolation_addon_device)
                 VoiceAddon.Check.Needs64BitApp -> getString(R.string.voice_isolation_addon_app_32bit)
@@ -953,6 +983,17 @@ class PreferenceGroupFragment : PreferenceFragmentCompat(), KoinComponent {
                         Toast.LENGTH_LONG).show()
                 }
                 true
+            }
+        }
+
+        // The package manager and the certificate hashing are binder calls, so they stay off the
+        // main thread. A newer check replaces one still running, so the last answer is the one shown.
+        fun update() {
+            val context = context?.applicationContext ?: return
+            voiceAddonCheck?.cancel()
+            voiceAddonCheck = lifecycleScope.launch {
+                val check = withContext(Dispatchers.IO) { VoiceAddon.check(context) }
+                if (isAdded) show(check)
             }
         }
         voiceAddonUpdater = ::update
@@ -1014,10 +1055,12 @@ class PreferenceGroupFragment : PreferenceFragmentCompat(), KoinComponent {
         voiceIsolationChanged = null
         voiceAddonWatcher?.stop()
         voiceAddonWatcher = null
+        voiceAddonCheck?.cancel()
+        voiceAddonCheck = null
         voiceAddonUpdater = null
         super.onDestroy()
         requireContext().unregisterLocalReceiver(receiver)
-        prefsApp.unregisterOnSharedPreferenceChangeListener(listener)
+        prefsApp.unregisterOnSharedPreferenceChangeListener(listenerApp)
         preferenceManager.sharedPreferences?.unregisterOnSharedPreferenceChangeListener(listener)
     }
 

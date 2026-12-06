@@ -76,30 +76,38 @@ void FetCompProcess(JamesDSPLib *jdsp, size_t n)
 {
 	FetComp *f = &jdsp->fetComp;
 	size_t i;
-	if (!jdsp->tmpBuffer[0] || !jdsp->tmpBuffer[1])
+	float *left = jdsp->tmpBuffer[0];
+	float *right = jdsp->tmpBuffer[1];
+	if (!left || !right)
 		return;
+	/* Held in locals: the sample stores are floats too, so the compiler has to
+	   assume they might overwrite any of the state and reloads it every time
+	   round otherwise. */
+	float env = f->env;
+	const float attC = f->attC, relC = f->relC;
+	const float thrLin = f->thrLin, slope = f->slope, makeup = f->makeup;
 	for (i = 0; i < n; i++)
 	{
-		float l = jdsp->tmpBuffer[0][i];
-		float r = jdsp->tmpBuffer[1][i];
+		float l = left[i];
+		float r = right[i];
 		float mag = fabsf(l);
 		float mr = fabsf(r);
 		if (mr > mag) mag = mr;
-		if (mag > f->env)
-			f->env += f->attC * (mag - f->env);
+		if (mag > env)
+			env += attC * (mag - env);
 		else
-			f->env += f->relC * (mag - f->env);
+			env += relC * (mag - env);
 		float gain = 1.0f;
-		if (f->env > f->thrLin && f->env > 1e-8f)
+		if (env > thrLin && env > 1e-8f)
 		{
-			float overDb = 20.0f * log10f(f->env / f->thrLin);
-			float grDb = overDb * f->slope;
-			gain = powf(10.0f, -grDb / 20.0f);
+			/* The same curve as going to dB and back, in one powf. */
+			gain = powf(env / thrLin, -slope);
 		}
-		gain *= f->makeup;
-		jdsp->tmpBuffer[0][i] = l * gain;
-		jdsp->tmpBuffer[1][i] = r * gain;
+		gain *= makeup;
+		left[i] = l * gain;
+		right[i] = r * gain;
 	}
+	f->env = env;
 }
 
 void FetCompEnable(JamesDSPLib *jdsp)

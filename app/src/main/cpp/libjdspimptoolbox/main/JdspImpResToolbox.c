@@ -431,11 +431,16 @@ JNIEXPORT jfloatArray JNICALL Java_me_timschneeberger_rootlessjamesdsp_interop_J
 (JNIEnv *env, jobject obj, jstring path, jint targetSampleRate, jintArray jImpInfo, jint convMode, jintArray jadvParam)
 {
 	const char *mIRFileName = (*env)->GetStringUTFChars(env, path, 0);
-	if (strlen(mIRFileName) <= 0) return 0;
-	unsigned int channels;
-	drwav_uint64 frameCount;
+	if (strlen(mIRFileName) <= 0)
+	{
+		(*env)->ReleaseStringUTFChars(env, path, mIRFileName);
+		return 0;
+	}
+	unsigned int channels = 0;
+	drwav_uint64 frameCount = 0;
 	float *pFrameBuffer = loadAudioFile(mIRFileName, targetSampleRate, &channels, &frameCount, 1);
-	if (channels == 0 || channels == 3 || channels > 4)
+	(*env)->ReleaseStringUTFChars(env, path, mIRFileName);
+	if (!pFrameBuffer || channels == 0 || channels == 3 || channels > 4)
 	{
 		free(pFrameBuffer);
 		return 0;
@@ -444,6 +449,8 @@ JNIEXPORT jfloatArray JNICALL Java_me_timschneeberger_rootlessjamesdsp_interop_J
     jsize javaAdvSetSize = (*env)->GetArrayLength(env, jadvParam);
 
     if(javaAdvSetSize != 6) {
+        free(pFrameBuffer);
+        (*env)->ReleaseIntArrayElements(env, jadvParam, javaAdvSetPtr, JNI_ABORT);
         return 0;
     }
 
@@ -521,7 +528,8 @@ JNIEXPORT jfloatArray JNICALL Java_me_timschneeberger_rootlessjamesdsp_interop_J
 				th[i].y = splittedBuffer;
 				th[i].sampleShift = range[0];
 			}
-			th[spawnNthread - 1].rangeMax = channels;
+			if (spawnNthread > 0)
+				th[spawnNthread - 1].rangeMax = channels;
 			for (i = 0; i < spawnNthread; i++)
 				pthread_create(&pthread[i], 0, mpsMulticore, &th[i]);
 			for (i = 0; i < taskPerThread; i++)
@@ -559,12 +567,12 @@ JNIEXPORT jfloatArray JNICALL Java_me_timschneeberger_rootlessjamesdsp_interop_J
 	for (i = 0; i < channels; i++)
 		free(splittedBuffer[i]);
 	(*env)->ReleaseIntArrayElements(env, jadvParam, javaAdvSetPtr, 0);
-	jint *javaBasicInfoPtr = (jint*) (*env)->GetIntArrayElements(env, jImpInfo, 0);
-	javaBasicInfoPtr[0] = (int)channels;
-	javaBasicInfoPtr[1] = (int)frameCount;
-	javaBasicInfoPtr[2] = (int)crc32;
-    javaBasicInfoPtr[3] = (int)isAdvSetValid;
-    (*env)->SetIntArrayRegion(env, jImpInfo, 0, 4, javaBasicInfoPtr);
+	jint basicInfo[4];
+	basicInfo[0] = (int)channels;
+	basicInfo[1] = (int)frameCount;
+	basicInfo[2] = (int)crc32;
+	basicInfo[3] = (int)isAdvSetValid;
+	(*env)->SetIntArrayRegion(env, jImpInfo, 0, 4, basicInfo);
 	jfloatArray outbuf;
 	int frameCountTotal = channels * frameCount;
 	size_t bufferSize = frameCountTotal * sizeof(float);
@@ -577,9 +585,18 @@ JNIEXPORT jstring JNICALL Java_me_timschneeberger_rootlessjamesdsp_interop_JdspI
 (JNIEnv *env, jobject obj, jstring path, jstring filename, jint targetSampleRate)
 {
 	const char *jnipath = (*env)->GetStringUTFChars(env, path, 0);
-	if (strlen(jnipath) <= 0) return 0;
+	if (strlen(jnipath) <= 0)
+	{
+		(*env)->ReleaseStringUTFChars(env, path, jnipath);
+		return 0;
+	}
 	const char *mIRFileName = (*env)->GetStringUTFChars(env, filename, 0);
-	if (strlen(mIRFileName) <= 0) return 0;
+	if (strlen(mIRFileName) <= 0)
+	{
+		(*env)->ReleaseStringUTFChars(env, path, jnipath);
+		(*env)->ReleaseStringUTFChars(env, filename, mIRFileName);
+		return 0;
+	}
 	size_t needed = snprintf(NULL, 0, "%s%s", jnipath, mIRFileName) + 1;
 	char *filenameIR = malloc(needed);
 	snprintf(filenameIR, needed, "%s%s", jnipath, mIRFileName);

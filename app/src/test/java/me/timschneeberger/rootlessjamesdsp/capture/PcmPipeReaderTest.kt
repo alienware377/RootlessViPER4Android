@@ -285,4 +285,167 @@ class PcmPipeReaderTest {
         assertEquals(1, reader.skipCount)
         assertTrue(reader.skippedFrames > 40000)
     }
+
+    // --- limits that follow the helper's chunk, not the block ---
+
+    // The default buffer: 4096 frame blocks of float stereo, a helper write every 2048 frames,
+    // and the 120 ms floor at 48 kHz.
+    private val bigBlock = 4096 * 8
+    private val chunk = 2048 * 8L
+    private val floor120 = 48000L * 120 / 1000 * 8
+
+    @Test
+    fun `with the chunk known a big block no longer lets 170 ms of delay stand`() {
+        // 150 ms behind: old rule tolerated it (limit was two blocks, 170 ms)
+        val waiting = bigBlock + (48000 * 150 / 1000) * 8
+        assertEquals(0, PcmPipeReader.backlogToDiscard(waiting, bigBlock, 8, floor120))
+        val drop = PcmPipeReader.backlogToDiscard(waiting, bigBlock, 8, floor120, chunk)
+        assertTrue(drop > 0)
+        // what is left behind the block is half the floor, 60 ms, instead of a whole 85 ms block
+        val left = waiting - drop - bigBlock
+        assertEquals(floor120 / 2, left.toLong())
+    }
+
+    @Test
+    fun `the time floor still decides when it is the larger one`() {
+        // Within the floor nothing is dropped, however small the chunk
+        assertEquals(0, PcmPipeReader.backlogToDiscard(bigBlock + floor120.toInt(), bigBlock, 8, floor120, chunk))
+        assertEquals(0, PcmPipeReader.backlogToDiscard(bigBlock + floor120.toInt(), bigBlock, 8, floor120, 256 * 8L))
+        assertTrue(PcmPipeReader.backlogToDiscard(bigBlock + floor120.toInt() + 8, bigBlock, 8, floor120, chunk) > 0)
+    }
+
+    @Test
+    fun `without a floor the chunk sets the limit and what stays`() {
+        val block = 1000
+        val c = 100L
+        assertEquals(0, PcmPipeReader.backlogToDiscard(block + 200, block, 4, 0, c))
+        val drop = PcmPipeReader.backlogToDiscard(block + 204, block, 4, 0, c)
+        assertEquals(104, drop)
+        assertEquals(100, 204 - drop)
+    }
+
+    @Test
+    fun `a small block with a bigger chunk is never cut below a chunk`() {
+        // Bursts are written a chunk at a time, so up to two of them are normal
+        val block = 512 * 8
+        val c = 1024 * 8L
+        assertEquals(0, PcmPipeReader.backlogToDiscard(block + 2 * c.toInt(), block, 8, 0, c))
+    }
+
+    @Test
+    fun `the amount dropped is whole frames and leaves what the rule says`() {
+        for (frame in listOf(4, 8)) {
+            for (minFloor in listOf(0L, 7000L, floor120)) {
+                for (c in listOf(0L, 400L, 16384L)) {
+                    for (waiting in 0..200_000 step 997) {
+                        val block = 3200
+                        val drop = PcmPipeReader.backlogToDiscard(waiting, block, frame, minFloor, c)
+                        assertEquals(0, drop % frame)
+                        assertTrue(drop >= 0)
+                        val unit = if (c > 0) c else block.toLong()
+                        val limit = maxOf(2 * unit, minFloor)
+                        val backlog = waiting.toLong() - block
+                        if (backlog <= limit) assertEquals(0, drop)
+                        else {
+                            val keep = maxOf(unit, minFloor / 2)
+                            val left = backlog - drop
+                            assertTrue("left $left keep $keep", left >= keep && left < keep + frame)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    @Test
+    fun `a reader told the chunk catches up from a stall of a block and a half`() {
+        // 48 kHz float stereo, 4096 frame reads, a stall left 4096 + 7200 frames (150 ms) waiting
+        val frames = 4096 + 7200
+        val reader = PcmPipeReader(
+            Waiting(ByteArray(frames * 8)), ByteOrder.LITTLE_ENDIAN,
+            minBacklogFrames = 48000 * 120 / 1000, chunkFrames = 2048
+        )
+        reader.read(FloatArray(4096 * 2))
+        assertEquals(1, reader.skipCount)
+        // 7200 behind the block, 2880 stay
+        assertEquals(7200L - 2880, reader.skippedFrames)
+    }
+
+    @Test
+    fun `a reader without the chunk behaves as before`() {
+        val frames = 4096 + 7200
+        val reader = PcmPipeReader(
+            Waiting(ByteArray(frames * 8)), ByteOrder.LITTLE_ENDIAN, minBacklogFrames = 48000 * 120 / 1000
+        )
+        reader.read(FloatArray(4096 * 2))
+        assertEquals(0, reader.skipCount)
+    }
+
+    // --- the scratch array ---
+
+    @Test
+    fun `small blocks still read through an array big enough to be pinned`() {
+        val reader = PcmPipeReader(Trickle(floats(1f, 2f, 3f, 4f), 3), ByteOrder.LITTLE_ENDIAN)
+        val out = FloatArray(2)
+        reader.read(out)
+        assertTrue(reader.scratchSize >= PcmPipeReader.MIN_SCRATCH_BYTES)
+        assertArrayEquals(floatArrayOf(1f, 2f), out, 0f)
+        reader.read(out)
+        assertArrayEquals(floatArrayOf(3f, 4f), out, 0f)
+    }
+
+    @Test
+    fun `a block bigger than the minimum gets its own size and keeps working`() {
+        val n = PcmPipeReader.MIN_SCRATCH_BYTES // floats, so four times the minimum in bytes
+        val data = FloatArray(n) { it.toFloat() }
+        val reader = PcmPipeReader(Trickle(floats(*data), 1000), ByteOrder.LITTLE_ENDIAN)
+        val out = FloatArray(n)
+        reader.read(out)
+        assertArrayEquals(data, out, 0f)
+        assertEquals(n * 4, reader.scratchSize)
+    }
+
+    // --- how far behind the reader is ---
+
+    @Test
+    fun `the backlog is what waits behind the block that is read`() {
+        // 100 frame blocks of float stereo with 250 frames in the pipe
+        val reader = PcmPipeReader(Waiting(ByteArray(250 * 8)), ByteOrder.LITTLE_ENDIAN)
+        assertEquals(-1, reader.backlogFrames)
+        reader.read(FloatArray(200))
+        assertEquals(150, reader.backlogFrames)
+        reader.read(FloatArray(200))
+        assertEquals(50, reader.backlogFrames)
+    }
+
+    @Test
+    fun `a reader that is ahead of the helper has no backlog`() {
+        val reader = PcmPipeReader(Waiting(ByteArray(100 * 4)), ByteOrder.LITTLE_ENDIAN)
+        reader.read(ShortArray(200))
+        assertEquals(0, reader.backlogFrames)
+    }
+
+    @Test
+    fun `the backlog is counted after a catch-up`() {
+        val reader = PcmPipeReader(
+            Waiting(ByteArray(48000 * 8)), ByteOrder.LITTLE_ENDIAN,
+            minBacklogFrames = 5760, chunkFrames = 2048
+        )
+        reader.read(FloatArray(4096 * 2))
+        // half of the 120 ms floor stays behind the block
+        assertEquals(2880, reader.backlogFrames)
+    }
+
+    @Test
+    fun `a pipe that cannot say how much waits gives no backlog`() {
+        val stream = object : InputStream() {
+            private val inner = ByteArrayInputStream(floats(1f, 2f, 3f, 4f))
+            override fun read(): Int = inner.read()
+            override fun read(b: ByteArray, off: Int, len: Int): Int = inner.read(b, off, len)
+            override fun available(): Int = throw java.io.IOException("no ioctl")
+        }
+        val reader = PcmPipeReader(stream, ByteOrder.LITTLE_ENDIAN)
+        reader.read(FloatArray(2))
+        assertEquals(-1, reader.backlogFrames)
+    }
 }

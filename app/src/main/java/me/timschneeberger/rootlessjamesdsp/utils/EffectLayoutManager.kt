@@ -120,8 +120,31 @@ class EffectLayoutManager(
         return if (item.isHeader) inner else inner.parent as? View
     }
 
-    private fun itemForView(view: View): Item? =
-        items.firstOrNull { viewFor(it) === view }
+    /**
+     * The cards by their view, for a drag, which asks about every child on
+     * each move. findViewById walks a whole card, so asking per child per
+     * item made every move cost cards squared tree walks.
+     */
+    private var dragViews: java.util.IdentityHashMap<View, Item>? = null
+    private var dragViewsItems = 0
+    private var dragViewsChildren = 0
+
+    private fun itemsByView(): Map<View, Item> {
+        val cached = dragViews
+        if (cached != null && dragViewsItems == items.size && dragViewsChildren == container.childCount)
+            return cached
+        val map = java.util.IdentityHashMap<View, Item>()
+        items.forEach { item -> viewFor(item)?.let { map.putIfAbsent(it, item) } }
+        // Only kept while a drag lasts; the views move around between drags
+        if (dragging != null) {
+            dragViews = map
+            dragViewsItems = items.size
+            dragViewsChildren = container.childCount
+        }
+        return map
+    }
+
+    private fun itemForView(view: View): Item? = itemsByView()[view]
 
     private fun hiddenKeys(): MutableSet<String> =
         HashSet(prefs.getStringSet(KEY_HIDDEN, emptySet()) ?: emptySet())
@@ -507,8 +530,9 @@ class EffectLayoutManager(
 
     private fun saveOrderFromContainer() {
         val keys = ArrayList<String>()
+        val byView = itemsByView()
         for (i in 0 until container.childCount) {
-            itemForView(container.getChildAt(i))?.let { keys.add(it.key) }
+            byView[container.getChildAt(i)]?.let { keys.add(it.key) }
         }
         // Refuse to persist a partial snapshot: cards are inflated a few at a
         // time, and saving while some are missing would lose their places.
@@ -771,14 +795,18 @@ class EffectLayoutManager(
     }
 
     private fun movableChildUnder(y: Float, exclude: View): View? {
-        for (i in 0 until container.childCount) {
-            val child = container.getChildAt(i)
-            if (child === exclude || itemForView(child) == null) continue
+        val i = DragTarget.indexUnder(
+            y, container.childCount,
+            top = { container.getChildAt(it).top },
+            bottom = { container.getChildAt(it).bottom },
             // A hidden card keeps the position it had when last laid out.
-            if (child.visibility != View.VISIBLE) continue
-            if (y >= child.top && y <= child.bottom) return child
-        }
-        return null
+            visible = { container.getChildAt(it).visibility == View.VISIBLE },
+            eligible = {
+                val child = container.getChildAt(it)
+                child !== exclude && itemForView(child) != null
+            }
+        )
+        return if (i < 0) null else container.getChildAt(i)
     }
 
     // ------------------------------------------------- scrolling while dragging
@@ -917,6 +945,7 @@ class EffectLayoutManager(
     private fun stopEdgeScroll() {
         haltFrames()
         dragging = null
+        dragViews = null
         fingerY = Float.NaN
     }
 

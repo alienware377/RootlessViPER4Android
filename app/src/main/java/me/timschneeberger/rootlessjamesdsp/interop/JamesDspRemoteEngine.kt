@@ -56,6 +56,7 @@ class JamesDspRemoteEngine(
                 Constants.ACTION_SAMPLE_RATE_UPDATED -> syncWithPreferences(arrayOf(Constants.PREF_CONVOLVER, Constants.PREF_BINAURAL))
                 Constants.ACTION_BINAURAL_SET_READY -> syncWithPreferences(arrayOf(Constants.PREF_BINAURAL))
                 Constants.ACTION_PREFERENCES_UPDATED -> syncWithPreferences()
+                Constants.ACTION_ASSETS_INSTALLED -> syncWithPreferences(Constants.LIBRARY_NAMESPACES)
                 Constants.ACTION_SERVICE_RELOAD_LIVEPROG -> reloadLiveprog(intent.getStringExtra(Constants.EXTRA_LIVEPROG_FILE))
                 Constants.ACTION_SERVICE_HARD_REBOOT_CORE -> { rebootRequested = true; syncWithPreferences() }
                 Constants.ACTION_SERVICE_SOFT_REBOOT_CORE -> { cacheResetRequested = true; syncWithPreferences() }
@@ -91,6 +92,7 @@ class JamesDspRemoteEngine(
 
         val filter = IntentFilter()
         filter.addAction(Constants.ACTION_PREFERENCES_UPDATED)
+        filter.addAction(Constants.ACTION_ASSETS_INSTALLED)
         filter.addAction(Constants.ACTION_SAMPLE_RATE_UPDATED)
         filter.addAction(Constants.ACTION_BINAURAL_SET_READY)
         filter.addAction(Constants.ACTION_SERVICE_RELOAD_LIVEPROG)

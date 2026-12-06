@@ -168,16 +168,19 @@ void ExciterSetParam(JamesDSPLib *jdsp, float freq1, float freq2, float freq3,
 	jdsp_unlock(jdsp);
 }
 
-void ExciterProcess(JamesDSPLib *jdsp, size_t n)
+/* The whole block for one character. Inlined once per character below, so the
+   choice of shaper is settled by the compiler instead of being decided again
+   for every band of every sample. */
+static inline __attribute__((always_inline)) void exciterBlock(Exciter *e, float *left, float *right,
+                                                              size_t n, const int character)
 {
-	Exciter *e = &jdsp->exciter;
-	if (e->mix <= 0.0f || e->transparent)
-		return;
-
-	float *left = jdsp->tmpBuffer[0];
-	float *right = jdsp->tmpBuffer[1];
 	const float drive = e->drive;
 	const float inv = 1.0f / drive;
+	/* Read once: the sample and filter stores are floats too, so the compiler
+	   would otherwise reload each of these every time round. */
+	const float mix = e->mix;
+	const float dcCoef = e->dcCoef;
+	const float amount[EXCITER_BANDS] = { e->amount[0], e->amount[1], e->amount[2], e->amount[3] };
 
 	for (size_t i = 0; i < n; i++)
 	{
@@ -194,17 +197,17 @@ void ExciterProcess(JamesDSPLib *jdsp, size_t n)
 
 			for (int k = 0; k < EXCITER_BANDS; k++)
 			{
-				if (e->amount[k] <= 0.0f)
+				if (amount[k] <= 0.0f)
 					continue;
 				/* Drive in, shape, scale back: the shaper's unity slope means
 				   this returns the band itself when it is quiet, so the delta
 				   below is genuinely just the harmonics. */
-				const float shaped = exciterShape(e->character, band[k] * drive) * inv;
-				float delta = (shaped - band[k]) * e->amount[k];
+				const float shaped = exciterShape(character, band[k] * drive) * inv;
+				float delta = (shaped - band[k]) * amount[k];
 
 				/* Remove the step the asymmetric characters leave behind. */
 				ExciterDc *dc = &e->dc[k][ch];
-				const float out = delta - dc->x1 + e->dcCoef * dc->y1;
+				const float out = delta - dc->x1 + dcCoef * dc->y1;
 				dc->x1 = delta;
 				dc->y1 = out;
 				delta = out;
@@ -213,16 +216,34 @@ void ExciterProcess(JamesDSPLib *jdsp, size_t n)
 			}
 		}
 
-		if (e->mix >= 1.0f)
+		if (mix >= 1.0f)
 		{
 			left[i] = wet[0];
 			right[i] = wet[1];
 		}
 		else
 		{
-			left[i] = dry[0] + (wet[0] - dry[0]) * e->mix;
-			right[i] = dry[1] + (wet[1] - dry[1]) * e->mix;
+			left[i] = dry[0] + (wet[0] - dry[0]) * mix;
+			right[i] = dry[1] + (wet[1] - dry[1]) * mix;
 		}
+	}
+}
+
+void ExciterProcess(JamesDSPLib *jdsp, size_t n)
+{
+	Exciter *e = &jdsp->exciter;
+	if (e->mix <= 0.0f || e->transparent)
+		return;
+
+	float *left = jdsp->tmpBuffer[0];
+	float *right = jdsp->tmpBuffer[1];
+	switch (e->character)
+	{
+	case EXCITER_RETRO:  exciterBlock(e, left, right, n, EXCITER_RETRO); break;
+	case EXCITER_TAPE:   exciterBlock(e, left, right, n, EXCITER_TAPE); break;
+	case EXCITER_TUBE:   exciterBlock(e, left, right, n, EXCITER_TUBE); break;
+	case EXCITER_TRIODE: exciterBlock(e, left, right, n, EXCITER_TRIODE); break;
+	default:             exciterBlock(e, left, right, n, EXCITER_WARM); break;
 	}
 }
 

@@ -27,11 +27,10 @@ class SampleRing(val capacity: Int) {
     fun offer(src: ShortArray, off: Int, len: Int): Boolean {
         val n = len and 1.inv()
         if (!reserve(n, len)) return false
-        var pos = (head % capacity).toInt()
-        for (i in 0 until n) {
-            data[pos] = src[off + i]
-            if (++pos == capacity) pos = 0
-        }
+        val pos = (head % capacity).toInt()
+        val first = minOf(n, capacity - pos)
+        System.arraycopy(src, off, data, pos, first)
+        if (n > first) System.arraycopy(src, off + first, data, 0, n - first)
         head += n
         return true
     }
@@ -53,11 +52,10 @@ class SampleRing(val capacity: Int) {
     fun poll(dst: ShortArray, off: Int, max: Int): Int {
         val n = minOf(max, available)
         if (n <= 0) return 0
-        var pos = (tail % capacity).toInt()
-        for (i in 0 until n) {
-            dst[off + i] = data[pos]
-            if (++pos == capacity) pos = 0
-        }
+        val pos = (tail % capacity).toInt()
+        val first = minOf(n, capacity - pos)
+        System.arraycopy(data, pos, dst, off, first)
+        if (n > first) System.arraycopy(data, 0, dst, off + first, n - first)
         tail += n
         return n
     }

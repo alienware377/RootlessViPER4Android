@@ -41,6 +41,13 @@ void EchoDelaySetParam(JamesDSPLib *jdsp, float inputLevel, float timeMs,
 	int distMode, float distLevel, float knee, float symmetry,
 	float tonePct, float wetPct, float dryPct)
 {
+	/* Held for the whole update, as in the other effects. Process runs under
+	   this lock on the audio thread: without it a block could read half the
+	   old settings and half the new ones, and the coefficients written at the
+	   end of this function (the unmodulated cutoff) could land in the middle
+	   of a block, where the redesign Process skips for an unchanged LFO would
+	   not put them right again. */
+	jdsp_lock(jdsp);
 	EchoDelay *e = &jdsp->echoDelay;
 	float fs = (float)jdsp->fs;
 	if (fs < 8000.0f) fs = 48000.0f;
@@ -155,6 +162,7 @@ void EchoDelaySetParam(JamesDSPLib *jdsp, float inputLevel, float timeMs,
 
 	e->wet = wetPct * 0.01f;
 	e->dry = dryPct * 0.01f;
+	jdsp_unlock(jdsp);
 }
 
 static inline float echoSvf(EchoDelay *e, int ch, float x)
@@ -219,6 +227,14 @@ void EchoDelayProcess(JamesDSPLib *jdsp, size_t n)
 	if (e->model == 3)
 		return;
 
+	/* The LFO only reaches the sound through the time and cutoff depths, so with
+	   both at zero the sinf is dead weight (its product with a zero depth is
+	   zero whatever it is). With a depth set, it is recomputed only when the
+	   phase has moved: at a rate of zero it never does. */
+	const int lfoUsed = e->modTime != 0.0f || e->modCutoff > 0.0001f;
+	float lfoPhase = 0.0f, lfoValue = 0.0f, filterLfo = 0.0f;
+	int lfoKnown = 0, filterKnown = 0;
+
 	for (i = 0; i < n; i++)
 	{
 		int w = e->widx;
@@ -237,10 +253,29 @@ void EchoDelayProcess(JamesDSPLib *jdsp, size_t n)
 			e->xfadePos = prev;
 		}
 
-		float lfo = sinf(e->modPhase);
+		float lfo = 0.0f;
+		if (lfoUsed)
+		{
+			if (!lfoKnown || e->modPhase != lfoPhase)
+			{
+				lfoValue = sinf(e->modPhase);
+				lfoPhase = e->modPhase;
+				lfoKnown = 1;
+			}
+			lfo = lfoValue;
+		}
 		float modT = lfo * e->modTime;
 		if (e->modCutoff > 0.0001f)
-			EchoDelayUpdateFilter(e, e->cutoffHz * powf(2.0f, lfo * e->modCutoff * 2.0f));
+		{
+			/* The coefficients depend on nothing but the LFO value, so an
+			   unchanged one needs no redesign. */
+			if (!filterKnown || lfo != filterLfo)
+			{
+				EchoDelayUpdateFilter(e, e->cutoffHz * powf(2.0f, lfo * e->modCutoff * 2.0f));
+				filterLfo = lfo;
+				filterKnown = 1;
+			}
+		}
 
 		float dL = e->delaySamples + modT;
 		float dR = e->delaySamples * (1.0f + 0.35f * e->stereoSpread)

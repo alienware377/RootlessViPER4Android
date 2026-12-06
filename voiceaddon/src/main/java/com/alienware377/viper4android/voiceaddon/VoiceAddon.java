@@ -26,8 +26,9 @@ public final class VoiceAddon {
     }
 
     /**
-     * Opens one model session. Slow (tens of milliseconds), so the app calls it off the audio
-     * thread, once per channel.
+     * Opens one model session. Slow (tens of milliseconds) the first time, so the app calls it off
+     * the audio thread, once per channel. The sessions opened from the same model share the one
+     * that was built first.
      *
      * @param model the GTCRN model, which the app reads from this package's assets and checks
      * @param callerApiVersion the app's {@link #API_VERSION}
