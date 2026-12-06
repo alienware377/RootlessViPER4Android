@@ -17,8 +17,13 @@ class CountingPrefsContext(private val dir: File) : ContextWrapper(null) {
     private val prefs = ConcurrentHashMap<String, MemoryPrefs>()
     val prefsFetches = AtomicInteger()
 
+    /** Called with the namespace each time its preferences are fetched, so a test can act between two cards' reads. */
+    @Volatile
+    var onFetch: ((String) -> Unit)? = null
+
     override fun getSharedPreferences(name: String, mode: Int): SharedPreferences {
         prefsFetches.incrementAndGet()
+        onFetch?.invoke(name)
         return prefs.getOrPut(name) { MemoryPrefs() }
     }
 

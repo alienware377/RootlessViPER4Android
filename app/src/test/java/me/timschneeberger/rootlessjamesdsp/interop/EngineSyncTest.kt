@@ -175,16 +175,18 @@ class EngineSyncTest {
     }
 
     @Test
-    fun aClearDuringARunningSyncStillResendsEveryCard() {
+    fun aClearLandingBetweenTwoCardsReadsStillResendsEveryCard() {
         val e = engine()
         e.syncAndWait()
         e.clearRecords()
 
         ctx.put(Constants.PREF_BASS, R.string.key_bass_max_gain, 7f)
         var done = false
-        e.onCall = { name ->
-            // A sample rate change arrives while the first run is sending.
-            if (name == "setBassBoost" && !done) {
+        ctx.onFetch = { ns ->
+            // A sample rate change arrives half way through the reads: output,
+            // compander and bass are read already, the shaper is next and
+            // the reverb and everything after it still to come.
+            if (ns == Constants.PREF_SHAPER && !done) {
                 done = true
                 e.clearCache()
                 e.syncWithPreferences()
@@ -192,12 +194,17 @@ class EngineSyncTest {
         }
         e.syncWithPreferences()
         e.awaitIdle()
+        ctx.onFetch = null
 
-        // The first run sent the bass boost. The second one starts from an
-        // empty cache, so everything goes out, the bass boost once more.
+        assertTrue(done)
+        // The first run sent only the bass boost. The second started from an
+        // empty cache, so every card goes out, on both sides of the clear.
         assertEquals(2, e.count("setBassBoost"))
-        assertEquals(1, e.count("setReverb"))
         assertEquals(1, e.count("setOutputControl"))
+        assertEquals(1, e.count("setSpectralShaper"))
+        assertEquals(1, e.count("setReverb"))
+        assertEquals(1, e.count("setCrossfeed"))
+        assertEquals(1, e.count("setVacuumTube"))
     }
 
     @Test
