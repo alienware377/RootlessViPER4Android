@@ -6,12 +6,10 @@ import android.util.AttributeSet
 import android.view.KeyEvent
 import android.view.LayoutInflater
 import android.view.View
-import android.view.ViewGroup
 import android.widget.SeekBar
 import android.widget.TextView
 import androidx.preference.Preference
 import androidx.preference.PreferenceViewHolder
-import androidx.core.view.doOnNextLayout
 import androidx.preference.SeekBarPreference
 import com.google.android.material.slider.Slider
 import me.timschneeberger.rootlessjamesdsp.R
@@ -34,7 +32,6 @@ class MaterialSeekbarPreference : Preference {
     var mTrackingTouch/* synthetic access */ = false
     lateinit var mSeekBar: /* synthetic access */Slider
     private var mSeekBarValueTextView: TextView? = null
-    private var labelMeasured = false
 
     var mUnit: String = ""
     var mPrecision: Int = 2
@@ -157,19 +154,6 @@ class MaterialSeekbarPreference : Preference {
         mSeekBar = holder.findViewById(R.id.seekbar) as Slider
         mSeekBarValueTextView = holder.findViewById(R.id.seekbar_value) as TextView
         holder.itemView.setOnKeyListener(mSeekBarKeyListener)
-
-        // Rows are recycled: start from wrap_content, whatever width the
-        // previous owner of this view had pinned.
-        mSeekBarValueTextView!!.layoutParams?.let {
-            if (it.width != ViewGroup.LayoutParams.WRAP_CONTENT) {
-                it.width = ViewGroup.LayoutParams.WRAP_CONTENT
-                mSeekBarValueTextView!!.layoutParams = it
-            }
-        }
-        // Until this row has been laid out, the label's width is the previous
-        // owner's and must not be pinned.
-        labelMeasured = false
-        mSeekBarValueTextView!!.doOnNextLayout { labelMeasured = true }
 
         if(mLabelMinWidth > 0) {
             mSeekBarValueTextView!!.minWidth = mLabelMinWidth
@@ -445,40 +429,17 @@ class MaterialSeekbarPreference : Preference {
      */
     @SuppressLint("SetTextI18n")
     fun  /* synthetic access */updateLabelValue(value: Float) {
-        val label = mSeekBarValueTextView ?: return
-        val text = if (valueLabelOverride == null)
-            "%.${mPrecision}f${mUnit.replace("%", "%%")}".format(Locale.ROOT, value)
-        else
-            valueLabelOverride!!(value)
-        setLabelText(label, text)
-    }
+        if (mSeekBarValueTextView != null) {
 
-    /**
-     * A wrap_content label asks for a layout of the whole screen on every
-     * setText, and the screen is a stack of about fifty cards, so each tick of
-     * a drag cost a full measure pass. Once the label has a width, pin it
-     * there while the text still fits (setText then only redraws), and go
-     * back to wrap_content when it no longer does.
-     */
-    private fun setLabelText(label: TextView, text: String) {
-        if (label.text.contentEquals(text)) return
-        val params = label.layoutParams
-        if (params != null) {
-            val needed = Math.ceil(label.paint.measureText(text).toDouble()).toInt() +
-                    label.compoundPaddingLeft + label.compoundPaddingRight
-            val have = label.width
-            if (labelMeasured && have > 0 && needed <= have) {
-                if (params.width != have) {
-                    params.width = have
-                    label.layoutParams = params
-                }
+            if(valueLabelOverride == null)
+            {
+                mSeekBarValueTextView!!.text = "%.${mPrecision}f${mUnit.replace("%", "%%")}".format(Locale.ROOT, value)
             }
-            else if (params.width != ViewGroup.LayoutParams.WRAP_CONTENT) {
-                params.width = ViewGroup.LayoutParams.WRAP_CONTENT
-                label.layoutParams = params
+            else
+            {
+                mSeekBarValueTextView!!.text = valueLabelOverride!!(value)
             }
         }
-        label.text = text
     }
 
     private fun valueLandsOnTick(value: Float): Boolean {
