@@ -82,6 +82,21 @@
 }
 
 # ---------------------------------------------------------------------------
+# Listeners the framework holds weakly
+# ---------------------------------------------------------------------------
+
+# SharedPreferences keeps its change listeners in a WeakHashMap, so the field
+# that holds the listener is the only strong reference to it. When the field is
+# only ever written, R8 drops it and the listener is collected and stops being
+# called (DumpManager, SmoothVolumeController, ...). Keep every field of that
+# type. Other registrations in the app (AudioManager and MediaRouter callbacks,
+# broadcast receivers, RoutingObserver callbacks, view delegates) are held
+# strongly by the thing they are registered with.
+-keepclassmembers class me.timschneeberger.rootlessjamesdsp.** {
+    android.content.SharedPreferences$OnSharedPreferenceChangeListener *;
+}
+
+# ---------------------------------------------------------------------------
 # Serialisation
 # ---------------------------------------------------------------------------
 
