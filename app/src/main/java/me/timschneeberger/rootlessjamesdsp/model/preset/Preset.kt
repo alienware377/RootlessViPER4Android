@@ -86,10 +86,9 @@ class Preset(val name: String, externalPath: File? = null): KoinComponent {
                         Timber.d("Saving included liveprog script state from '$path'")
 
                         c.metadata[META_LIVEPROG_INCLUDED] = true.toString()
-                        File(ctx.cacheDir, FILE_LIVEPROG).let {
-                            liveprogFile.copyTo(it, overwrite = true)
-                            c.add(it)
-                        }
+                        // Straight from the script: a copy under a fixed name in
+                        // the cache would be shared by every save at once.
+                        c.add(liveprogFile, FILE_LIVEPROG)
                     }
                 }
             }
