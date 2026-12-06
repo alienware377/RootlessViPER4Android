@@ -122,6 +122,8 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
     }
     @Volatile
     private var suspendOnIdle = false
+    // The processing thread sleeps here while idle and is poked when that may have changed
+    private val idleGate = IdleGate()
 
     // Counts pipeline builds. A processing thread that outlives its restart
     // (stuck in a blocking read or write) must not feed the recording next
@@ -186,7 +188,7 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
     private val blockedAppObserver = Observer<List<BlockedApp>?> {
         Timber.d("blockedAppObserver: Database changed; ignored=${!isRunning}")
         if(isRunning)
-            recreateRecorderRequested = true
+            requestRecreate()
     }
 
     override fun onCreate() {
@@ -485,6 +487,7 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
     private val onSessionChangeListener = object : OnRootlessSessionChangeListener {
         override fun onSessionChanged(sessionList: HashMap<Int, IEffectSession>) {
             isProcessorIdle = sessionList.size == 0
+            idleGate.poke()
             Timber.d("onSessionChanged: isProcessorIdle=$isProcessorIdle")
 
             notificationSessions = sessionList.values.toTypedArray()
@@ -553,6 +556,7 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
         when (key) {
             getString(R.string.key_powersave_suspend) -> {
                 suspendOnIdle = preferences.get<Boolean>(R.string.key_powersave_suspend)
+                idleGate.poke()
                 Timber.d("Suspend on idle set to $suspendOnIdle")
             }
             getString(R.string.key_session_exclude_restricted) -> {
@@ -594,7 +598,12 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
             return
         }
 
+        requestRecreate()
+    }
+
+    private fun requestRecreate() {
         recreateRecorderRequested = true
+        idleGate.poke()
     }
 
     /**
@@ -826,7 +835,7 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
                     when (readGuard.onRead(read, wanted)) {
                         CaptureReadGuard.Verdict.Process -> return true
                         CaptureReadGuard.Verdict.Wait -> {}
-                        CaptureReadGuard.Verdict.Rebuild -> recreateRecorderRequested = true
+                        CaptureReadGuard.Verdict.Rebuild -> requestRecreate()
                         CaptureReadGuard.Verdict.GiveUp ->
                             throw IllegalStateException("The capture stopped delivering audio (read result $read)")
                     }
@@ -896,8 +905,13 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
                             track.stop()
 
                         src.pause()
+                        // Asleep until a session appears, a rebuild is asked for or the
+                        // thread is told to stop (an interrupt ends the wait too)
                         try {
-                            Thread.sleep(50)
+                            idleGate.awaitWhile {
+                                isProcessorIdle && suspendOnIdle && !recreateRecorderRequested &&
+                                        !stop.requested && !isProcessorDisposing
+                            }
                         }
                         catch(e: InterruptedException) {
                             break
@@ -1025,6 +1039,7 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
      */
     private fun stopRecording(): List<PipelineThread> {
         isProcessorDisposing = true
+        idleGate.poke()
         val leaving = listOfNotNull(pipeline, retiring)
         pipeline = null
         retiring = null
@@ -1189,6 +1204,7 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
         Timber.w("Shizuku capture ended (during startup: $duringStartup): $reason")
 
         isProcessorDisposing = true
+        idleGate.poke()
         releaseShizukuClient()
 
         try {
