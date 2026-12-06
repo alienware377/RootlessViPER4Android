@@ -288,7 +288,10 @@ R="$T/d8"; mkcfg "$R/vendor/etc/audio_effects_config.xml"; mkfactory "$R" /vendo
 refused "no version from anywhere is refused" noversion "$R" "$T/d1.props" "Could not tell"
 NO_FACTORY=1 HIDL=1 refused "an HIDL phone is sent to the normal module" hidl "$T/d1" "$T/d1.props" "older (HIDL)"
 NO_FACTORY=1 refused "no effect HAL at all is refused" nohal "$T/d1" "$T/d1.props" "No audio effect HAL"
-KSU=true KSU_LATE_LOAD=1 refused "late-load root is refused" late "$T/d1" "$T/d1.props" "loaded after the phone has booted"
+KSU=true KSU_LATE_LOAD=1 BINDER_V=2 install_case late "$T/d1" "$T/d1.props"; rc=$?
+[ $rc = 0 ] && [ -f "$MP/.late_load" ] && grep -q "Root loads after boot" "$T/install-late.log"
+ok "late-load root installs, marked for a restart once mounted" $?
+BINDER_V=2 install_case notlate "$T/d1" "$T/d1.props"; [ ! -f "$MP/.late_load" ]; ok "root at boot leaves no late-load marker" $?
 KSU=true KSU_VER=v3.0.1 BINDER_V=2 refused "KernelSU 3 without a metamodule is refused" ksu3 "$T/d1" "$T/d1.props" "metamodule"
 mkdir -p "$T/d1/data/adb/metamodule"
 KSU=true KSU_VER=v3.0.1 BINDER_V=2 install_case ksu3meta "$T/d1" "$T/d1.props"; ok "KernelSU 3 with a metamodule installs" $?
@@ -385,11 +388,15 @@ echo; echo "[6] the watch from late_start on (service.sh)"
 svc_case() {  # svc_case <factory pids> <audioserver pids>: service check on a fresh install
   fresh; boot >/dev/null
   PR="$R/proc"
+  first="${FIRST_LOADED:-}"
   for h in $1; do
     mkdir -p "$PR/$h"; ln -sfn /vendor/bin/hw/audiohalservice.qti "$PR/$h/exe"
     printf '7f00 r-xp 0 0:0 1 /vendor/lib64/android.hardware.audio.effect-V%s-ndk.so\n7f01 r-xp 0 0:0 1 /vendor/lib64/soundfx/%s\n' \
-      "${NDKV:-2}" "${LOADED:-librv4a_aidl_v2.so}" > "$PR/$h/maps"
+      "${NDKV:-2}" "${first:-${LOADED:-librv4a_aidl_v2.so}}" > "$PR/$h/maps"
+    first=""
   done
+  if [ -n "${LATE:-}" ]; then touch "$B/.late_load"; else rm -f "$B/.late_load"; fi
+  rm -f "$T/kills"
   : > "$PR/1/mountinfo"
   for c in /vendor/etc/audio/sku_tuna/audio_effects_config.xml /vendor/etc/audio_effects_config.xml; do
     printf '1 2 0:1 /adb/modules/rv4a_engine_aidl/configs%s %s rw - ext4 /dev/x rw\n' "$c" "$c" >> "$PR/1/mountinfo"
@@ -401,7 +408,7 @@ svc_case() {  # svc_case <factory pids> <audioserver pids>: service check on a f
   grep -v boot_completed "$T/b.props" > "$T/s.props"
   [ -n "${NOBOOT:-}" ] || printf 'sys.boot_completed=1\n' >> "$T/s.props"
   ( export RV4A_ROOT="$R" RV4A_PROPS="$T/s.props" RV4A_PROC="$PR" RV4A_MONITOR_LIMIT=40 \
-           SEQ_HOST="$T/seq_host" SEQ_AS="$T/seq_as" NOTIFY="$T/notify" UMOUNT="$T/umount" \
+           SEQ_HOST="$T/seq_host" SEQ_AS="$T/seq_as" NOTIFY="$T/notify" UMOUNT="$T/umount" KILLS="$T/kills" \
            NO_FACTORY="${SVC_NO_FACTORY:-}" BINDER_V="${BINDER_V:-}"
     $SH -c ". '$MOD/common/aidl_common.sh'; . '$STUB'; rv4a_service_check '$B'" ) >/dev/null 2>&1
   for c in /vendor/etc/audio/sku_tuna/audio_effects_config.xml /vendor/etc/audio_effects_config.xml; do
@@ -434,6 +441,18 @@ SVC_NO_FACTORY=1 svc_case "100" "200"
 [ -d "$B/configs.rejected" ] && grep -q "did not start" "$B/status"; ok "factory never registered: switched off" $?
 NOBOOT=1 svc_case "100" "200"
 [ -d "$CF" ] && [ -f "$B/.boot_incomplete" ]; ok "boot not complete yet: nothing judged, marker kept" $?
+[ ! -s "$T/kills" ]; ok "root at boot: the factory is never restarted" $?
+LATE=1 FIRST_LOADED=libother.so BINDER_V=2 svc_case "100 101" "200 201"
+expect "late-load: the factory's process is restarted once" "$(cat "$T/kills" 2>/dev/null)" "kill -9 100"
+grep -q "back as pid 101, audioserver pid 201" "$B/boot.log" && grep -q "running" "$B/status" && [ -d "$CF" ] &&
+  ! grep -q "^.*restart: factory" "$B/boot.log"
+ok "late-load: our library is loaded after it, and that restart is not counted as a crash" $?
+LATE=1 BINDER_V=2 svc_case "100" "200"
+[ ! -s "$T/kills" ] && grep -q "already loaded" "$B/boot.log"; ok "late-load with our library already loaded: nothing restarted" $?
+LATE=1 HIDDEN=1 FIRST_LOADED=libother.so svc_case "100" "200"
+[ ! -s "$T/kills" ] && grep -q "left alone" "$B/boot.log"; ok "late-load with our copies not visible: nothing restarted" $?
+LATE=1 FIRST_LOADED=libother.so svc_case "100" "200"
+grep -q "did not come back" "$B/boot.log"; ok "late-load: a factory that does not come back is reported" $?
 
 echo; echo "[7] action.sh switches it off by hand"
 fresh; boot >/dev/null

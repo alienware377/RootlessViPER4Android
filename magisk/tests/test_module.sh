@@ -447,7 +447,7 @@ R="$T/aosp"; AIDL=1 installs "AIDL HAL with a legacy config installs" aidl2 "$R"
 grep -q "^- Effect HAL: AIDL" "$LOGF" && grep -q "BOTH the AIDL HAL" "$LOGF"; ok "  with a note" $?
 grep -q "Use the AIDL module" "$LOGF"; ok "  which says which module it needs" $?
 KSU=true KSU_VER=1.0.5 KSU_VER_CODE=11872 KSU_LATE_LOAD=1 AIDL=1 installs "AIDL HAL on late-load root" aidl3 "$R" "$T/plain.props"
-grep -q "only rootless mode" "$LOGF" && ! grep -q "Use the AIDL module" "$LOGF"; ok "  is not sent to a module that refuses it" $?
+grep -q "Use the AIDL module" "$LOGF"; ok "  is sent to the AIDL module too, which handles late-load" $?
 mkdir -p "$R/data/adb/modules/rv4a_engine_aidl"
 refused "the AIDL module already installed is refused" aidlm "$R" "$T/plain.props" "AIDL engine module is already installed"
 touch "$R/data/adb/modules/rv4a_engine_aidl/remove"
@@ -746,8 +746,8 @@ fresh; pfd; SVC_AIDL=1; svc "900"; SVC_AIDL=
 grep -q "uses the AIDL effect HAL" "$B/boot.log" && grep -q "install the AIDL module: https://" "$B/boot.log"
 ok "not loaded on an AIDL phone: the log says which module it needs" $?
 fresh; pfd; touch "$B/.late_load"; SVC_AIDL=1; svc "900"; SVC_AIDL=
-grep -q "only rootless mode" "$B/boot.log" && ! grep -q "install the AIDL module" "$B/boot.log"
-ok "not loaded on an AIDL phone with late-load: not sent to a module that refuses it" $?
+grep -q "install the AIDL module: https://" "$B/boot.log"
+ok "not loaded on an AIDL phone with late-load: also sent to the AIDL module" $?
 fresh; pfd; svc "900"
 mkdir -p "$R/vendor/lib64/soundfx"; cp "$B/system/vendor/lib64/soundfx/libjamesdsp.so" "$R/vendor/lib64/soundfx/"
 cp "$C" "$R/vendor/etc/audio_effects_sec.xml"

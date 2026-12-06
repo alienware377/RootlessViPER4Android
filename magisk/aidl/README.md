@@ -84,8 +84,11 @@ interface code, which every NDK-built plugin has to.
 `customize.sh` installs only when everything matches; `common/aidl_common.sh`
 holds the logic, shared with the boot scripts and the host tests.
 
-1. **Root at boot.** Late-load root (KernelSU's late-load mode, temporary
-   root) is refused: the audio HAL reads its config before such root exists.
+1. **Root at boot, or not.** Late-load root (KernelSU's late-load mode,
+   temporary root) mounts the module after the audio HAL read its config, so
+   the install leaves a `.late_load` marker and `service.sh` restarts the
+   factory's process once, only when our lines are visible and our library
+   is not loaded yet. That restart is not counted by the crash-loop watch.
    KernelSU 3 and later mount module files only through a metamodule, so
    without one it is refused (or, when the version is unknown, installed with
    a note; the boot script then reports that the library was not mounted).

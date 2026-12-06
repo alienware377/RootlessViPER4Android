@@ -74,11 +74,7 @@ report() {
   # engine, but nothing reads it.
   if [ -z "$p" ] && aidl_effect_hal; then
     log "this phone uses the AIDL effect HAL, which cannot load this module."
-    if [ -f "$MODDIR/.late_load" ]; then
-      log "the AIDL module needs root that starts at boot, so with late-load only rootless mode works here."
-    else
-      log "remove it, reboot, and install the AIDL module: https://github.com/alienware377/RootlessViPER4Android/releases/latest"
-    fi
+    log "remove it, reboot, and install the AIDL module: https://github.com/alienware377/RootlessViPER4Android/releases/latest"
   fi
 }
 

@@ -116,12 +116,7 @@ esac
 # Detect the HAL from the running services rather than from file paths: AIDL
 # devices may still carry an unused config that nothing reads.
 aidl_advice() {
-  if late_load; then
-    say "  The AIDL module needs root that starts at boot, so with"
-    say "  late-load only rootless mode works on this phone."
-  else
-    say "  Use the AIDL module from the releases page instead."
-  fi
+  say "  Use the AIDL module from the releases page instead."
 }
 
 HAS_AIDL=0

@@ -859,6 +859,10 @@ rv4a_service_check() {
   as="$(pidof audioserver 2>/dev/null | awk '{ print $1 }')"
   rv4a_log "factory registered after ${j}s: pid $host ($exe), audioserver pid $as"
 
+  if [ -f "$MODDIR/.late_load" ] && [ -n "$host" ]; then
+    rv4a_late_load_restart
+  fi
+
   # 2. Watch from now on. Three restarts of the factory's process or of
   #    audioserver within three minutes is a crash loop, before or after boot
   #    completes. One on its own is not ours to judge.
@@ -903,6 +907,49 @@ rv4a_service_check() {
       rv4a_save_logcat "$MODDIR" "after boot" boot
     fi
   done
+}
+
+# Root that loads after boot (KernelSU late-load, a temporary root) mounts
+# our files long after the factory read its config, and the factory only
+# reads it when it starts. So its process is restarted, once, and only when
+# our lines really are in what it reads and our library is not loaded yet.
+# init brings it back within a few seconds and audioserver follows. Uses and
+# updates $host and $as from rv4a_service_check, so the restart made here is
+# not counted by the watch. A late-load root is gone after a reboot, and so
+# is everything this does.
+rv4a_late_load_restart() {
+  if grep -q "$LIB" "$RV4A_PROC/$host/maps" 2>/dev/null; then
+    rv4a_log "late-load: $LIB is already loaded, nothing to restart"
+    return 0
+  fi
+  listed=no
+  for c in $(rv4a_installed_configs "$P"); do
+    grep -q "$RV4A_UUID" "$RV4A_ROOT$c" 2>/dev/null && listed=yes
+  done
+  if [ "$listed" = no ]; then
+    rv4a_log "late-load: none of our config copies is visible, so the audio HAL is left alone"
+    return 0
+  fi
+  old="$host"
+  rv4a_log "late-load: restarting the factory's process (pid $old) so it reads its config again"
+  kill -9 "$old" 2>/dev/null
+  k=0; new=""
+  while [ $k -lt 30 ]; do
+    sleep 1; k=$((k + 1))
+    new="$(rv4a_factory_pid)"
+    [ -n "$new" ] && [ "$new" != "$old" ] && rv4a_service_registered "$RV4A_FACTORY" && break
+    new=""
+  done
+  if [ -z "$new" ]; then
+    rv4a_log "late-load: the factory did not come back within ${k}s; a reboot brings the phone back without this module"
+    return 0
+  fi
+  # audioserver reconnects to the restarted HAL, often by restarting too.
+  sleep 5
+  host="$new"
+  a="$(pidof audioserver 2>/dev/null | awk '{ print $1 }')"
+  [ -n "$a" ] && as="$a"
+  rv4a_log "late-load: the factory is back as pid $host, audioserver pid $as"
 }
 
 # The one-off check after boot. Returns 1 when it gave up.

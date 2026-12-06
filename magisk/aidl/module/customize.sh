@@ -45,12 +45,15 @@ case "$ARCH" in
   *) refuse "This build is for 64-bit phones only (this one is $ARCH)." ;;
 esac
 
-# --- 0. root that can show the HAL a file before it starts ------------------
+# --- 0. root that loads after boot ------------------------------------------
+LATE=0
 if rv4a_late_load; then
-  refuse "Your root is loaded after the phone has booted (late-load" \
-    "or a temporary root). The audio system reads its effect list" \
-    "during boot, before this module could add to it, so this" \
-    "module cannot work with it yet."
+  LATE=1
+  ui_print "- Root loads after boot here (late-load or a temporary root)."
+  ui_print "  The audio system read its effect list before that, so once"
+  ui_print "  the module is mounted it restarts the audio system once to"
+  ui_print "  read it again. Sound stops for a moment when that happens,"
+  ui_print "  and it happens again each time root is loaded."
 fi
 if [ "$ROOT_IMPL" = KernelSU ] && ! rv4a_metamodule; then
   if [ "$(rv4a_ksu_major)" -ge 3 ]; then
@@ -271,13 +274,19 @@ ui_print "- Installed $LIB"
   echo "root=$ROOT_IMPL $ROOT_VER"
   echo "installed=$(date 2>/dev/null)"
 } > "$MODPATH/install.prop"
+if [ "$LATE" = 1 ]; then touch "$MODPATH/.late_load"; else rm -f "$MODPATH/.late_load"; fi
 
 # A self-disable from an earlier test build would otherwise survive the
 # upgrade and leave this one switched off.
 rm -f "$RV4A_ROOT/data/adb/modules/$RV4A_MODID/disable"
 
 ui_print " "
-ui_print "- Done. Reboot, then open RootfulViPER4Android."
+if [ "$LATE" = 1 ]; then
+  ui_print "- Done. Reboot and load root again as usual, then open"
+  ui_print "  RootfulViPER4Android."
+else
+  ui_print "- Done. Reboot, then open RootfulViPER4Android."
+fi
 ui_print " "
 ui_print "  The module switches itself off if the audio system"
 ui_print "  restarts three times within three minutes, or after two"

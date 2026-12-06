@@ -1052,7 +1052,7 @@
     <string name="load_fail_aidl_card_title">This phone uses the newer audio effect system</string>
     <string name="load_fail_aidl_card">Its audio effects run through the AIDL effect HAL, which cannot load the normal engine module, so flashing that one will not help here. This phone needs the AIDL engine module instead. It is still experimental, and rootless mode works on this phone too.</string>
     <string name="load_fail_aidl_module_card_title">Get the AIDL engine module</string>
-    <string name="load_fail_aidl_module_card">Tap here for the releases page. Remove the normal engine module, reboot, then install RootfulViPER4Android-AIDL-module and reboot again. It needs root that starts at boot, so KernelSU late-load will not work. If it is already installed, your root manager\'s module list shows its status.</string>
+    <string name="load_fail_aidl_module_card">Tap here for the releases page. Remove the normal engine module, reboot, then install RootfulViPER4Android-AIDL-module and reboot again. If it is already installed, your root manager\'s module list shows its status.</string>
     <string name="load_fail_aidl_maybe_card_title">Is this a newer phone?</string>
     <string name="load_fail_aidl_maybe_card">Many phones on Android 15 and newer use the AIDL effect HAL, which cannot load the normal engine module. If boot.log says yours does, it needs the AIDL engine module instead. Tap here for the releases page.</string>
     <string name="load_fail_aidl_toast">The root engine is not loaded. This phone needs the AIDL engine module, not the normal one.</string>

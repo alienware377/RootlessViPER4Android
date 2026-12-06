@@ -30,5 +30,7 @@ pop() {
 if [ -n "$SEQ_HOST" ]; then rv4a_factory_pid() { pop "$SEQ_HOST"; }; fi
 pidof() { case "$1" in audioserver) pop "$SEQ_AS" ;; *) pop "$SEQ_HOST" ;; esac; }
 cmd() { echo "notification: $*" >> "$NOTIFY"; }
+# Never a real kill: the pids here are made up and may exist on the host.
+kill() { echo "kill $*" >> "${KILLS:-/dev/null}"; }
 mount() { echo "mount $*" >> "$MOUNTS"; }
 umount() { echo "umount $*" >> "$UMOUNT"; }
