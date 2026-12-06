@@ -63,6 +63,7 @@ import me.timschneeberger.rootlessjamesdsp.globalfx.GlobalPower
 import me.timschneeberger.rootlessjamesdsp.utils.Constants
 import me.timschneeberger.rootlessjamesdsp.utils.Result
 import me.timschneeberger.rootlessjamesdsp.utils.SdkCheck
+import me.timschneeberger.rootlessjamesdsp.utils.extensions.AssetManagerExtensions.hasPrivateAssetDirs
 import me.timschneeberger.rootlessjamesdsp.utils.extensions.AssetManagerExtensions.installPrivateAssets
 import me.timschneeberger.rootlessjamesdsp.utils.extensions.ContextExtensions.broadcastPresetLoadEvent
 import me.timschneeberger.rootlessjamesdsp.utils.extensions.ContextExtensions.check
@@ -276,6 +277,30 @@ class MainActivity : BaseActivity() {
     val isPowerOn: Boolean
         get() = ::binding.isInitialized && binding.powerToggle.isToggled
 
+    /**
+     * Copies the bundled library files (impulse responses, DDC, scripts) when
+     * this version has not done so yet. Off the main thread: it is up to
+     * 494 files, and on a normal start there is nothing to do, so the
+     * stored version is all that is checked. Files already there are not
+     * touched unless [force] is set, so an update only adds new ones.
+     */
+    private fun installAssetsInBackground(force: Boolean) {
+        val version = BuildConfig.VERSION_CODE
+        if (!force &&
+            prefsVar.get<Int>(R.string.key_assets_installed_version) == version &&
+            assets.hasPrivateAssetDirs(this))
+            return
+
+        val app = applicationContext
+        Thread {
+            if (app.assets.installPrivateAssets(app, force))
+                prefsVar.set(R.string.key_assets_installed_version, version)
+        }.apply {
+            name = "AssetInstall"
+            priority = Thread.MIN_PRIORITY
+        }.start()
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
@@ -327,7 +352,7 @@ class MainActivity : BaseActivity() {
         // only ever mattered to the rootless flow.
         if (firstBoot && isRoot())
             prefsVar.set(R.string.key_first_boot, false)
-        assets.installPrivateAssets(this, force = firstBoot && !isRoot())
+        installAssetsInBackground(force = firstBoot && !isRoot())
 
         mediaProjectionManager = getSystemService<MediaProjectionManager>()!!
         binding = ActivityDspMainBinding.inflate(layoutInflater)

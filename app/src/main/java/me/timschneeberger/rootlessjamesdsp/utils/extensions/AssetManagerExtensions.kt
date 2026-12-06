@@ -4,56 +4,120 @@ import android.content.Context
 import android.content.res.AssetManager
 import timber.log.Timber
 import java.io.File
-import java.io.FileOutputStream
+import java.io.FileNotFoundException
+import java.io.IOException
+import java.io.InputStream
 
 object AssetManagerExtensions {
-    fun AssetManager.installPrivateAssets(context: Context, force: Boolean) {
+    /** Folders of bundled files that get copied next to the user's own files. */
+    val PRIVATE_ASSET_DIRS = listOf("Convolver", "DDC", "Liveprog")
+
+    /** Only one copy at a time, whether it came from the start-up path or the repair button. */
+    private val installLock = Any()
+
+    /** Reads bundled files. Split out so the copy logic can be tested without a device. */
+    interface AssetSource {
+        fun list(path: String): Array<String>?
+        fun open(path: String): InputStream
+    }
+
+    private fun AssetManager.asSource() = object : AssetSource {
+        override fun list(path: String) = this@asSource.list(path)
+        override fun open(path: String): InputStream = this@asSource.open(path)
+    }
+
+    /**
+     * Copies the bundled files. Without [force] only files that are missing
+     * are written, so edits survive; with it everything is overwritten.
+     *
+     * @return false if any file could not be copied
+     */
+    fun AssetManager.installPrivateAssets(context: Context, force: Boolean): Boolean {
         Timber.d("Installing private assets; force=$force")
-        context.getExternalFilesDir(null)?.absolutePath?.let {
+        val root = context.getExternalFilesDir(null) ?: return false
+        return synchronized(installLock) {
             try {
-                this.copyAssetDir("Convolver", it, force)
-                this.copyAssetDir("DDC", it, force)
-                this.copyAssetDir("Liveprog", it, force)
+                install(asSource(), root, force)
             }
             catch (ex: Exception) {
                 Timber.e("Failed to extract assets")
                 Timber.e(ex)
+                false
             }
         }
     }
 
-    private fun AssetManager.copyAssetDir(assetPath: String, destDirPath: String, force: Boolean) {
-        this.walkAssetDir(assetPath, force) {
-            this.copyAssetFile(it, "$destDirPath/$it", force)
-        }
+    /** Whether the three library folders are all there, a cheap sign the copy did not get lost. */
+    fun AssetManager.hasPrivateAssetDirs(context: Context): Boolean {
+        val root = context.getExternalFilesDir(null) ?: return false
+        return PRIVATE_ASSET_DIRS.all { File(root, it).isDirectory }
     }
 
-    private fun AssetManager.walkAssetDir(assetPath: String, force: Boolean, callback: ((String) -> Unit)) {
-        val children = this.list(assetPath) ?: return
-        if (children.isEmpty()) {
-            callback(assetPath)
-        } else {
-            for (child in children) {
-                this.walkAssetDir("$assetPath/$child", force, callback)
-            }
-        }
+    internal fun install(source: AssetSource, destRoot: File, force: Boolean): Boolean {
+        var ok = true
+        for (dir in PRIVATE_ASSET_DIRS)
+            ok = copyDir(source, dir, destRoot, force) && ok
+        return ok
     }
 
-    private fun AssetManager.copyAssetFile(assetPath: String, destPath: String, force: Boolean): File? {
-        val destFile = File(destPath)
-        if(destFile.exists() && !force) {
-            return null
-        }
-
-        File(destFile.parent!!).mkdirs()
-        destFile.createNewFile()
-
-        this.open(assetPath).use { src ->
-            FileOutputStream(destFile).use { dest ->
-                src.copyTo(dest)
+    /**
+     * The folders are flat, so the children of a folder are taken to be files
+     * and the listing is read once per folder instead of once per file. A
+     * child that turns out to be a folder (open fails) is walked instead.
+     */
+    private fun copyDir(source: AssetSource, assetDir: String, destRoot: File, force: Boolean): Boolean {
+        val children = source.list(assetDir) ?: return true
+        var ok = true
+        for (child in children) {
+            val assetPath = "$assetDir/$child"
+            val dest = File(destRoot, assetPath)
+            if (dest.isDirectory) {
+                ok = copyDir(source, assetPath, destRoot, force) && ok
+                continue
+            }
+            if (dest.exists() && !force)
+                continue
+            try {
+                if (!copyFile(source, assetPath, dest))
+                    ok = copyDir(source, assetPath, destRoot, force) && ok
+            }
+            catch (ex: IOException) {
+                Timber.e(ex, "Failed to copy asset $assetPath")
+                ok = false
             }
         }
+        return ok
+    }
 
-        return destFile
+    /**
+     * Returns false when the asset is a folder, not a file.
+     *
+     * Written under a temporary name and renamed, so a copy cut short by the
+     * process dying never leaves a half file that a later run would take for
+     * a finished one.
+     */
+    private fun copyFile(source: AssetSource, assetPath: String, dest: File): Boolean {
+        val input = try {
+            source.open(assetPath)
+        }
+        catch (_: FileNotFoundException) {
+            return false
+        }
+        dest.parentFile?.mkdirs()
+        val part = File(dest.parentFile, dest.name + ".part")
+        try {
+            input.use { src ->
+                part.outputStream().use { out -> src.copyTo(out) }
+            }
+            if (!part.renameTo(dest)) {
+                dest.delete()
+                if (!part.renameTo(dest))
+                    throw IOException("Cannot move ${part.name} into place")
+            }
+            return true
+        }
+        finally {
+            part.delete()
+        }
     }
 }
