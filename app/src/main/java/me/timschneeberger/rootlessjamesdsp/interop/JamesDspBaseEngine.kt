@@ -36,8 +36,13 @@ abstract class JamesDspBaseEngine(val context: Context, val callbacks: JamesDspW
     open var sampleRate: Float = 0.0f
         set(value) {
             field = value
-            reportSampleRate(value)
+            publishSampleRate(value)
         }
+
+    // Guards only the announcement of the rate, never the work of setting it
+    private val rateReports = RateReportGate { reportSampleRate(it) }
+
+    private fun publishSampleRate(value: Float) = rateReports.publish(value)
 
     private val syncScope = CoroutineScope(Dispatchers.IO)
     private val syncMutex = Mutex()
@@ -151,7 +156,7 @@ abstract class JamesDspBaseEngine(val context: Context, val callbacks: JamesDspW
             }
         }
         stopFollowingMediaVolume()
-        reportSampleRate(0f)
+        rateReports.close()
         syncScope.cancel()
     }
 

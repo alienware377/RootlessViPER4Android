@@ -103,9 +103,10 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
     private val isRunning: Boolean
         get() = pipeline != null || restartPending
     private val engineRateLock = Any()
-    // Both guarded by engineRateLock. Once the engine is closed nothing may set or
-    // report a rate for it any more.
-    private var engineClosed = false
+    // Set in onDestroy, on the main thread, which must never wait for engineRateLock
+    // (a rate being set can wait behind a long impulse response load). The engine
+    // itself drops a rate announced after it closed.
+    @Volatile private var engineClosed = false
     // The early rate thread of the Shizuku start, so the engine is not freed under it
     @Volatile private var engineRateThread: Thread? = null
 
@@ -406,9 +407,7 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
         catch (ex: Exception) { Timber.e(ex, "Failed to stop recording") }
         try { recording.close() }
         catch (ex: Exception) { Timber.e(ex, "Failed to close the processed audio file") }
-        // Taken under the lock so a rate being set right now finishes before the
-        // engine reports itself closed, and none is set after that
-        synchronized(engineRateLock) { engineClosed = true }
+        engineClosed = true
         try { closeEngineAfter(leaving) }
         catch (ex: Throwable) { Timber.e(ex, "Failed to close engine") }
 
