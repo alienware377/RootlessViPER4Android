@@ -104,6 +104,11 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
     }
     private var suspendOnIdle = false
 
+    // Counts pipeline builds. A processing thread that outlives its restart
+    // (stuck in a blocking read or write) must not feed the recording next
+    // to the new one, so only the current build's thread may tap.
+    @Volatile private var pipelineGeneration = 0
+
     // Saves the processed audio to a file while the user has a recording going
     private val recording by lazy {
         ProcessedRecording(this) {
@@ -521,6 +526,8 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
                 "Buffer size: $bufferSize; Buffer size (bytes): $bufferSizeBytes ; " +
                 "HAL buffer size (bytes): ${determineBufferSize()}")
         recording.onPipelineStarting(sampleRate)
+        pipelineGeneration += 1
+        val generation = pipelineGeneration
 
         // Create recorder and track
         var recorder: AudioRecord
@@ -627,7 +634,7 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
                         } else {
                             if (bufferGated) { bufferGated = false; outputLag.restarted(); track.play() }
                             engine.processInt16(shortBuffer, shortOutBuffer)
-                            recording.tap(shortOutBuffer)
+                            if (generation == pipelineGeneration) recording.tap(shortOutBuffer)
                             val n = track.write(shortOutBuffer, 0, shortOutBuffer.size, AudioTrack.WRITE_BLOCKING)
                             if (n > 0) outputLag.wrote(track, n / 2)
                         }
@@ -643,7 +650,7 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
                         } else {
                             if (bufferGated) { bufferGated = false; outputLag.restarted(); track.play() }
                             engine.processFloat(floatBuffer, floatOutBuffer)
-                            recording.tap(floatOutBuffer)
+                            if (generation == pipelineGeneration) recording.tap(floatOutBuffer)
                             val n = track.write(floatOutBuffer, 0, floatOutBuffer.size, AudioTrack.WRITE_BLOCKING)
                             if (n > 0) outputLag.wrote(track, n / 2)
                         }
