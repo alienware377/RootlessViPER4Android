@@ -9,9 +9,12 @@
 //
 // Part 1 checks compare-and-clear one thread at a time. Part 2 has one thread
 // printing while two others swap and clear the handler, and counts every call
-// that arrived with the wrong owner.
+// that arrived with the wrong owner. Part 3 clears the handler while a print
+// is still inside it: the clear must wait, so the owner can be deleted right
+// after it returns.
 #include <stdio.h>
 #include <pthread.h>
+#include <unistd.h>
 #include "EELStdOutExtension.h"
 
 extern void writeCircularStringBuf(char *cmdCur);
@@ -21,6 +24,15 @@ static volatile int hitsA, hitsB, mismatch;
 
 static void handlerA(const char *s, void *u) { if (u == &a) hitsA++; else mismatch++; }
 static void handlerB(const char *s, void *u) { if (u == &b) hitsB++; else mismatch++; }
+
+static volatile int slowInside, slowDone;
+static int slowOwner;
+static void handlerSlow(const char *s, void *u) {
+    slowInside = 1;
+    usleep(200000);
+    slowDone = 1;
+}
+static void *slowPrinter(void *x) { writeCircularStringBuf("x"); return 0; }
 
 static int fails;
 #define CHECK(c) do { if (!(c)) { printf("FAIL line %d: %s\n", __LINE__, #c); fails++; } } while (0)
