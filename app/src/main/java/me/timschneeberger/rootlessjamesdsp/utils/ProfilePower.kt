@@ -8,6 +8,7 @@ import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import me.timschneeberger.rootlessjamesdsp.MainApplication
 import me.timschneeberger.rootlessjamesdsp.R
+import me.timschneeberger.rootlessjamesdsp.activity.EngineLauncherActivity
 import me.timschneeberger.rootlessjamesdsp.capture.ShizukuCapture
 import me.timschneeberger.rootlessjamesdsp.capture.ShizukuCapturePolicy
 import me.timschneeberger.rootlessjamesdsp.globalfx.GlobalMode
@@ -104,6 +105,8 @@ object ProfilePower : KoinComponent {
             // The same silent start the boot receiver uses
             context.toggleEnginePower(true) { intent ->
                 context.startActivity(intent.apply {
+                    // Nobody is there to answer a consent dialog
+                    putExtra(EngineLauncherActivity.EXTRA_SILENT_START, true)
                     addFlags(Intent.FLAG_ACTIVITY_NO_USER_ACTION or
                         Intent.FLAG_ACTIVITY_EXCLUDE_FROM_RECENTS or
                         Intent.FLAG_ACTIVITY_NO_ANIMATION)

@@ -621,8 +621,11 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
         }
     }
 
-    private class ShizukuPipeSource(pipe: ParcelFileDescriptor) : CaptureSource {
-        private val reader = PcmPipeReader(ParcelFileDescriptor.AutoCloseInputStream(pipe))
+    private class ShizukuPipeSource(pipe: ParcelFileDescriptor, minBacklogFrames: Int) : CaptureSource {
+        private val reader = PcmPipeReader(
+            ParcelFileDescriptor.AutoCloseInputStream(pipe),
+            minBacklogFrames = minBacklogFrames
+        )
         override val keepsReadingWhileIdle = true
         private var loggedSkips = 0
         private var lastLogMs = 0L
@@ -799,7 +802,18 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
                             source = null
                             shizukuClient?.stopCapture()
                             try { old.release() } catch (_: Exception) {}
-                            source = openShizukuSource(encodingFormat, sampleRate, bufferSize)
+                            val fresh = openShizukuSource(encodingFormat, sampleRate, bufferSize)
+                            if (isProcessorDisposing || generation != pipelineGeneration) {
+                                // A restart or stop arrived while the new route was
+                                // being made, after its own stopCapture() had run.
+                                // Closing our end alone would leave the route up and
+                                // make the helper report it as lost. (A newer
+                                // pipeline, if there is one, owns the helper now.)
+                                if (generation == pipelineGeneration) shizukuClient?.stopCapture()
+                                try { fresh.release() } catch (_: Exception) {}
+                                return@Thread
+                            }
+                            source = fresh
                         }
                         else {
                             source!!.release()
@@ -892,7 +906,11 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
                 else
                     stopSelf()
             } finally {
-                // Clean up recorder and track
+                // Clean up recorder and track. The route this thread owns goes
+                // first, unless a newer pipeline has already taken the helper:
+                // stopping then would drop its route instead.
+                if (shizukuCapture && generation == pipelineGeneration)
+                    shizukuClient?.stopCapture()
                 try { source?.release() } catch (e: Exception) { Timber.w(e) }
                 if(track.state != AudioTrack.STATE_UNINITIALIZED) {
                     track.stop()
@@ -922,6 +940,14 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
     fun restartRecording() {
         if(isProcessorDisposing || isServiceDisposing) {
             Timber.e("restartRecording: service or processor already disposing")
+            return
+        }
+
+        if (recorderThread == null) {
+            // The Shizuku helper is still connecting, so no pipeline exists yet.
+            // The start that is pending reads the preferences when it runs, so
+            // it picks up whatever this restart was for.
+            Timber.d("restartRecording: no capture thread yet, the pending start will use the new settings")
             return
         }
 
@@ -998,7 +1024,9 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
             stallTimeoutMs = SHIZUKU_STALL_TIMEOUT_MS,
             usages = ShizukuCaptureUserService.Request.DEFAULT_USAGES,
         )
-        return ShizukuPipeSource(client.start(request, uids))
+        // Bursts of up to a submix period (about 1024 frames) are normal; only
+        // a backlog of well over that is a delay worth skipping
+        return ShizukuPipeSource(client.start(request, uids), sampleRate * SHIZUKU_MIN_BACKLOG_MS / 1000)
     }
 
     /** Drops the route and removes the helper. Safe to call more than once. */
@@ -1027,16 +1055,22 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
 
         isProcessorDisposing = true
         releaseShizukuClient()
-        stopSelf()
 
-        val heard = LocalBroadcastManager.getInstance(this).sendBroadcast(
-            Intent(Constants.ACTION_SHIZUKU_CAPTURE_FAILED)
-                .putExtra(Constants.EXTRA_SHIZUKU_FAILURE_REASON, reason)
-                .putExtra(Constants.EXTRA_SHIZUKU_FAILURE_DURING_STARTUP, duringStartup)
-        )
-        val action = ShizukuCapturePolicy.lossAction(duringStartup, ShizukuCapture.fallbackAllowed())
-        if (action == ShizukuCapturePolicy.LossAction.StopAndNotify || !heard || !shizukuStartHasWaiter)
-            ServiceNotificationHelper.pushShizukuCaptureLostNotification(this, reason)
+        try {
+            val heard = LocalBroadcastManager.getInstance(this).sendBroadcast(
+                Intent(Constants.ACTION_SHIZUKU_CAPTURE_FAILED)
+                    .putExtra(Constants.EXTRA_SHIZUKU_FAILURE_REASON, reason)
+                    .putExtra(Constants.EXTRA_SHIZUKU_FAILURE_DURING_STARTUP, duringStartup)
+            )
+            val action = ShizukuCapturePolicy.lossAction(duringStartup, ShizukuCapture.fallbackAllowed())
+            if (action == ShizukuCapturePolicy.LossAction.StopAndNotify || !heard || !shizukuStartHasWaiter)
+                ServiceNotificationHelper.pushShizukuCaptureLostNotification(this, reason)
+        }
+        finally {
+            // Last, so the failure reaches the screens before the stopped
+            // broadcast that onDestroy sends
+            stopSelf()
+        }
     }
 
     private fun buildAudioTrack(encoding: Int, sampleRate: Int, bufferSizeBytes: Int, lowLatency: Boolean): AudioTrack {
@@ -1217,6 +1251,8 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
         /** How long the app may leave the pipe full before the helper drops the route. */
         private const val SHIZUKU_STALL_TIMEOUT_MS = 1500L
         private const val SKIP_LOG_INTERVAL_MS = 10_000L
+        /** Backlog the pipe reader leaves alone, in milliseconds of audio. */
+        private const val SHIZUKU_MIN_BACKLOG_MS = 120
 
         /** True while this service runs (or is starting) a Shizuku capture. For the notification. */
         @Volatile

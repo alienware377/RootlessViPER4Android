@@ -141,6 +141,9 @@ class MainActivity : BaseActivity() {
         override fun onReceive(context: Context, intent: Intent) {
             when (intent.action) {
                 Constants.ACTION_SERVICE_STOPPED -> {
+                    // Stopped before the helper connected: nobody is waiting
+                    // for a failure any more
+                    awaitingShizukuStart = false
                     if(isRootless())
                         binding.powerToggle.isToggled = false
                 }
@@ -472,6 +475,7 @@ class MainActivity : BaseActivity() {
                 if(SdkCheck.isQ && isRootless()) {
                     if (binding.powerToggle.isToggled) {
                         // Currently on, let's turn it off
+                        awaitingShizukuStart = false
                         GlobalPower.stopRootless(this@MainActivity)
                         binding.powerToggle.isToggled = false
                     } else {
