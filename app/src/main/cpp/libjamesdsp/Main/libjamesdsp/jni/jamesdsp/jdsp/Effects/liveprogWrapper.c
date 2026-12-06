@@ -1,6 +1,8 @@
 void NSEEL_HOSTSTUB_EnterMutex() { }
 void NSEEL_HOSTSTUB_LeaveMutex() { }
 #include "../jdsp_header.h"
+#include <string.h>
+extern void initFFTData();
 // Slot 0 is the original engine; 1..JDSP_LIVEPROG_EXTRA are the chained ones.
 static LiveProg *LiveProgSlot(JamesDSPLib *jdsp, int slot)
 {
@@ -102,6 +104,10 @@ static int LiveProgLoadCodeSlot(JamesDSPLib *jdsp, int slot, char *codeTextInit,
 		pg->codehandleProcess = 0;
 	}
 	ctx->functions_common = 0;
+	// A script that transforms gets the FFT tables now, on the loading thread,
+	// rather than on its first block of audio.
+	if (strstr(codeTextInit, "fft") || strstr(codeTextProcess, "fft"))
+		initFFTData();
 	pg->codehandleInit = NSEEL_code_compile_ex(pg->vm, codeTextInit, 0, 1);
 	if (!pg->codehandleInit)
 	{

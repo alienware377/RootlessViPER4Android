@@ -1565,6 +1565,7 @@ static void fft_reorder_buffer(int32_t bitsz, WDL_FFT_COMPLEX *data, int32_t fwd
 // third bit: is permute
 static void FFT(int32_t sizebits, float *data, int32_t dir)
 {
+	initFFTData();
 	if (dir >= 4 && dir < 8)
 	{
 		if (dir == 4 || dir == 5)
@@ -4786,9 +4787,7 @@ void NSEEL_start()
 	} u;
 	u.n = 0x12345678;
 	XLITTLE_ENDIAN = (u.s[0] == 0x5678 && u.s[1] == 0x1234 && u.cc[0] == 0x78 && u.cc[1] == 0x56 && u.cc[2] == 0x34 && u.cc[3] == 0x12);
-	// Global memory
-	precompute_lpfcoeff();
-	initFFTData();
+	// The resampler and FFT tables are built when first used
 	srand((uint32_t)time(NULL));
 }
 void NSEEL_quit()
