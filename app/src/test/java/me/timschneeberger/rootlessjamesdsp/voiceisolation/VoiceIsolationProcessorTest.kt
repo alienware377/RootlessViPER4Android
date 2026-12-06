@@ -176,4 +176,47 @@ class VoiceIsolationProcessorTest {
         assertTrue(result.exceptionOrNull() is UnsatisfiedLinkError)
         assertTrue("the first session was not closed", made.single().closed)
     }
+
+    /** One channel the way the stage builds it, run on the calling thread: what the stage must equal. */
+    private class ReferenceChannel(rate: Int) {
+        private val backend = OneHopLate()
+        private val isolated = FloatArray(backend.hopSize)
+        private val mixer = IsolationIntensityMixer(backend.hopSize, backend.modelSampleRate)
+        val framing = HopPipeline(rate, backend.modelSampleRate, backend.hopSize) { dry, voice, keep, settings ->
+            backend.process(dry, isolated)
+            mixer.mix(dry, isolated, voice, keep, settings)
+            mixer.detectedDelayHops
+        }
+    }
+
+    @Test
+    fun blocksWithoutAHopStayOnTheCallingThreadAndChangeNothing() {
+        for (rate in intArrayOf(44_100, 48_000, 96_000)) {
+            val stage = VoiceIsolationProcessor(rate) { OneHopLate() }
+            val settings = VoiceIsolationSettings(0.6f, 1.4f)
+            stage.settings = settings
+            val left = ReferenceChannel(rate)
+            val right = ReferenceChannel(rate)
+            val random = Random(rate.toLong())
+            val total = rate * 2
+            val input = stereoNoise(total, seed = 3)
+            val got = input.copyOf()
+            val expected = input.copyOf()
+            var start = 0
+            var blocks = 0
+            while (start < total) {
+                // Mostly the few-millisecond blocks of low latency capture, now and then a long one.
+                val frames = minOf(total - start, 1 + random.nextInt(if (random.nextInt(10) == 0) 6_000 else 200))
+                stage.processFloat(got, start * 2, frames)
+                left.framing.process(expected, 0, frames, start * 2, settings)
+                right.framing.process(expected, 1, frames, start * 2, settings)
+                start += frames
+                blocks++
+            }
+            assertTrue("at $rate Hz the output differs from running both channels in line", got.contentEquals(expected))
+            assertTrue("the worker was woken for ${stage.handedOffBlocks} of $blocks blocks",
+                stage.handedOffBlocks in 1 until blocks.toLong() / 2)
+            stage.close()
+        }
+    }
 }

@@ -30,16 +30,37 @@ internal object VoiceIsolationLoader {
         fun classLoader(): ClassLoader
     }
 
-    fun open(context: Context, sampleRate: Int): VoiceIsolationProcessor {
-        if (!isRootless()) throw Failure(Reason.NotInThisBuild)
-        return open(SystemSource(context), sampleRate)
+    /**
+     * What a successful load leaves behind: the model that passed its hash check and the add-on's
+     * entry point. Once the class loader exists Android ends this process if the add-on is
+     * replaced, removed or stopped, so neither can go stale while the process lives, and the next
+     * stage skips reading, hashing and loading them again.
+     */
+    class Loaded internal constructor(val model: ByteArray, val entry: VoiceAddon.Entry)
+
+    class Cache {
+        @Volatile
+        internal var loaded: Loaded? = null
     }
 
-    fun open(source: Source, sampleRate: Int, entryClass: String = VoiceAddon.ENTRY_CLASS): VoiceIsolationProcessor {
+    private val processCache = Cache()
+
+    fun open(context: Context, sampleRate: Int): VoiceIsolationProcessor {
+        if (!isRootless()) throw Failure(Reason.NotInThisBuild)
+        return open(SystemSource(context), sampleRate, cache = processCache)
+    }
+
+    fun open(
+        source: Source,
+        sampleRate: Int,
+        entryClass: String = VoiceAddon.ENTRY_CLASS,
+        cache: Cache = Cache(),
+    ): VoiceIsolationProcessor {
         if (!SincResampler.supports(sampleRate, GtcrnModel.SAMPLE_RATE))
             throw Failure(Reason.Rate, "$sampleRate Hz")
 
         requireReady(source.check())
+        cache.loaded?.let { return openStage(it, sampleRate) }
         // The model is read and checked before any code is loaded. A missing or damaged model is
         // fixed by installing the add-on again, which the engine notices and retries; once the
         // class loader exists, the same install would end the app's process instead.
@@ -66,12 +87,17 @@ internal object VoiceIsolationLoader {
         } catch (e: Throwable) {
             throw Failure(Reason.Runtime, e.message ?: e.javaClass.simpleName, e)
         }
-        return try {
-            VoiceIsolationProcessor(sampleRate) { entry.openSession(model) }
-        } catch (e: Throwable) {
-            // UnsatisfiedLinkError included: a runtime that will not load is a reason, not a crash.
-            throw Failure(Reason.Runtime, e.message ?: e.javaClass.simpleName, e)
-        }
+        val loaded = Loaded(model, entry)
+        val stage = openStage(loaded, sampleRate)
+        cache.loaded = loaded
+        return stage
+    }
+
+    private fun openStage(loaded: Loaded, sampleRate: Int): VoiceIsolationProcessor = try {
+        VoiceIsolationProcessor(sampleRate) { loaded.entry.openSession(loaded.model) }
+    } catch (e: Throwable) {
+        // UnsatisfiedLinkError included: a runtime that will not load is a reason, not a crash.
+        throw Failure(Reason.Runtime, e.message ?: e.javaClass.simpleName, e)
     }
 
     /** Throws the failure that matches [check], unless the add-on can be loaded. */

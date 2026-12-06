@@ -103,4 +103,50 @@ class VoiceIsolationLoaderTest {
         }
         assertTrue(source.calls.isEmpty())
     }
+
+    @Test
+    fun theSecondStageReusesTheModelAndTheEntryPoint() {
+        val cache = VoiceIsolationLoader.Cache()
+        val entry = VoiceAddonTest.MatchingEntry::class.java.name
+        val first = FakeSource()
+        VoiceIsolationLoader.open(first, 48_000, entry, cache).close()
+        assertEquals(listOf("check", "model", "classLoader", "check"), first.calls)
+
+        val second = FakeSource()
+        val opened = VoiceAddonTest.MatchingEntry.opened.size
+        VoiceIsolationLoader.open(second, 48_000, entry, cache).close()
+        // Only the guard check: nothing read, hashed or loaded again, but both channels opened.
+        assertEquals(listOf("check"), second.calls)
+        assertEquals(opened + 2, VoiceAddonTest.MatchingEntry.opened.size)
+        assertEquals(shippedModel.size, VoiceAddonTest.MatchingEntry.lastModelSize)
+    }
+
+    @Test
+    fun aFailedLoadLeavesNothingToReuse() {
+        val cache = VoiceIsolationLoader.Cache()
+        val damaged = FakeSource(model = { shippedModel.copyOf().also { it[100] = (it[100] + 1).toByte() } })
+        try {
+            VoiceIsolationLoader.open(damaged, 48_000, VoiceAddonTest.MatchingEntry::class.java.name, cache)
+            fail("opened a damaged model")
+        } catch (e: VoiceIsolationLoader.Failure) {
+            assertEquals(Reason.ModelDamaged, e.reason)
+        }
+        val source = FakeSource()
+        VoiceIsolationLoader.open(source, 48_000, VoiceAddonTest.MatchingEntry::class.java.name, cache).close()
+        assertEquals(listOf("check", "model", "classLoader", "check"), source.calls)
+    }
+
+    @Test
+    fun aReusedLoadStillRefusesAnAddonThatNoLongerPassesTheCheck() {
+        val cache = VoiceIsolationLoader.Cache()
+        val entry = VoiceAddonTest.MatchingEntry::class.java.name
+        VoiceIsolationLoader.open(FakeSource(), 48_000, entry, cache).close()
+        val source = FakeSource(checks = listOf(VoiceAddon.Check.NotInstalled))
+        try {
+            VoiceIsolationLoader.open(source, 48_000, entry, cache)
+            fail("opened without the add-on")
+        } catch (e: VoiceIsolationLoader.Failure) {
+            assertEquals(Reason.AddonMissing, e.reason)
+        }
+    }
 }

@@ -11,8 +11,25 @@ import java.io.File
 import java.io.FileNotFoundException
 import java.io.IOException
 import java.io.InputStream
+import java.util.zip.GZIPInputStream
 
 object AssetManagerExtensions {
+    /**
+     * An asset with this ending is stored gzipped (the APK would keep a .wav
+     * uncompressed) and is written out without it. Not ".gz": the build's asset
+     * merge unpacks those itself, which brings the full size straight back.
+     */
+    private const val PACKED_SUFFIX = ".packed"
+
+    /** Where the copy of [assetPath] goes under [destRoot]. */
+    internal fun destinationFor(assetPath: String, destRoot: File): File =
+        File(destRoot, assetPath.removeSuffix(PACKED_SUFFIX))
+
+    internal fun isPacked(assetPath: String) = assetPath.endsWith(PACKED_SUFFIX)
+
+    internal fun InputStream.unpackedIf(packed: Boolean): InputStream =
+        if (packed) GZIPInputStream(this, 64 * 1024) else this
+
     /** Folders of bundled files that get copied next to the user's own files. */
     val PRIVATE_ASSET_DIRS = listOf("Convolver", "DDC", "Liveprog")
 
@@ -103,7 +120,7 @@ object AssetManagerExtensions {
         var ok = true
         for (child in children) {
             val assetPath = "$assetDir/$child"
-            val dest = File(destRoot, assetPath)
+            val dest = destinationFor(assetPath, destRoot)
             if (dest.isDirectory) {
                 ok = copyDir(source, assetPath, destRoot, force, copied) && ok
                 continue
@@ -141,7 +158,7 @@ object AssetManagerExtensions {
         dest.parentFile?.mkdirs()
         val part = File(dest.parentFile, dest.name + ".part")
         try {
-            input.use { src ->
+            input.unpackedIf(isPacked(assetPath)).use { src ->
                 part.outputStream().use { out -> src.copyTo(out) }
             }
             if (!part.renameTo(dest)) {
