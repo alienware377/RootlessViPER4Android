@@ -77,7 +77,9 @@ object ServiceNotificationHelper: KoinComponent {
     }
 
     fun createServiceNotification(context: Context, sessions: Array<IEffectSession>): Notification {
-        val apps = sessions.distinct().joinToString(", ") {
+        // A player can hold several audio sessions at once, so each app is
+        // named only once.
+        val apps = sessions.map {
             // Rootless uses UIDs primarily internally, while Root has a guaranteed package name
             if(isRootless()) {
                 context.getAppNameFromUid(it.uid)
@@ -88,7 +90,7 @@ object ServiceNotificationHelper: KoinComponent {
                     ?: context.getAppNameFromUid(it.uid)
                     ?: it.packageName as CharSequence
             }
-        }
+        }.map { it.toString() }.distinct().joinToString(", ")
 
         // Rootless: if service active it is always processing audio
         val enabled = isRootless() || preferences.get<Boolean>(R.string.key_powered_on)
