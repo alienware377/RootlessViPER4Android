@@ -200,9 +200,10 @@ abstract class JamesDspBaseEngine(val context: Context, val callbacks: JamesDspW
 
     // Not inline in the sync: a synchronized block in that one function makes
     // the Kotlin compiler's suspension check run out of stack.
-    private fun liveprogNamespacesToReload(): List<String> {
+    private fun liveprogReloadsToRun(): LiveprogReload.Plan {
         val files = synchronized(liveprogReloads) { liveprogReloads.toList().also { liveprogReloads.clear() } }
-        return files.flatMap { LiveprogReload.namespaces(context, it) { res -> keyName(res) }.asList() }
+        val plans = files.map { LiveprogReload.plan(context, it) { res -> keyName(res) } }
+        return LiveprogReload.Plan(plans.flatMap { it.namespaces }, plans.flatMapTo(HashSet()) { it.compileDisabled })
     }
 
     @Volatile
@@ -239,7 +240,12 @@ abstract class JamesDspBaseEngine(val context: Context, val callbacks: JamesDspW
             val forceUpdateNamespaces = LinkedHashSet(carriedForced)
             carriedForced.clear()
             forceUpdateNamespaces += forced
-            forceUpdateNamespaces += liveprogNamespacesToReload()
+            // A switched-off first slot is compiled only for a reload of its own
+            // script (the editor, the parameter screen). Being sent again for
+            // another reason, such as installed assets or a preset, is not one.
+            val liveprogReload = liveprogReloadsToRun()
+            forceUpdateNamespaces += liveprogReload.namespaces
+            val compileDisabledLiveprog = Constants.PREF_LIVEPROG in liveprogReload.compileDisabled
             Timber.d("Synchronizing with preferences... (forced: %s)", forceUpdateNamespaces.joinToString(";"))
 
             if (cacheClearRequested) {
@@ -814,11 +820,11 @@ abstract class JamesDspBaseEngine(val context: Context, val callbacks: JamesDspW
                     Constants.PREF_DDC -> setVdc(ddcEnabled, ddcFile)
                     // A script that is switched off is not compiled; that costs a
                     // compile, its @init and a large memory clear for nothing, and
-                    // the other slots already behave this way. A reload asked for
-                    // from the editor or the parameter screen (forced) still
+                    // the other slots already behave this way. A reload of this
+                    // very script from the editor or the parameter screen still
                     // compiles it, because those show the result.
                     Constants.PREF_LIVEPROG ->
-                        if (!liveProgEnabled && Constants.PREF_LIVEPROG !in forceUpdateNamespaces)
+                        if (!liveProgEnabled && !compileDisabledLiveprog)
                             setLiveprogInternal(false, "", "")
                         else
                             setLiveprog(liveProgEnabled, liveprogFile)

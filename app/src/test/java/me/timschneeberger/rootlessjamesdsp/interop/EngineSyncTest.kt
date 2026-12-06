@@ -273,7 +273,53 @@ class EngineSyncTest {
         val e = engine()
         e.syncAndWait()
         e.clearRecords()
-        e.syncAndWait(arrayOf(Constants.PREF_LIVEPROG))
+        e.reloadLiveprog(tmp.root.resolve("lp.eel").absolutePath)
+        e.awaitIdle()
+        assertEquals("setLiveprogInternal(false,lp.eel,desc:test\n@sample\nspl0=spl0;\n)", e.lastArgs["setLiveprogInternal"])
+    }
+
+    @Test
+    fun aSwitchedOffLiveprogIsNotCompiledForInstalledAssets() {
+        ctx.put(Constants.PREF_LIVEPROG, R.string.key_liveprog_file, script())
+        val e = engine()
+        e.syncAndWait()
+        e.clearRecords()
+        e.syncAndWait(Constants.LIBRARY_NAMESPACES)
+        assertEquals("setLiveprogInternal(false,,)", e.lastArgs["setLiveprogInternal"])
+    }
+
+    @Test
+    fun aSwitchedOffLiveprogIsNotCompiledForAnUnnamedReloadOrAnotherFile() {
+        ctx.put(Constants.PREF_LIVEPROG, R.string.key_liveprog_file, script())
+        val e = engine()
+        e.syncAndWait()
+
+        // A preset's notice names no file
+        e.clearRecords()
+        e.reloadLiveprog(null)
+        e.awaitIdle()
+        assertEquals("setLiveprogInternal(false,,)", e.lastArgs["setLiveprogInternal"])
+
+        // Nor does a file that no slot runs
+        e.clearRecords()
+        e.reloadLiveprog(tmp.root.resolve("other.eel").absolutePath)
+        e.awaitIdle()
+        assertEquals("setLiveprogInternal(false,,)", e.lastArgs["setLiveprogInternal"])
+    }
+
+    @Test
+    fun anAssetInstallDoesNotTakeTheEditorsCompileAway() {
+        ctx.put(Constants.PREF_LIVEPROG, R.string.key_liveprog_file, script())
+        val e = engine()
+        e.syncAndWait()
+        e.clearRecords()
+        // Both wait for the same run
+        e.syncAllowed = false
+        e.reloadLiveprog(tmp.root.resolve("lp.eel").absolutePath)
+        e.syncAndWait(Constants.LIBRARY_NAMESPACES)
+        assertEquals(0, e.count("setLiveprogInternal"))
+        e.syncAllowed = true
+        e.syncAndWait()
         assertEquals("setLiveprogInternal(false,lp.eel,desc:test\n@sample\nspl0=spl0;\n)", e.lastArgs["setLiveprogInternal"])
     }
 

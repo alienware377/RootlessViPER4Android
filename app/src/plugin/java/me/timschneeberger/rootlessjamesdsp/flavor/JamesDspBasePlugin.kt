@@ -37,7 +37,7 @@ abstract class JamesDspBasePlugin : KoinComponent, AutoCloseable {
             when (intent.action) {
                 Constants.ACTION_SAMPLE_RATE_UPDATED -> engine.syncWithPreferences(arrayOf(Constants.PREF_CONVOLVER))
                 Constants.ACTION_PREFERENCES_UPDATED -> engine.syncWithPreferences()
-                Constants.ACTION_SERVICE_RELOAD_LIVEPROG -> engine.syncWithPreferences(arrayOf(Constants.PREF_LIVEPROG))
+                Constants.ACTION_SERVICE_RELOAD_LIVEPROG -> engine.reloadLiveprog(intent.getStringExtra(Constants.EXTRA_LIVEPROG_FILE))
             }
         }
     }

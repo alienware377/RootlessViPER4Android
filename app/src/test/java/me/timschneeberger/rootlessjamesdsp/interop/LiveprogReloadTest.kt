@@ -2,6 +2,7 @@ package me.timschneeberger.rootlessjamesdsp.interop
 
 import me.timschneeberger.rootlessjamesdsp.utils.Constants
 import org.junit.Assert.assertArrayEquals
+import org.junit.Assert.assertEquals
 import org.junit.Test
 
 class LiveprogReloadTest {
@@ -29,6 +30,13 @@ class LiveprogReloadTest {
             arrayOf(Constants.PREF_LIVEPROG, Constants.PREF_LIVEPROG3),
             LiveprogReload.pick("/data/files/Liveprog/a.eel", twice),
         )
+    }
+
+    @Test
+    fun onlySlotsThatRunTheFileAreCompiledWhenSwitchedOff() {
+        assertEquals(listOf(Constants.PREF_LIVEPROG2), LiveprogReload.exact("/data/files/Liveprog/b.eel", running))
+        assertEquals(emptyList<String>(), LiveprogReload.exact("/data/files/Liveprog/other.eel", running))
+        assertEquals(emptyList<String>(), LiveprogReload.exact(null, running))
     }
 
     @Test

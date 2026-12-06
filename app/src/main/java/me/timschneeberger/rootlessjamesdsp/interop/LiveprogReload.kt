@@ -29,13 +29,28 @@ object LiveprogReload {
             if (file != null) putExtra(Constants.EXTRA_LIVEPROG_FILE, file)
         }
 
-    fun namespaces(context: Context, file: String?, keyName: (Int) -> String): Array<String> {
-        if (file == null) return slots.map { it.first }.toTypedArray()
+    /**
+     * What to send again for a notice about [file]: the slots in [Plan.namespaces],
+     * and among them the ones whose script is really that file
+     * ([Plan.compileDisabled]), which are compiled even when switched off so the
+     * editor and the parameter screen get a result to show.
+     */
+    class Plan(val namespaces: List<String>, val compileDisabled: Set<String>)
+
+    fun plan(context: Context, file: String?, keyName: (Int) -> String): Plan {
+        if (file == null) return Plan(slots.map { it.first }, emptySet())
         val running = slots.map { (ns, key) ->
             val value = PreferenceCache.getPreferences(context, ns).getString(keyName(key), "") ?: ""
             ns to if (value.isBlank()) "" else FileLibraryPreference.createFullPathCompat(context, value)
         }
-        return pick(file, running)
+        return Plan(pick(file, running).asList(), exact(file, running).toSet())
+    }
+
+    /** The slots that run [file], and none when it is not named or no slot runs it. */
+    internal fun exact(file: String?, running: List<Pair<String, String>>): List<String> {
+        if (file == null) return emptyList()
+        val wanted = normal(file)
+        return running.filter { it.second.isNotEmpty() && normal(it.second) == wanted }.map { it.first }
     }
 
     /** [running] is each slot's namespace with the full path of the script it holds. */
