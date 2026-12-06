@@ -492,7 +492,24 @@ object ContextExtensions {
         // volume being listened at, as it does when switched on by hand.
         if (loudnessLoaded)
             me.timschneeberger.rootlessjamesdsp.utils.LoudnessReference.captureAfterLoad(this)
+        reloadPreferenceFiles()
         sendLocalBroadcast(Intent(Constants.ACTION_PREFERENCES_UPDATED))
         sendLocalBroadcast(Intent(Constants.ACTION_PRESET_LOADED))
+    }
+
+    /**
+     * A load copies the settings files over the app's own. With the effects
+     * off nothing touches the preferences afterwards, so the in-memory
+     * copies the cards read stay as they were, and a card built after the
+     * load (they are rebuilt one at a time) would show the old values.
+     * Asking for each file again makes the stale ones re-read from disk.
+     */
+    @Suppress("DEPRECATION")
+    fun Context.reloadPreferenceFiles() {
+        val dir = File(applicationInfo.dataDir, "shared_prefs")
+        dir.listFiles { f ->
+            f.extension == "xml" &&
+                (f.name.startsWith("dsp_") || f.name == Constants.PREF_FILELIBRARY_SOURCES + ".xml")
+        }?.forEach { getSharedPreferences(it.nameWithoutExtension, Context.MODE_MULTI_PROCESS) }
     }
 }
