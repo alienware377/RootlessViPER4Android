@@ -66,6 +66,8 @@ class SettingsTroubleshootingFragment : SettingsBaseFragment() {
             val path = File(requireContext().filesDir, "dump.txt")
             val output = FileOutputStream(path)
             val writer = OutputStreamWriter(output)
+            // Lines are written by a background thread; wait for the ones logged so far
+            me.timschneeberger.rootlessjamesdsp.utils.logging.AppLogTree.flush()
             val log = File(requireContext().cacheDir, "application.log")
 
             writer.write(debug)

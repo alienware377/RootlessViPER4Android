@@ -67,6 +67,26 @@ class ShizukuCapturePolicyTest {
     }
 
     @Test
+    fun `the setting alone settles the states that need no Shizuku`() {
+        assertEquals(State.NotSelected, ShizukuCapturePolicy.settingState(false, true, 34))
+        assertEquals(State.NotSelected, ShizukuCapturePolicy.settingState(false, false, 20))
+        assertEquals(State.NotRootless, ShizukuCapturePolicy.settingState(true, false, 34))
+        assertEquals(State.AndroidTooOld, ShizukuCapturePolicy.settingState(true, true, 32))
+        // Otherwise Shizuku has to be asked
+        assertEquals(null, ShizukuCapturePolicy.settingState(true, true, 33))
+    }
+
+    @Test
+    fun `the early answer is always the one the full check gives`() {
+        for (selected in listOf(true, false)) for (rootless in listOf(true, false)) for (sdk in listOf(30, 32, 33, 35)) {
+            val early = ShizukuCapturePolicy.settingState(selected, rootless, sdk) ?: continue
+            for (alive in listOf(true, false)) for (pre in listOf(true, false)) for (granted in listOf(true, false)) {
+                assertEquals(early, ShizukuCapturePolicy.state(selected, rootless, sdk, alive, pre, granted, 2000))
+            }
+        }
+    }
+
+    @Test
     fun `start action follows the state and the fallback switch`() {
         assertEquals(StartAction.UseShizuku, ShizukuCapturePolicy.startAction(State.Ready, false))
         assertEquals(StartAction.UseStandard, ShizukuCapturePolicy.startAction(State.NotSelected, false))

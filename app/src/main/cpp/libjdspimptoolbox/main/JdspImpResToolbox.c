@@ -431,11 +431,16 @@ JNIEXPORT jfloatArray JNICALL Java_me_timschneeberger_rootlessjamesdsp_interop_J
 (JNIEnv *env, jobject obj, jstring path, jint targetSampleRate, jintArray jImpInfo, jint convMode, jintArray jadvParam)
 {
 	const char *mIRFileName = (*env)->GetStringUTFChars(env, path, 0);
-	if (strlen(mIRFileName) <= 0) return 0;
-	unsigned int channels;
-	drwav_uint64 frameCount;
+	if (strlen(mIRFileName) <= 0)
+	{
+		(*env)->ReleaseStringUTFChars(env, path, mIRFileName);
+		return 0;
+	}
+	unsigned int channels = 0;
+	drwav_uint64 frameCount = 0;
 	float *pFrameBuffer = loadAudioFile(mIRFileName, targetSampleRate, &channels, &frameCount, 1);
-	if (channels == 0 || channels == 3 || channels > 4)
+	(*env)->ReleaseStringUTFChars(env, path, mIRFileName);
+	if (!pFrameBuffer || channels == 0 || channels == 3 || channels > 4)
 	{
 		free(pFrameBuffer);
 		return 0;
@@ -444,6 +449,8 @@ JNIEXPORT jfloatArray JNICALL Java_me_timschneeberger_rootlessjamesdsp_interop_J
     jsize javaAdvSetSize = (*env)->GetArrayLength(env, jadvParam);
 
     if(javaAdvSetSize != 6) {
+        free(pFrameBuffer);
+        (*env)->ReleaseIntArrayElements(env, jadvParam, javaAdvSetPtr, JNI_ABORT);
         return 0;
     }
 
@@ -521,7 +528,8 @@ JNIEXPORT jfloatArray JNICALL Java_me_timschneeberger_rootlessjamesdsp_interop_J
 				th[i].y = splittedBuffer;
 				th[i].sampleShift = range[0];
 			}
-			th[spawnNthread - 1].rangeMax = channels;
+			if (spawnNthread > 0)
+				th[spawnNthread - 1].rangeMax = channels;
 			for (i = 0; i < spawnNthread; i++)
 				pthread_create(&pthread[i], 0, mpsMulticore, &th[i]);
 			for (i = 0; i < taskPerThread; i++)
@@ -559,12 +567,12 @@ JNIEXPORT jfloatArray JNICALL Java_me_timschneeberger_rootlessjamesdsp_interop_J
 	for (i = 0; i < channels; i++)
 		free(splittedBuffer[i]);
 	(*env)->ReleaseIntArrayElements(env, jadvParam, javaAdvSetPtr, 0);
-	jint *javaBasicInfoPtr = (jint*) (*env)->GetIntArrayElements(env, jImpInfo, 0);
-	javaBasicInfoPtr[0] = (int)channels;
-	javaBasicInfoPtr[1] = (int)frameCount;
-	javaBasicInfoPtr[2] = (int)crc32;
-    javaBasicInfoPtr[3] = (int)isAdvSetValid;
-    (*env)->SetIntArrayRegion(env, jImpInfo, 0, 4, javaBasicInfoPtr);
+	jint basicInfo[4];
+	basicInfo[0] = (int)channels;
+	basicInfo[1] = (int)frameCount;
+	basicInfo[2] = (int)crc32;
+	basicInfo[3] = (int)isAdvSetValid;
+	(*env)->SetIntArrayRegion(env, jImpInfo, 0, 4, basicInfo);
 	jfloatArray outbuf;
 	int frameCountTotal = channels * frameCount;
 	size_t bufferSize = frameCountTotal * sizeof(float);
@@ -577,9 +585,18 @@ JNIEXPORT jstring JNICALL Java_me_timschneeberger_rootlessjamesdsp_interop_JdspI
 (JNIEnv *env, jobject obj, jstring path, jstring filename, jint targetSampleRate)
 {
 	const char *jnipath = (*env)->GetStringUTFChars(env, path, 0);
-	if (strlen(jnipath) <= 0) return 0;
+	if (strlen(jnipath) <= 0)
+	{
+		(*env)->ReleaseStringUTFChars(env, path, jnipath);
+		return 0;
+	}
 	const char *mIRFileName = (*env)->GetStringUTFChars(env, filename, 0);
-	if (strlen(mIRFileName) <= 0) return 0;
+	if (strlen(mIRFileName) <= 0)
+	{
+		(*env)->ReleaseStringUTFChars(env, path, jnipath);
+		(*env)->ReleaseStringUTFChars(env, filename, mIRFileName);
+		return 0;
+	}
 	size_t needed = snprintf(NULL, 0, "%s%s", jnipath, mIRFileName) + 1;
 	char *filenameIR = malloc(needed);
 	snprintf(filenameIR, needed, "%s%s", jnipath, mIRFileName);
@@ -627,8 +644,8 @@ JNIEXPORT jint JNICALL Java_me_timschneeberger_rootlessjamesdsp_interop_JdspImpR
 	jfloat *javaResponsePtr = (jfloat*) (*env)->GetFloatArrayElements(env, response, 0);
 	memcpy(freq + 1, javaFreqPtr, NUMPTS * sizeof(double));
 	memcpy(gain + 1, javaGainPtr, NUMPTS * sizeof(double));
-	(*env)->ReleaseDoubleArrayElements(env, jfreq, javaFreqPtr, 0);
-	(*env)->ReleaseDoubleArrayElements(env, jgain, javaGainPtr, 0);
+	(*env)->ReleaseDoubleArrayElements(env, jfreq, javaFreqPtr, JNI_ABORT);
+	(*env)->ReleaseDoubleArrayElements(env, jgain, javaGainPtr, JNI_ABORT);
 	freq[0] = 0.0;
 	gain[0] = gain[1];
 	freq[NUMPTS + 1] = 24000.0;
@@ -648,8 +665,9 @@ JNIEXPORT jint JNICALL Java_me_timschneeberger_rootlessjamesdsp_interop_JdspImpR
 	{
 		javaResponsePtr[i] = (float)getValueAt(&lerpPtr->cb, javadispFreqPtr[i]);
 	}
-	(*env)->ReleaseDoubleArrayElements(env, dispFreq, javadispFreqPtr, 0);
-	(*env)->SetFloatArrayRegion(env, response, 0, queryPts, javaResponsePtr);
+	(*env)->ReleaseDoubleArrayElements(env, dispFreq, javadispFreqPtr, JNI_ABORT);
+	// Release copies the curve back and frees the buffer; the Get above made it.
+	(*env)->ReleaseFloatArrayElements(env, response, javaResponsePtr, 0);
 	return 0;
 }
 
@@ -665,8 +683,8 @@ JNIEXPORT void JNICALL Java_me_timschneeberger_rootlessjamesdsp_interop_JdspImpR
 
     memcpy(freqComp + 1, javaFreqPtr, NUMPTS_DRS * sizeof(double));
     memcpy(gainComp + 1, javaGainPtr, NUMPTS_DRS * sizeof(double));
-    (*env)->ReleaseDoubleArrayElements(env, jfreq, javaFreqPtr, 0);
-    (*env)->ReleaseDoubleArrayElements(env, jgain, javaGainPtr, 0);
+    (*env)->ReleaseDoubleArrayElements(env, jfreq, javaFreqPtr, JNI_ABORT);
+    (*env)->ReleaseDoubleArrayElements(env, jgain, javaGainPtr, JNI_ABORT);
 
     freqComp[0] = 0.0;
     gainComp[0] = gainComp[1];
@@ -677,8 +695,8 @@ JNIEXPORT void JNICALL Java_me_timschneeberger_rootlessjamesdsp_interop_JdspImpR
     for (int i = 0; i < queryPts; i++)
         javaResponsePtr[i] = (float)getValueAt(&lerpPtr->cb, javadispFreqPtr[i]);
 
-    (*env)->ReleaseDoubleArrayElements(env, dispFreq, javadispFreqPtr, 0);
-    (*env)->SetFloatArrayRegion(env, response, 0, queryPts, javaResponsePtr);
+    (*env)->ReleaseDoubleArrayElements(env, dispFreq, javadispFreqPtr, JNI_ABORT);
+    (*env)->ReleaseFloatArrayElements(env, response, javaResponsePtr, 0);
 }
 
 JNIEXPORT void JNICALL Java_me_timschneeberger_rootlessjamesdsp_interop_JdspImpResToolbox_ComputeIIREqualizerCplx(JNIEnv *env, jobject obj, jint srate, jint order, jdoubleArray jfreq, jdoubleArray jgain, jint nPts, jdoubleArray jdispFreq, jdoubleArray jcplxRe, jdoubleArray jcplxIm)
@@ -707,11 +725,11 @@ JNIEXPORT void JNICALL Java_me_timschneeberger_rootlessjamesdsp_interop_JdspImpR
         HSHOResponse(48000.0, designFreq, (unsigned int)order, dB, overallGain, nPts, dispFreq, cplxRe, cplxIm);
     }
 
-    (*env)->SetDoubleArrayRegion(env, jcplxRe, 0, nPts, cplxRe);
-    (*env)->SetDoubleArrayRegion(env, jcplxIm, 0, nPts, cplxIm);
-    (*env)->ReleaseDoubleArrayElements(env, jfreq, freqs, 0);
-    (*env)->ReleaseDoubleArrayElements(env, jgain, gains, 0);
-    (*env)->ReleaseDoubleArrayElements(env, jdispFreq, dispFreq, 0);
+    (*env)->ReleaseDoubleArrayElements(env, jcplxRe, cplxRe, 0);
+    (*env)->ReleaseDoubleArrayElements(env, jcplxIm, cplxIm, 0);
+    (*env)->ReleaseDoubleArrayElements(env, jfreq, freqs, JNI_ABORT);
+    (*env)->ReleaseDoubleArrayElements(env, jgain, gains, JNI_ABORT);
+    (*env)->ReleaseDoubleArrayElements(env, jdispFreq, dispFreq, JNI_ABORT);
 }
 
 JNIEXPORT void JNICALL Java_me_timschneeberger_rootlessjamesdsp_interop_JdspImpResToolbox_ComputeIIREqualizerResponse(JNIEnv *env, jobject obj, jint nPts, jdoubleArray jcplxRe, jdoubleArray jcplxIm, jfloatArray jresponse)
@@ -722,9 +740,9 @@ JNIEXPORT void JNICALL Java_me_timschneeberger_rootlessjamesdsp_interop_JdspImpR
     for(int i = 0; i < nPts; i++) {
         response[i] = 20.0f * log10f(hypot(cplxRe[i], cplxIm[i]));
     }
-    (*env)->SetFloatArrayRegion(env, jresponse, 0, nPts, response);
-    (*env)->ReleaseDoubleArrayElements(env, jcplxRe, cplxRe, 0);
-    (*env)->ReleaseDoubleArrayElements(env, jcplxIm, cplxIm, 0);
+    (*env)->ReleaseFloatArrayElements(env, jresponse, response, 0);
+    (*env)->ReleaseDoubleArrayElements(env, jcplxRe, cplxRe, JNI_ABORT);
+    (*env)->ReleaseDoubleArrayElements(env, jcplxIm, cplxIm, JNI_ABORT);
 }
 
 /* Resamples count short responses of frames samples each, one by one, with the

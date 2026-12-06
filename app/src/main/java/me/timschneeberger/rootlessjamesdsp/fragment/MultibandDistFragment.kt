@@ -86,10 +86,12 @@ class MultibandDistFragment : Fragment() {
         bands.deserialize(prefs.getString(getString(R.string.key_mbd_bands), Constants.DEFAULT_MBD_BANDS)!!)
     }
 
+    // apply(): this runs on every step of a drag or knob turn, and commit() would write the file
+    // on the main thread each time. The in-memory copy the engine reads is updated at once.
     private fun saveBands() {
         prefs.edit()
             .putString(getString(R.string.key_mbd_bands), bands.serialize())
-            .commit()
+            .apply()
         notifyEngine()
     }
 

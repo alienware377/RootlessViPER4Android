@@ -33,6 +33,7 @@
 
 #include <math.h>
 #include <string.h>
+#include <pthread.h>
 #include "fft.h"
 
 
@@ -1232,10 +1233,25 @@ void fft_make_reorder_table(int32_t bitsz, int32_t *tab)
 	}
 	*tab++ = 0; // doublenull terminated
 }
+// The tables (about 0.6 MB, all static) are filled the first time a script
+// transforms something, or when a script that mentions fft is loaded, so an
+// engine that never runs one does not pay for them. Safe to call from any
+// thread: the first caller builds, the others wait for it and then find the
+// flag set.
+static pthread_mutex_t fftDataMutex = PTHREAD_MUTEX_INITIALIZER;
+static int32_t fftDataReady;
 void initFFTData()
 {
-	WDL_fft_init();
-	fft_reorder_table_for_bitsize(EEL_FFT_MINBITLEN_REORDER);
-	for (int32_t x = EEL_FFT_MINBITLEN_REORDER; x <= EEL_FFT_MAXBITLEN; x++)
-		fft_make_reorder_table(x, fft_reorder_table_for_bitsize(x));
+	if (__atomic_load_n(&fftDataReady, __ATOMIC_ACQUIRE))
+		return;
+	pthread_mutex_lock(&fftDataMutex);
+	if (!fftDataReady)
+	{
+		WDL_fft_init();
+		fft_reorder_table_for_bitsize(EEL_FFT_MINBITLEN_REORDER);
+		for (int32_t x = EEL_FFT_MINBITLEN_REORDER; x <= EEL_FFT_MAXBITLEN; x++)
+			fft_make_reorder_table(x, fft_reorder_table_for_bitsize(x));
+		__atomic_store_n(&fftDataReady, 1, __ATOMIC_RELEASE);
+	}
+	pthread_mutex_unlock(&fftDataMutex);
 }

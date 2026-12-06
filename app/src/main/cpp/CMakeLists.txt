@@ -5,9 +5,6 @@
 
 cmake_minimum_required(VERSION 3.22.1)
 
-set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} -ffunction-sections -fdata-sections -Ofast -ftree-vectorize -DDEBUG")
-set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -ffunction-sections -fdata-sections -Ofast -ftree-vectorize -DDEBUG")
-
 # Declares and names the project.
 project(jamesdsp LANGUAGES C)
 project(jamesdsp-wrapper LANGUAGES CXX)
@@ -49,6 +46,10 @@ add_library( # Sets the name of the library.
 # -O2 for every source, Debug builds included: Signalsmith Stretch is up to ten
 # times slower unoptimised, which would make a debug build useless to listen to.
 target_compile_options(jamesdsp PRIVATE -O2)
+# Fast-math must never reach the engine: its NaN and infinity guards would be
+# folded away. Contraction (a*b+c fused) is what clang does for C anyway; it is
+# written out so a toolchain that changes the default cannot change the sound.
+target_compile_options(jamesdsp PRIVATE -fno-fast-math -ffp-contract=on)
 # C only. Handed to the C++ shim as well, clang++ refuses to start.
 target_compile_options(jamesdsp PRIVATE $<$<COMPILE_LANGUAGE:C>:-std=gnu11>)
 target_include_directories(jamesdsp PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/libjamesdsp/Main/libjamesdsp/jni/jamesdsp/jdsp/)
@@ -79,7 +80,8 @@ target_link_libraries( # Specifies the target library.
 # Not linked into the APK: this builds the same DSP core as a HAL audio effect
 # so a Magisk module can install it into /system/lib*/soundfx, which is what
 # makes root mode run this fork's engine rather than the stock one. Excluded
-# from the default build so ordinary APK builds are unaffected.
+# from the default build, and app/build.gradle.kts lists the targets the APK
+# takes, because Gradle would otherwise build and package this one as well.
 # ---------------------------------------------------------------------------
 add_library(
         jamesdsp_hal
@@ -93,8 +95,12 @@ add_library(
 # declarations and mismatched function pointers to errors. The APK target gets
 # past this with -std=gnu11; apply the same to the C sources only, since the
 # wrapper itself is C++, and relax the specific checks upstream code trips.
+# Floating point is pinned for C and C++ alike, as in the app target, so the
+# module's maths cannot drift from the app's if a toolchain changes its defaults.
 target_compile_options(jamesdsp_hal PRIVATE -O2 -fvisibility=hidden
         $<$<COMPILE_LANGUAGE:C>:-std=gnu11>
+        -fno-fast-math
+        -ffp-contract=on
         $<$<COMPILE_LANGUAGE:C>:-Wno-error=implicit-function-declaration>
         $<$<COMPILE_LANGUAGE:C>:-Wno-error=implicit-int>
         $<$<COMPILE_LANGUAGE:C>:-Wno-error=incompatible-function-pointer-types>)

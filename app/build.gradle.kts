@@ -42,7 +42,15 @@ android {
 
         externalNativeBuild {
             cmake {
-                arguments.addAll(listOf("-DANDROID_ARM_NEON=ON"))
+                // NDK r27 still links 4 KB-aligned libraries by default, which Android
+                // refuses to load on a device with 16 KB pages. This sets the 16 KB
+                // alignment for the 64-bit ABIs (where it matters), at no cost for
+                // the 32-bit ones.
+                arguments.addAll(listOf("-DANDROID_ARM_NEON=ON", "-DANDROID_SUPPORT_FLEXIBLE_PAGE_SIZES=ON"))
+                // Gradle builds and packages every library target it finds, EXCLUDE_FROM_ALL
+                // or not. The effect library for the rooted module (jamesdsp_hal) is built
+                // by magisk/build-module.sh, so it stays out of the APK.
+                targets("jamesdsp", "jamesdsp-wrapper", "jdspimprestoolbox", "rv4asofa")
                 cFlags.add("-std=gnu11 -Wno-incompatible-pointer-types -Wno-implicit-int -Wno-implicit-function-declaration")
             }
         }
@@ -117,7 +125,11 @@ android {
         create("fdroid") {
             dimension = "dependencies"
             buildConfigField("boolean", "FOSS_ONLY", "true")
-            android.defaultConfig.externalNativeBuild.cmake.arguments += "-DNO_CRASHLYTICS=1"
+            externalNativeBuild {
+                cmake {
+                    arguments("-DNO_CRASHLYTICS=1")
+                }
+            }
         }
         create("full") {
             dimension = "dependencies"
@@ -190,6 +202,22 @@ android {
 
     kotlinOptions {
         jvmTarget = "17"
+    }
+
+    // The packed assets are gzipped already; deflating them again would only
+    // cost a second inflate when they are copied out.
+    androidResources {
+        noCompress += "packed"
+    }
+
+    packaging {
+        jniLibs {
+            // The libraries are deflated in the APK and unpacked for the device's
+            // own ABI on install. The one universal APK carries four ABIs, and
+            // stored (the default from Android 10) every one of them would sit in
+            // the download and on the phone although only one is ever loaded.
+            useLegacyPackaging = true
+        }
     }
 
     buildFeatures {
@@ -336,6 +364,7 @@ dependencies {
 
     // Unit tests
     testImplementation("junit:junit:4.13.2")
+    testImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.9.0")
     // Real org.json for JVM tests: android.jar only carries stubs (GithubUpdaterTest).
     testImplementation("org.json:json:20240303")
     androidTestImplementation("androidx.test.ext:junit:1.2.1")

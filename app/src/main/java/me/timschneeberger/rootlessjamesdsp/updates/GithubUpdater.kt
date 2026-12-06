@@ -60,6 +60,11 @@ object GithubUpdater {
     private const val KEY_LAST_CHECK = "last_check"
     private const val KEY_LAST_SHOWN = "last_shown"
 
+    private val TAG_RE = Regex("v?\\d+\\.\\d+\\.\\d+")
+    private val VERSION_RE = Regex("(\\d+)\\.(\\d+)\\.(\\d+)")
+    private val BULLET_RE = Regex("^\\s*[-*] ")
+    private val LINK_RE = Regex("\\[([^\\]]+)]\\([^)]*\\)")
+
     private val main by lazy { Handler(Looper.getMainLooper()) }
     @Volatile private var startedThisRun = false
 
@@ -156,7 +161,7 @@ object GithubUpdater {
             if (r.optBoolean("draft") || r.optBoolean("prerelease")) continue
             val tag = r.optString("tag_name")
             // Only app releases: tags like "v4.4.0". Add-on releases ("rubberband-v4.0.0") are not.
-            if (!tag.matches(Regex("v?\\d+\\.\\d+\\.\\d+"))) continue
+            if (!tag.matches(TAG_RE)) continue
             val v = parse(tag) ?: continue
             if (compare(v, have) <= 0) continue
             val assets = ArrayList<Pair<String, String>>()
@@ -171,7 +176,7 @@ object GithubUpdater {
     }
 
     internal fun parse(s: String): IntArray? =
-        Regex("(\\d+)\\.(\\d+)\\.(\\d+)").find(s)?.groupValues?.drop(1)?.map { it.toInt() }?.toIntArray()
+        VERSION_RE.find(s)?.groupValues?.drop(1)?.map { it.toInt() }?.toIntArray()
 
     internal fun compare(a: IntArray, b: IntArray): Int {
         for (i in 0 until 3) if (a[i] != b[i]) return a[i].compareTo(b[i])
@@ -340,7 +345,7 @@ object GithubUpdater {
                 sb.append("\n"); blank = false
                 continue
             }
-            val bullet = Regex("^\\s*[-*] ").find(line)
+            val bullet = BULLET_RE.find(line)
             if (bullet != null) {
                 sb.append("•  "); appendInline(sb, line.substring(bullet.range.last + 1))
             } else appendInline(sb, line)
@@ -350,7 +355,7 @@ object GithubUpdater {
 
     /** Markdown inline bits: **bold**, `code`, [text](link). */
     internal fun appendInline(sb: SpannableStringBuilder, text: String) {
-        val t = text.replace(Regex("\\[([^\\]]+)]\\([^)]*\\)"), "$1")
+        val t = text.replace(LINK_RE, "$1")
         var i = 0
         while (i < t.length) {
             when {

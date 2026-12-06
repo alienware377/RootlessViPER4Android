@@ -32,9 +32,23 @@ class JamesDspRemoteEngine(
     callbacks: JamesDspWrapper.JamesDspCallbacks? = null,
 ) : JamesDspBaseEngine(context, callbacks) {
 
-    private var convolverSampleRate = 0
+    @Volatile private var convolverSampleRate = 0
     /** Rate the head set on the effect was made for; 0 while none is. */
-    private var binauralSampleRate = 0
+    @Volatile private var binauralSampleRate = 0
+
+    /** What the switch was last set to, so an effect made again can be put back the way it was. */
+    @Volatile private var wantEnabled = false
+
+    /*
+     * Asked for on the main thread, done at the start of the next sync: that
+     * runs off the main thread with the sync lock held, which is where the
+     * effect may be replaced and the cache emptied without racing a sync.
+     */
+    @Volatile private var rebootRequested = false
+    @Volatile private var cacheResetRequested = false
+
+    /** Set while a sample rate check waits its turn, so a burst of playback events costs one. */
+    private val rateCheckQueued = java.util.concurrent.atomic.AtomicBoolean(false)
 
     private val broadcastReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
@@ -42,23 +56,34 @@ class JamesDspRemoteEngine(
                 Constants.ACTION_SAMPLE_RATE_UPDATED -> syncWithPreferences(arrayOf(Constants.PREF_CONVOLVER, Constants.PREF_BINAURAL))
                 Constants.ACTION_BINAURAL_SET_READY -> syncWithPreferences(arrayOf(Constants.PREF_BINAURAL))
                 Constants.ACTION_PREFERENCES_UPDATED -> syncWithPreferences()
-                Constants.ACTION_SERVICE_RELOAD_LIVEPROG -> syncWithPreferences(arrayOf(Constants.PREF_LIVEPROG, Constants.PREF_LIVEPROG2, Constants.PREF_LIVEPROG3, Constants.PREF_LIVEPROG4))
-                Constants.ACTION_SERVICE_HARD_REBOOT_CORE -> rebootEngine()
-                Constants.ACTION_SERVICE_SOFT_REBOOT_CORE -> { clearCache(); syncWithPreferences() }
+                Constants.ACTION_ASSETS_INSTALLED -> syncWithPreferences(Constants.LIBRARY_NAMESPACES)
+                Constants.ACTION_SERVICE_RELOAD_LIVEPROG -> reloadLiveprog(intent.getStringExtra(Constants.EXTRA_LIVEPROG_FILE))
+                Constants.ACTION_SERVICE_HARD_REBOOT_CORE -> { rebootRequested = true; syncWithPreferences() }
+                Constants.ACTION_SERVICE_SOFT_REBOOT_CORE -> { cacheResetRequested = true; syncWithPreferences() }
             }
         }
     }
 
-    var effect: AudioEffectHidden? = createEffect()
+    private val slot = EffectSlot<AudioEffectHidden> { it.release() }.also { it.install(createEffect()) }
+
+    val effect: AudioEffectHidden?
+        get() = slot.current
 
     override var enabled: Boolean
-        set(value) { effect?.enabled = value }
+        set(value) {
+            wantEnabled = value
+            try { effect?.enabled = value }
+            catch (ex: IllegalStateException) { Timber.w(ex, "Could not switch the effect to $value") }
+        }
         get() = effect?.enabled ?: false
 
     override var sampleRate: Float
         get() {
-            super.sampleRate = effect.getParameterInt(20001)?.toFloat() ?: -0f
-            return super.sampleRate
+            val rate = effect.getParameterInt(20001)?.toFloat() ?: -0f
+            // Every sync reads this, and the rest of the app only needs to
+            // hear when it is not what it was last told.
+            if (announcedRate.shouldAnnounce(rate)) super.sampleRate = rate
+            return rate
         }
         set(_){}
 
@@ -67,6 +92,7 @@ class JamesDspRemoteEngine(
 
         val filter = IntentFilter()
         filter.addAction(Constants.ACTION_PREFERENCES_UPDATED)
+        filter.addAction(Constants.ACTION_ASSETS_INSTALLED)
         filter.addAction(Constants.ACTION_SAMPLE_RATE_UPDATED)
         filter.addAction(Constants.ACTION_BINAURAL_SET_READY)
         filter.addAction(Constants.ACTION_SERVICE_RELOAD_LIVEPROG)
@@ -82,57 +108,110 @@ class JamesDspRemoteEngine(
         } catch (e: Exception) {
             Timber.e("Failed to create JamesDSP effect")
             Timber.e(e)
+            // The module may be gone, or have switched itself off.
+            invalidateInstalledEngine()
             throw IllegalStateException(e)
         }
     }
 
     private fun checkEngine() {
         if (!isPidValid) {
+            // Closed while this ran: the effect was released on purpose.
+            if (slot.closed) return
             Timber.e("PID ($pid) for session $sessionId invalid. Engine probably crashed or detached.")
-            context.toast("Engine crashed. Rebooting JamesDSP.", false)
+            toastFromAnyThread("Engine crashed. Rebooting JamesDSP.")
             rebootEngine()
         }
 
         if (isSampleRateAbnormal) {
+            if (slot.closed) return
             Timber.e("PID ($pid) for session $sessionId invalid. Engine crashed.")
-            context.toast("Abnormal sampling rate. Rebooting JamesDSP.", false)
+            toastFromAnyThread("Abnormal sampling rate. Rebooting JamesDSP.")
             rebootEngine()
         }
     }
 
+    private fun toastFromAnyThread(message: String) {
+        android.os.Handler(android.os.Looper.getMainLooper()).post { context.toast(message, false) }
+    }
+
+    /**
+     * Makes the effect again. Only runs inside a sync (see [beforeSync]).
+     *
+     * The new instance has nothing: no settings, no payloads, and it is
+     * switched off. So it is switched on the way the old one was, and the
+     * cache of what was sent is emptied, so the sync that follows sends every
+     * card and not only the ones that changed since the last one.
+     *
+     * close() runs on another thread and may come at any point. The effect
+     * is only installed, and smooth volume only attached, while the slot is
+     * held against it; if it came first, the new effect is released again.
+     */
     private fun rebootEngine() {
-        try {
-            effect?.release()
-            effect = createEffect()
-            forgetSmoothVolume()
-            attachSmoothVolume()
-        }
-        catch (ex: IllegalStateException) {
+        if (!slot.releaseCurrent()) return
+        val fresh = try {
+            createEffect()
+        } catch (ex: IllegalStateException) {
             Timber.e("Failed to re-instantiate JamesDSP effect")
             Timber.e(ex.cause)
-            effect = null
             // Nothing processes this session any more; it must not keep
             // smooth volume holding.
             detachSmoothVolume()
             return
         }
+        val installed = slot.install(fresh) {
+            try {
+                it.enabled = wantEnabled
+            } catch (ex: IllegalStateException) {
+                Timber.w(ex, "Could not switch the new effect to $wantEnabled")
+            }
+            forgetSmoothVolume()
+            attachSmoothVolume()
+        }
+        if (!installed) return
+        clearCache()
+        // The module may have been replaced under a restarted audio HAL.
+        invalidateInstalledEngine()
+    }
+
+    /**
+     * The checks that read from the effect (two binder calls) and the reboot
+     * itself used to run on the caller's thread, which is the main thread for
+     * every preference change and so for every tick of a slider. They run
+     * here instead, where a wait for the effect lock costs nothing.
+     */
+    override fun beforeSync(): Boolean {
+        if (slot.closed) return false
+        if (cacheResetRequested) {
+            cacheResetRequested = false
+            clearCache()
+        }
+        if (rebootRequested) {
+            rebootRequested = false
+            rebootEngine()
+        } else if (effect != null) {
+            checkEngine()
+        }
+        return effect != null && !slot.closed
     }
 
     override fun syncWithPreferences(forceUpdateNamespaces: Array<String>?) {
-        if(effect == null) {
+        // A reboot is the one request that can bring a missing effect back.
+        if(effect == null && !rebootRequested) {
             Timber.d("Rejecting update due to disposed engine")
             return
         }
 
-        checkEngine()
         super.syncWithPreferences(forceUpdateNamespaces)
     }
 
     override fun close() {
+        // First, so a sync that is running stops making effects for this engine.
+        slot.close()
         context.unregisterLocalReceiver(broadcastReceiver)
-        effect?.release()
-        effect = null
         super.close()
+        // That told the app the rate is 0; the next read has to say it again.
+        announcedRate.forget()
     }
 
     override fun setBassExciter(enable: Boolean, cutoff: Float, intensity: Float, mix: Float, band2: Boolean, cutoff2: Float, intensity2: Float, mix2: Float): Boolean =
@@ -446,7 +525,7 @@ class JamesDspRemoteEngine(
 
         Timber.i("VDC hash before: $prevCrc, current: $currentCrc")
         if (prevCrc != currentCrc && enable) {
-            effect.setParameterCharBuffer(12001, 10009, vdc)
+            effect.setParameterCharBuffer(12001, 10009, vdc, textSliceParameter())
             effect.setParameter(25001, currentCrc) // Commit hash
         }
 
@@ -475,7 +554,24 @@ class JamesDspRemoteEngine(
         return effect.setParameter(1205, enable.toShort()) == AudioEffect.SUCCESS
     }
 
+    /**
+     * Called on every playback change, from the main thread. Reading the rate
+     * is a call into the audio server, so it is done on the sync thread, and a
+     * check that is already waiting covers the ones that arrive meanwhile.
+     */
     fun reloadConvolverIfSampleRateChanged() {
+        if (!rateCheckQueued.compareAndSet(false, true)) return
+        runOnSyncThread {
+            rateCheckQueued.set(false)
+            try {
+                reloadForSampleRate()
+            } catch (ex: Exception) {
+                Timber.e(ex, "Sample rate check failed")
+            }
+        }
+    }
+
+    private fun reloadForSampleRate() {
         val currentSampleRate = sampleRate.toInt()
         // The head set of the Binaural upmix is made for one rate too; the
         // effect plays nothing with a set for another rate until it is resent.
@@ -500,7 +596,7 @@ class JamesDspRemoteEngine(
 
         Timber.i("GraphicEQ hash before: $prevCrc, current: $currentCrc")
         if (prevCrc != currentCrc && enable) {
-            effect.setParameterCharBuffer(12001, 10006, bands)
+            effect.setParameterCharBuffer(12001, 10006, bands, textSliceParameter())
             effect.setParameter(25000, currentCrc) // Commit hash
         }
 
@@ -527,12 +623,21 @@ class JamesDspRemoteEngine(
 
         Timber.i("Liveprog hash before: $prevCrc, current: $currentCrc")
         if (prevCrc != currentCrc && enable) {
-            effect.setParameterCharBuffer(12001, 10010, script)
+            effect.setParameterCharBuffer(12001, 10010, script, textSliceParameter())
             effect.setParameter(25002, currentCrc) // Commit hash
         }
 
         return effect.setParameter(1213, enable.toShort()) == AudioEffect.SUCCESS
     }
+
+    /**
+     * The id for large text parts when the installed module takes them, null
+     * for the 256-byte parts every module takes. A module that does not know
+     * the id would drop the parts without a word and then commit an empty
+     * text, so this must be sure: only a module that says so in its name.
+     */
+    private fun textSliceParameter(): Int? =
+        if (EngineName.takesLargeTextSlices(installedEngineName())) PARAM_TEXT_SLICE else null
 
     // Feature support
     override fun supportsEelVmAccess(): Boolean { return false }
@@ -635,6 +740,8 @@ class JamesDspRemoteEngine(
         private const val PARAM_HRIR_PART = 12002
         private const val PARAM_HRIR_COMMIT = 10011
         private const val PARAM_HRIR_HASH = 25004
+        /** A text part of any length up to 16 KB, for modules from engine v9. */
+        private const val PARAM_TEXT_SLICE = 12003
         private fun partitionsFor(floats: Int) = (floats + 4095) / 4096
         /** Enable flags live one hundred above their value id. */
         private const val PARAM_FORK_ENABLE_OFFSET = 100
@@ -642,9 +749,27 @@ class JamesDspRemoteEngine(
         private val EFFECT_TYPE_CUSTOM = UUID.fromString("f98765f4-c321-5de6-9a45-123459495ab2")
         private val EFFECT_JAMESDSP = UUID.fromString("f27317f4-c984-4de6-9a90-545759495bf2")
 
+        /**
+         * The name the installed engine reports. Asking is one call into the
+         * audio server for the list and one more for every effect on the
+         * phone, and the cards ask for it as they open, so a name that was
+         * found is kept. A module only changes with a reboot, which restarts
+         * this process; a restarted audio HAL is the other time it could, so
+         * rebooting an effect asks again. Not finding it is never kept.
+         */
+        private val installedName = CachedLookup<String> {
+            AudioEffect.queryEffects().orEmpty().firstOrNull { it.uuid == EFFECT_JAMESDSP }?.name
+        }
+
+        /** What the app was last told the engine's rate was. */
+        private val announcedRate = ChangeAnnouncer()
+
+        /** Forget the installed module's name, so the next question asks the audio server again. */
+        fun invalidateInstalledEngine() = installedName.invalidate()
+
         /** The name the installed engine reports, null when there is none. */
         fun installedEngineName(): String? = try {
-            AudioEffect.queryEffects().orEmpty().firstOrNull { it.uuid == EFFECT_JAMESDSP }?.name
+            installedName.get()
         } catch (e: Exception) {
             Timber.w(e, "installedEngineName: could not query effects")
             null
@@ -652,9 +777,7 @@ class JamesDspRemoteEngine(
 
         /** The version in the installed engine's name, 0 when there is none or it is not ours. */
         fun installedEngineVersion(): Int = try {
-            AudioEffect.queryEffects().orEmpty()
-                .firstOrNull { it.uuid == EFFECT_JAMESDSP }
-                ?.let { EngineName.version(it.name) } ?: 0
+            installedName.get()?.let { EngineName.version(it) } ?: 0
         } catch (e: Exception) {
             Timber.w(e, "installedEngineVersion: could not query effects")
             0
@@ -662,11 +785,8 @@ class JamesDspRemoteEngine(
 
         fun isPluginInstalled(): PluginState {
             return try {
-                AudioEffect
-                    .queryEffects()
-                    .orEmpty()
-                    .firstOrNull { it.uuid == EFFECT_JAMESDSP }
-                    ?.run {
+                installedName.get()
+                    ?.let { name ->
                         EngineName.state(name).also {
                             if (it == PluginState.Foreign)
                                 Timber.w("isPluginInstalled: a different engine answers to this uuid: '$name'")

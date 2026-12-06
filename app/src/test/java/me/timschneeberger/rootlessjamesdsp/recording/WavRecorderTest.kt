@@ -195,6 +195,72 @@ class WavRecorderTest {
         assertEquals(800, ByteBuffer.wrap(fixed).order(ByteOrder.LITTLE_ENDIAN).getInt(40))
     }
 
+    @Test
+    fun `small blocks do not wake the writer one by one`() {
+        val file = tmp.newFile()
+        val rec = WavRecorder(open(file), 48_000)
+        rec.start()
+        val sent = ArrayList<Short>()
+        // 100 blocks of 128 frames, the way a low latency pipeline hands them over
+        for (block in 0 until 100) {
+            val buf = ShortArray(256) { (block * 256 + it).toShort() }
+            rec.offerShort(buf, buf.size)
+            buf.forEach { sent.add(it) }
+        }
+        // 25600 samples is three chunks, so at most a few wake-ups, not a hundred
+        assertTrue("wakes ${rec.wakes}", rec.wakes <= 4)
+        val summary = rec.finish()!!
+        assertEquals(100L * 128, summary.frames)
+        assertEquals(0L, summary.droppedFrames)
+        assertEquals(sent, samples(file).toList())
+    }
+
+    @Test
+    fun `a little audio still reaches the disk while the recording runs`() {
+        val file = tmp.newFile()
+        val rec = WavRecorder(open(file), 48_000)
+        rec.start()
+        rec.offerShort(ShortArray(512) { 4 }, 512)
+        // Far below a chunk, so nothing woke the writer: its own timer has to find it
+        val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(3)
+        while (file.length() < WavHeader.SIZE + 1024L && System.nanoTime() < deadline) Thread.sleep(10)
+        assertEquals(WavHeader.SIZE + 1024L, file.length())
+        rec.finish()
+        assertEquals(512, samples(file).size)
+    }
+
+    @Test
+    fun `the same audio in other block sizes gives the same file`() {
+        val data = ShortArray(40_000) { (it * 7).toShort() }
+        val files = listOf(64, 480, 4096, 40_000).map { block ->
+            val file = tmp.newFile()
+            val rec = WavRecorder(open(file), 48_000)
+            rec.start()
+            var at = 0
+            while (at < data.size) {
+                val n = minOf(block, data.size - at)
+                rec.offerShort(data, n, at)
+                at += n
+            }
+            rec.finish()
+            file.readBytes()
+        }
+        files.forEach { assertTrue(it.contentEquals(files[0])) }
+    }
+
+    @Test
+    fun `a stop right after a block still writes it`() {
+        repeat(20) {
+            val file = tmp.newFile()
+            val rec = WavRecorder(open(file), 48_000)
+            rec.start()
+            rec.offerShort(ShortArray(100) { 9 }, 100)
+            val summary = rec.finish()!!
+            assertEquals(50L, summary.frames)
+            assertEquals(WavHeader.SIZE + 200L, file.length())
+        }
+    }
+
     private fun waitForEnd(rec: WavRecorder): WavRecorder.Summary {
         val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5)
         while (rec.isRunning && System.nanoTime() < deadline) Thread.sleep(5)

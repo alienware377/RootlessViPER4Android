@@ -8,7 +8,6 @@ import android.content.IntentFilter
 import android.content.SharedPreferences
 import android.os.Build
 import android.os.StrictMode
-import android.util.Log
 import androidx.appcompat.app.AppCompatDelegate
 import com.pluto.Pluto
 import com.pluto.plugins.exceptions.PlutoExceptions
@@ -19,7 +18,6 @@ import com.pluto.plugins.network.PlutoNetworkPlugin
 import com.pluto.plugins.preferences.PlutoSharePreferencesPlugin
 import com.pluto.plugins.rooms.db.PlutoRoomsDBWatcher
 import com.pluto.plugins.rooms.db.PlutoRoomsDatabasePlugin
-import fr.bipi.tressence.file.FileLoggerTree
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.SupervisorJob
 import me.timschneeberger.rootlessjamesdsp.flavor.CrashlyticsImpl
@@ -34,6 +32,8 @@ import me.timschneeberger.rootlessjamesdsp.utils.ProfileManager
 import me.timschneeberger.rootlessjamesdsp.smoothvolume.SmoothVolumeController
 import me.timschneeberger.rootlessjamesdsp.utils.RoutingObserver
 import me.timschneeberger.rootlessjamesdsp.utils.extensions.ContextExtensions.registerLocalReceiver
+import me.timschneeberger.rootlessjamesdsp.utils.logging.AppLogTree
+import me.timschneeberger.rootlessjamesdsp.utils.logging.AsyncLogFile
 import me.timschneeberger.rootlessjamesdsp.utils.isRoot
 import me.timschneeberger.rootlessjamesdsp.utils.isRootless
 import me.timschneeberger.rootlessjamesdsp.utils.notifications.Notifications
@@ -48,7 +48,6 @@ import org.koin.core.context.GlobalContext.startKoin
 import org.koin.dsl.module
 import org.lsposed.hiddenapibypass.HiddenApiBypass
 import timber.log.Timber
-import timber.log.Timber.DebugTree
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -111,14 +110,12 @@ open class MainApplication : Application(), SharedPreferences.OnSharedPreference
             return
         }
 
-        Timber.plant(DebugTree())
+        Timber.plant(AppLogTree(reportToCrashlytics = !BuildConfig.FOSS_ONLY))
 
         if(BuildConfig.DEBUG) {
             Timber.plant(PlutoTimberTree())
             enableDebugTools()
         }
-        if(!BuildConfig.FOSS_ONLY)
-            Timber.plant(CrashReportingTree())
 
         // Clean up
         Cache.cleanup(this)
@@ -127,16 +124,7 @@ open class MainApplication : Application(), SharedPreferences.OnSharedPreference
         me.timschneeberger.rootlessjamesdsp.updates.UpdateInstaller.install(this)
 
         try {
-            Timber.plant(
-                FileLoggerTree.Builder()
-                    .withFileName("application.log")
-                    .withDirName(this.cacheDir.absolutePath)
-                    .withMinPriority(Log.VERBOSE)
-                    .withSizeLimit(2 * 1000000)
-                    .withFileLimit(1)
-                    .appendToFile(false)
-                    .build()
-            )
+            AppLogTree.file = AsyncLogFile(File(cacheDir, "application.log"))
         }
         catch (ex: Exception) {
             // Log file creation may fail
@@ -146,6 +134,8 @@ open class MainApplication : Application(), SharedPreferences.OnSharedPreference
         run {
             val prev = Thread.getDefaultUncaughtExceptionHandler()
             Thread.setDefaultUncaughtExceptionHandler { t, e ->
+                // The lines leading up to the crash are the useful ones
+                AppLogTree.flush(300)
                 try {
                     val trace = "thread=" + t.name + "\n" +
                             android.util.Log.getStackTraceString(e)
@@ -170,33 +160,21 @@ open class MainApplication : Application(), SharedPreferences.OnSharedPreference
             Timber.e(t)
         }
 
-        Thread {
-            try {
-                val ddcDir = java.io.File(getExternalFilesDir(null), "DDC")
-                if (!ddcDir.exists()) ddcDir.mkdirs()
-                assets.list("DDC")?.forEach { name ->
-                    val dst = java.io.File(ddcDir, name)
-                    if (!dst.exists()) {
-                        assets.open("DDC/" + name).use { inp ->
-                            dst.outputStream().use { out -> inp.copyTo(out) }
-                        }
-                    }
-                }
-            } catch (t: Throwable) {
-                Timber.e(t)
-            }
-        }.start()
-
         Timber.i("====> Application starting up")
 
         // Download sources an older version kept among the effect settings,
         // where a reset or a profile change deletes them. Move them to their
         // own file now rather than the first time "Download more..." opens.
-        try {
-            me.timschneeberger.rootlessjamesdsp.utils.github.LibrarySources.absorbLegacy(this)
-        } catch (t: Throwable) {
-            Timber.e(t)
-        }
+        // Off the main thread: it opens two preference files just to look.
+        // Every path that can bring such a list back (presets, backups,
+        // profile changes, the source list itself) absorbs it on its own.
+        Thread {
+            try {
+                me.timschneeberger.rootlessjamesdsp.utils.github.LibrarySources.absorbLegacy(this)
+            } catch (t: Throwable) {
+                Timber.e(t)
+            }
+        }.apply { name = "SourcesMigration" }.start()
 
         val dumpFile = File(filesDir, "dump.txt")
         if(dumpFile.exists()) {
@@ -221,6 +199,16 @@ open class MainApplication : Application(), SharedPreferences.OnSharedPreference
 
         // Depends on Koin
         profileManager = ProfileManager()
+
+        // A backup job queued before the battery condition existed gets it
+        // once; off the main thread because it touches the work database.
+        Thread {
+            try {
+                me.timschneeberger.rootlessjamesdsp.backup.BackupCreatorJob.applyBatteryConstraintOnce(this)
+            } catch (t: Throwable) {
+                Timber.e(t)
+            }
+        }.apply { name = "BackupJobUpdate" }.start()
         // Made now rather than when first used: it puts back a media volume
         // left held by a run that ended without letting go of it.
         get<SmoothVolumeController>()
@@ -355,27 +343,6 @@ open class MainApplication : Application(), SharedPreferences.OnSharedPreference
 
         PlutoRoomsDBWatcher.watch("blocked_apps.db", AppBlocklistDatabase::class.java)
     }
-
-    /** A tree which logs important information for crash reporting.  */
-    private class CrashReportingTree : DebugTree() {
-        private fun priorityAsString(priority: Int): String {
-            return when(priority){
-                Log.VERBOSE -> "V"
-                Log.DEBUG -> "D"
-                Log.INFO -> "I"
-                Log.WARN -> "W"
-                Log.ERROR -> "E"
-                Log.ASSERT -> "A"
-                else -> "?"
-            }
-        }
-
-        override fun log(priority: Int, tag: String?, message: String, t: Throwable?) {
-            CrashlyticsImpl.log("[${priorityAsString(priority)}] ${tag ?: "???"}: $message")
-            t?.takeIf { priority >= Log.WARN }?.let(CrashlyticsImpl::recordException)
-        }
-    }
-
 
     companion object {
         lateinit var instance: MainApplication

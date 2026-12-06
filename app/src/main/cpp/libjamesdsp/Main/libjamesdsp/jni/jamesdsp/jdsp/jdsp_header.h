@@ -433,6 +433,9 @@ typedef struct
 	// next point on the way.
 	int glide, glideLen, segLeft;
 	float fs;
+	// Counts the designs started. A volume step designs outside the lock and
+	// only installs the result if no newer design was started meanwhile.
+	unsigned designGen;
 } LoudnessCorrection;
 typedef struct
 {
@@ -1503,6 +1506,9 @@ typedef struct dspsys
 	// User-defined processing order
 	int chainOrder[JDSP_EFX_MAX];
 	int chainCount;
+	// The audio thread's copy of the order for the block it runs (see jdspChainSnapshot)
+	int chainCache[JDSP_EFX_MAX];
+	int chainCacheCount, chainCacheValid;
 	// Arbitrary magnitude response
 	int arbitraryMagEnabled, arbMagForceRefresh;
 	arbitraryMagnitude arbMag;
@@ -1510,6 +1516,10 @@ typedef struct dspsys
 	float postGain;
 	JLimiter limiter;
 	size_t blockSize, blockSizeMax, pw2BlockMemSize;
+	/* Block size the plain FFT convolvers (FIR EQ, graphic EQ, short crossfeed set)
+	   are partitioned for, and when it last changed. See JamesDSPRefreshConvolutions. */
+	unsigned int convBlock;
+	double convBlockTime;
 	float *tmpBuffer[6];
 	// Internal function pointer
 	void(*processInternal)(struct dspsys *, size_t);
@@ -1527,6 +1537,9 @@ typedef struct dspsys
 	void(*processInt24PackedMultiplexd)(struct dspsys*, uint8_t*, uint8_t*, size_t);
 	void(*processFloatMultiplexd)(struct dspsys*, float*, float*, size_t);
 	// Blobs(resampled)
+	/* Rate the blobs below were built for; they are decoded the first time the
+	   crossfeed needs them (JamesDSPEnsureBlobs), not when the engine is made. */
+	double blobsFs;
 	int blobsResampledLen;
 	float *blobsCh1[3];
 	float *blobsCh2[3];
@@ -1867,7 +1880,10 @@ extern void DDCProcess(JamesDSPLib *jdsp, size_t n);
 // Crossfeed
 extern void CrossfeedConstructor(JamesDSPLib *jdsp);
 extern void CrossfeedDestructor(JamesDSPLib *jdsp);
+extern void JamesDSPEnsureBlobs(JamesDSPLib *jdsp);
+extern int JamesDSPBlobsCurrent(JamesDSPLib *jdsp);
 extern void CrossfeedEnable(JamesDSPLib *jdsp, char enable);
+extern void CrossfeedRepartition(JamesDSPLib *jdsp);
 extern void CrossfeedDisable(JamesDSPLib *jdsp);
 extern void CrossfeedChangeMode(JamesDSPLib *jdsp, int nMode);
 extern void CrossfeedProcess(JamesDSPLib *jdsp, size_t n);

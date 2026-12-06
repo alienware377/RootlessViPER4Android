@@ -3,6 +3,7 @@
     <!-- Internal -->
     <string name="key_first_boot" translatable="false">first_boot</string>
     <string name="key_snooze_translation_notice" translatable="false">snooze_translation_notice</string>
+    <string name="key_assets_installed_version" translatable="false">assets_installed_version</string>
     <string name="key_android15_screenrecord_restriction_seen" translatable="false">android15_screenrecord_restriction_seen</string>
     <string name="key_update_check_timeout" translatable="false">update_check_timeout</string>
     <string name="key_update_check_skip" translatable="false">update_check_skip</string>
@@ -43,6 +44,8 @@
     <string name="key_powersave_suspend" translatable="false">powersave_suspend</string>
     <string name="key_audioformat_encoding" translatable="false">audioformat_encoding</string>
     <string name="key_audioformat_buffersize" translatable="false">audioformat_buffersize</string>
+    <string name="key_audioformat_low_latency" translatable="false">audioformat_low_latency</string>
+    <string name="key_audioformat_low_latency_status" translatable="false">audioformat_low_latency_status</string>
     <string name="key_audioformat_processing" translatable="false">audioformat_processing</string>
     <string name="key_audioformat_enhanced_processing" translatable="false">audioformat_enhanced_processing</string>
     <string name="key_audioformat_optimization_benchmark" translatable="false">audioformat_optimization_benchmark</string>

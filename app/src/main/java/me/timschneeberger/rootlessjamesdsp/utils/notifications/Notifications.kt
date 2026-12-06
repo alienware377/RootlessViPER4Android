@@ -28,7 +28,16 @@ object Notifications {
     const val ID_SERVICE_APPCOMPAT = 3
     const val CHANNEL_SERVICE_STARTUP = "service_startup"
     const val ID_SERVICE_STARTUP = 4
-    const val ID_SHIZUKU_CAPTURE_LOST = 5
+    const val ID_SHIZUKU_CAPTURE_LOST = 8
+
+    /**
+     * Ids used by global mode. Every id in the app is listed here so two
+     * features cannot pick the same number: 1 to 4 and 8 above, 5 to 7 here,
+     * the backup ones are negative.
+     */
+    const val ID_GLOBAL_STATUS = 5
+    const val ID_GLOBAL_ALERT = 6
+    const val ID_GLOBAL_RESUME = 7
 
     /**
      * Notification channel and ids used by the backup/restore system.

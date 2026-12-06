@@ -20,7 +20,6 @@ import me.timschneeberger.rootlessjamesdsp.utils.extensions.ContextExtensions.to
 import me.timschneeberger.rootlessjamesdsp.utils.extensions.ContextExtensions.unregisterLocalReceiver
 import timber.log.Timber
 import java.io.IOException
-import java.util.concurrent.Executors
 import java.util.concurrent.RejectedExecutionException
 
 /**
@@ -52,9 +51,7 @@ class ProcessedRecording(context: Context, private val onChanged: () -> Unit) {
     @Volatile private var sampleRate = 0
     @Volatile private var closed = false
 
-    private val worker = Executors.newSingleThreadExecutor {
-        Thread(it, "processed-recording-control").apply { isDaemon = true }
-    }
+    private val worker = RecordingWorker.create("processed-recording-control")
     private val main = Handler(Looper.getMainLooper())
 
     private val requestReceiver = object : BroadcastReceiver() {
@@ -73,7 +70,8 @@ class ProcessedRecording(context: Context, private val onChanged: () -> Unit) {
             addAction(RecordingState.ACTION_REQUEST_STOP)
         }
         app.registerLocalReceiver(requestReceiver, filter)
-        onWorker { pending.recoverAll() }
+        // Nothing to look at on most starts, and then no thread is made for it
+        if (PendingRecordings.recoveryNeeded) onWorker { pending.recoverAll() }
     }
 
     /** Ends any recording and stops listening. The service is going away. */
@@ -95,6 +93,11 @@ class ProcessedRecording(context: Context, private val onChanged: () -> Unit) {
     fun tap(buffer: FloatArray) { tapTarget?.offerFloat(buffer, buffer.size) }
 
     fun tap(buffer: ShortArray) { tapTarget?.offerShort(buffer, buffer.size) }
+
+    /** The same for part of a buffer: [length] samples from [offset]. */
+    fun tap(buffer: FloatArray, offset: Int, length: Int) { tapTarget?.offerFloat(buffer, length, offset) }
+
+    fun tap(buffer: ShortArray, offset: Int, length: Int) { tapTarget?.offerShort(buffer, length, offset) }
 
     /** Requests only; the work runs on a thread of its own so a slow disk never stalls the screen. */
     fun start() = onWorker { startNow() }

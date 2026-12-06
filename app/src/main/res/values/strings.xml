@@ -765,7 +765,7 @@
     <string name="audio_format_enhanced_processing_info">Tap to view documentation</string>
     <string name="audio_format_enhanced_processing_info_content">When enhanced processing is enabled, you can selectively exclude certain apps from being processed by RootlessViPER4Android. Use the 3-dot menu on the bottom right corner and select \'Excluded apps\' to access this feature.\n\nWhile legacy mode is disabled, RootlessViPER4Android relies on media apps to send a system broadcast when they start playback. This is an advantage over legacy mode because each app gets its own effect engine assigned to it, which allows for more fine-grained control. Otherwise, with legacy mode turned on, all apps would share a single processing engine, which Android deprecates and should not be used anymore.\n\nUnfortunately, not all media apps do this correctly and, therefore, would not function correctly with legacy mode disabled. To solve this issue, you can enable enhanced processing. Instead of relying on system broadcasts about new media sessions, RootlessViPER4Android will proactively scan for media sessions by itself and allow proper support for uncooperative media apps.</string>
     <string name="audio_format_media_apps_need_restart">You need to restart all active media apps after changing this setting to resume audio processing.</string>
-    <string name="audio_format_summary">Preferred audio encoding, buffer size</string>
+    <string name="audio_format_summary">Preferred audio encoding, buffer size, low latency</string>
     <string name="audio_format_summary_root">Legacy mode, enhanced processing</string>
     <string name="audio_format_summary_plugin">Convolver optimizations</string>
     <string name="audio_format_encoding">Audio encoding</string>
@@ -774,6 +774,13 @@
     <string name="audio_format_buffer_size">Buffer size</string>
     <string name="audio_format_buffer_size_unit">&#xa0;samples</string>
     <string name="audio_format_buffer_size_warning_low_value">Warning: Low buffer sizes may cause audio issues such as clipping!</string>
+    <string name="audio_format_low_latency">Low latency output</string>
+    <string name="audio_format_low_latency_off">Off. Sound is processed in large blocks, which is the safest choice</string>
+    <string name="audio_format_low_latency_on">On. Sound is processed in small blocks to cut the delay. If it crackles, turn this off or raise the buffer size</string>
+    <string name="audio_format_delay_title">Measured delay</string>
+    <string name="audio_format_delay_idle">Not measured yet. Start processing and play some audio</string>
+    <string name="audio_format_delay_total">At least %1$d ms (capture %2$d ms, output %3$d ms). The part before capture is not counted, so use this to compare on and off. Output buffer %4$d frames, %5$d dropouts</string>
+    <string name="audio_format_delay_output_only">Output side at least %1$d ms. Capture timing is not available with this device or capture method. Output buffer %2$d frames, %3$d dropouts</string>
     <string name="audio_format_optimization_header">Convolver module optimizations</string>
     <string name="audio_format_optimization_refresh">Refresh benchmarking data</string>
     <string name="audio_format_optimization_benchmark">Use benchmarks to optimize performance</string>

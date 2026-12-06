@@ -21,6 +21,12 @@
 // the rebuild; the settings thread sends per-ear GraphicEQ curves and
 // multimodal EQ bands as fast as it can. 4 s in a child with an alarm: it
 // must neither crash nor freeze, and the output must stay finite.
+//
+// Without cached benchmarks (the usual case) the plain convolvers re-partition
+// on a block size change too, but only now and then, so the second set of
+// runs makes it happen on every block: the audio thread forgets the last
+// change (as if enough time had passed) and alternates 64 and 2048 frames,
+// while the settings thread also switches the crossfeed between its HRTF modes.
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -42,13 +48,15 @@ static float in[2048 * 2], out[2048 * 2];
 static JamesDSPLib *dsp;
 static volatile int stop = 0;
 static volatile long blocks = 0, changes = 0, bad = 0;
+static int churn = 0;
 
 static void *audio(void *a)
 {
 	(void)a;
 	for (long k = 0; !stop; k++)
 	{
-		const size_t n = (k & 1) ? 1024 : 512;
+		const size_t n = churn ? ((k & 1) ? 2048 : 64) : ((k & 1) ? 1024 : 512);
+		if (churn) dsp->convBlockTime = 0.0;
 		dsp->processFloatMultiplexd(dsp, in, out, n);
 		for (size_t i = 0; i < n * 2; i++)
 			if (!isfinite(out[i])) { bad++; break; }
@@ -68,16 +76,22 @@ static void *settings(void *a)
 			(k & 1) ? "GraphicEQ: 100 -6; 1000 3" : "GraphicEQ: 100 2; 1000 -4");
 		for (int i = 0; i < 15; i++) g[i] = ((k + i) % 7) - 3.0;
 		MultimodalEqualizerAxisInterpolation(dsp, k & 1, 0, f, g);
+		if (churn)
+		{
+			CrossfeedChangeMode(dsp, 2 + k % 3);
+			CrossfeedEnable(dsp, 1);
+		}
 		changes++;
 	}
 	return 0;
 }
 
-static int child(void)
+static int child(int benchmark)
 {
 	alarm(15);
 	JamesDSPGlobalMemoryAllocation();
-	benchmarkEnable = 1; // as JamesDSP_Load_benchmark does with cached results
+	benchmarkEnable = benchmark; // as JamesDSP_Load_benchmark does with cached results
+	churn = !benchmark;
 	dsp = (JamesDSPLib *)calloc(1, sizeof(JamesDSPLib));
 	JamesDSPInit(dsp, 128, 48000);
 	for (int i = 0; i < 2048 * 2; i++) in[i] = 0.25f * (float)((i * 7919) % 2001 - 1000) / 1000.0f;
@@ -99,19 +113,19 @@ int main(void)
 {
 	setvbuf(stdout, 0, _IONBF, 0);
 	int failures = 0;
-	for (int run = 0; run < 3; run++)
+	for (int run = 0; run < 6; run++)
 	{
 		pid_t pid = fork();
 		if (!pid)
 		{
-			int r = child();
+			int r = child(run < 3);
 			fflush(stdout);
 			_exit(r);
 		}
 		int st = 0;
 		waitpid(pid, &st, 0);
 		const int ok = WIFEXITED(st) && !WEXITSTATUS(st);
-		printf("  run %d: %s\n", run + 1, ok ? "ok" :
+		printf("  run %d (%s): %s\n", run + 1, run < 3 ? "benchmark" : "no benchmark", ok ? "ok" :
 			WIFSIGNALED(st) ? (WTERMSIG(st) == SIGALRM ? "FAIL (froze)" : "FAIL (crashed)") : "FAIL (bad output)");
 		failures += !ok;
 	}

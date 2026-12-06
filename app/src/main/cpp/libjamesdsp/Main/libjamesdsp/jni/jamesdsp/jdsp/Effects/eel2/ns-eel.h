@@ -75,6 +75,7 @@ int32_t *NSEEL_getstats(); // returns a pointer to 5 ints... source bytes, stati
 void NSEEL_VM_freevars(NSEEL_VMCTX _ctx);
 void NSEEL_init_memRegion(NSEEL_VMCTX ctx);
 NSEEL_VMCTX NSEEL_VM_alloc(); // return a handle
+void NSEEL_VM_clearRam(NSEEL_VMCTX ctx); // script memory back to all zero
 void NSEEL_VM_free(NSEEL_VMCTX ctx); // free when done with a VM and ALL of its code have been freed, as well
 // validateFunc can return error message if not permitted
 void NSEEL_VM_SetFunctionValidator(NSEEL_VMCTX, const char * (*validateFunc)(const char *fn_name, void *user), void *user);
@@ -99,6 +100,9 @@ NSEEL_CODEHANDLE NSEEL_code_compile_ex(NSEEL_VMCTX ctx, const char *code, int32_
 char *NSEEL_code_getcodeerror(NSEEL_VMCTX ctx);
 int32_t NSEEL_code_geterror_flag(NSEEL_VMCTX ctx);
 void NSEEL_code_execute(NSEEL_CODEHANDLE code);
+// Runs the code once per sample of buf0/buf1 (n samples, changed in place):
+// var0 and var1 are set from the samples before each run and read back after it.
+void NSEEL_code_execute_block(NSEEL_CODEHANDLE code, float *buf0, float *buf1, size_t n, float *var0, float *var1);
 void NSEEL_code_free(NSEEL_CODEHANDLE code);
 int32_t *NSEEL_code_getstats(NSEEL_CODEHANDLE code); // 4 ints...source bytes, static code bytes, call code bytes, data bytes
 // configuration:
@@ -109,6 +113,11 @@ int32_t *NSEEL_code_getstats(NSEEL_CODEHANDLE code); // 4 ints...source bytes, s
 #define NSEEL_NATIVE_FLT_MAX_INT (1 << FLT_MANT_DIG) // Next value will no longer be accurately represented
 #define NSEEL_MAX_FUNCTION_SIZE_FOR_INLINE 2048
 #define NSEEL_RAM_ITEMSPERBLOCK NSEEL_NATIVE_FLT_MAX_INT // Must be smaller or equal than max floating pointing representable integer
+// Floats mapped right after the script memory. A script index outside the memory
+// lands on the first of them (the "fail cell"), so a bad index reads zero and
+// its write goes nowhere instead of hitting whatever is mapped next. The rest
+// leaves room for the builtins that work on a short run of floats from there.
+#define NSEEL_RAM_SCRATCHITEMS 65536
 #define EEL_BC_TYPE int32_t
 #ifdef CUSTOM_CMD
 extern void writeCircularStringBuf(char *cmdCur);

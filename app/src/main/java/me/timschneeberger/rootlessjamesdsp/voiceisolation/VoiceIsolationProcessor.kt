@@ -60,6 +60,10 @@ internal class VoiceIsolationProcessor(
 
     private var outputPeak = 0f
 
+    /** Blocks the worker was woken for; the rest were done on the calling thread. */
+    var handedOffBlocks = 0L
+        private set
+
     private val workerLock = Object()
     private var blockSeq = 0L
     private var doneSeq = 0L
@@ -152,44 +156,61 @@ internal class VoiceIsolationProcessor(
 
     private fun runBlock(buffer: FloatArray, offset: Int, frames: Int): Boolean {
         val blockSettings = settings
-        val seq: Long
-        synchronized(workerLock) {
-            if (workerClosed) return false
-            taskBuffer = buffer
-            taskFrames = frames
-            taskOffset = offset
-            taskSettings = blockSettings
-            seq = ++blockSeq
-            workerLock.notifyAll()
-        }
         var failed: Throwable? = null
-        try {
-            channels[1].framing.process(buffer, 1, frames, offset, blockSettings)
-        } catch (e: Throwable) {
-            failed = e
-        }
-        var interrupted = false
-        synchronized(workerLock) {
-            // Wait for the left channel even if the right one failed or the stage is closing: the
-            // worker writes into the buffer the caller is about to hand on, and the next block
-            // would overwrite the task while it is still inside the model. A hop takes a bounded
-            // time, so an interrupt is only passed on once it is done.
-            while (doneSeq < seq && !workerExited) {
-                try {
-                    workerLock.wait()
-                } catch (e: InterruptedException) {
-                    interrupted = true
-                }
+        if (channels[0].framing.completesHop(frames)) {
+            val seq: Long
+            synchronized(workerLock) {
+                if (workerClosed) return false
+                taskBuffer = buffer
+                taskFrames = frames
+                taskOffset = offset
+                taskSettings = blockSettings
+                seq = ++blockSeq
+                workerLock.notifyAll()
             }
-            if (failed == null) failed = workerFailure
-            if (failed == null && doneSeq < seq) failed = IllegalStateException("The left channel's worker stopped")
-            workerFailure = null
-            taskBuffer = null
-            taskSettings = null
+            handedOffBlocks++
+            try {
+                channels[1].framing.process(buffer, 1, frames, offset, blockSettings)
+            } catch (e: Throwable) {
+                failed = e
+            }
+            var interrupted = false
+            synchronized(workerLock) {
+                // Wait for the left channel even if the right one failed or the stage is closing: the
+                // worker writes into the buffer the caller is about to hand on, and the next block
+                // would overwrite the task while it is still inside the model. A hop takes a bounded
+                // time, so an interrupt is only passed on once it is done.
+                while (doneSeq < seq && !workerExited) {
+                    try {
+                        workerLock.wait()
+                    } catch (e: InterruptedException) {
+                        interrupted = true
+                    }
+                }
+                if (failed == null) failed = workerFailure
+                if (failed == null && doneSeq < seq) failed = IllegalStateException("The left channel's worker stopped")
+                workerFailure = null
+                taskBuffer = null
+                taskSettings = null
+            }
+            if (interrupted) Thread.currentThread().interrupt()
+        } else {
+            // No hop finishes in this block, so neither channel runs the model: the work is a few
+            // dozen samples of resampling, less than waking the worker and waiting for it costs.
+            // The worker is idle (the last block it was given has been waited for), and the lock
+            // taken on the next hand-over publishes what this thread did to the left channel.
+            synchronized(workerLock) {
+                if (workerClosed) return false
+            }
+            try {
+                channels[0].framing.process(buffer, 0, frames, offset, blockSettings)
+                channels[1].framing.process(buffer, 1, frames, offset, blockSettings)
+            } catch (e: Throwable) {
+                failed = e
+            }
         }
-        if (interrupted) Thread.currentThread().interrupt()
-        if (failed != null) {
-            fail(failed)
+        failed?.let {
+            fail(it)
             return false
         }
 
@@ -215,16 +236,34 @@ internal class VoiceIsolationProcessor(
 
     fun speechDetected(): Boolean = channels.any { it.mixer.speechDetected }
 
-    /** One line for the log: how close inference runs to its real-time budget, and what it does. */
-    fun stats(): String {
-        val inference = inferenceMs()
+    /**
+     * The numbers behind [stats], read on the audio thread (a few loads, no formatting) so that
+     * the line itself can be built and written somewhere else.
+     */
+    class Stats internal constructor(
+        private val inferenceMs: Float,
+        private val hopBudgetMs: Float,
+        private val latencyMs: Float,
+        private val speech: Boolean,
+        private val peak: Float,
+        private val late: Long,
+    ) {
+        fun format(): String =
+            "voice isolation: inference %.2f ms of %.2f ms, latency %.1f ms, speech %s, out %.0f dBFS, late %d".format(
+                inferenceMs, hopBudgetMs, latencyMs, speech,
+                if (peak > 0f) 20f * log10(peak) else -120f, late,
+            )
+    }
+
+    /** Takes the numbers for a log line and starts a new output peak. */
+    fun snapshot(): Stats {
         val peak = outputPeak
         outputPeak = 0f
-        return "voice isolation: inference %.2f ms of %.2f ms, latency %.1f ms, speech %s, out %.0f dBFS, late %d".format(
-            inference, hopBudgetMs, latencyMs, speechDetected(),
-            if (peak > 0f) 20f * log10(peak) else -120f, underruns(),
-        )
+        return Stats(inferenceMs(), hopBudgetMs, latencyMs, speechDetected(), peak, underruns())
     }
+
+    /** One line for the log: how close inference runs to its real-time budget, and what it does. */
+    fun stats(): String = snapshot().format()
 
     /**
      * Lets a block in flight finish, stops the worker and frees both sessions. The worker is never

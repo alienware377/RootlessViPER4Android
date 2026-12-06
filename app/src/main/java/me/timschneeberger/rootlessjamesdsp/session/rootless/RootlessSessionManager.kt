@@ -21,14 +21,14 @@ class RootlessSessionManager(context: Context) : BaseSessionManager(context)
         sessionPolicyDatabase.destroy()
     }
 
-    override fun handleSessionDump(sessionDump: ISessionInfoDump?) {
-        if(sessionDump is ISessionPolicyInfoDump) {
-            sessionPolicyDatabase.update(sessionDump)
-        }
-        else {
-            dumpManager.dumpCaptureAllowlistLog()?.let { sessionPolicyDatabase.update(it) }
-        }
+    override val wantsPolicyDump: Boolean
+        get() = true
 
+    override fun handlePolicyDump(policyDump: ISessionPolicyInfoDump?) {
+        policyDump?.let { sessionPolicyDatabase.update(it) }
+    }
+
+    override fun handleSessionDump(sessionDump: ISessionInfoDump?) {
         sessionDump?.let { sessionDatabase.update(it) }
     }
 

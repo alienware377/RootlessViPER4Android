@@ -151,7 +151,8 @@ Java_me_timschneeberger_rootlessjamesdsp_interop_JamesDspWrapper_free(JNIEnv *en
 
     LOGD("JamesDspWrapper::dtor: freeing memory allocated at %lx", (long)self);
 
-    setStdOutHandler(nullptr, nullptr);
+    // The handler is shared by the whole process; a newer engine may have taken it
+    clearStdOutHandlerIfOwner(wrapper);
 
     JamesDSPFree(dsp);
     free(dsp);
@@ -1282,12 +1283,16 @@ Java_me_timschneeberger_rootlessjamesdsp_interop_JamesDspWrapper_enumerateEelVar
             if (ctx->varTable_Names[i][j])
             {
                 const char* name = ctx->varTable_Names[i][j];
+                std::string number;
                 const char* value;
 
                 if(isString)
                     value = valid;
                 else
-                    value = std::to_string(ctx->varTable_Values[i][j]).c_str();
+                {
+                    number = std::to_string(ctx->varTable_Values[i][j]);
+                    value = number.c_str();
+                }
 
                 auto var = EelVmVariable(env, name, value, isString);
                 array.add(var.getJavaReference());

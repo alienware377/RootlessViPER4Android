@@ -20,12 +20,27 @@
 #include "EffectParams.h"
 
 #include <android/log.h>
+#include <sys/system_properties.h>
 
 #define LOG_TAG "RV4A-HAL"
 #define LOGE(...) __android_log_print(ANDROID_LOG_ERROR, LOG_TAG, __VA_ARGS__)
 #define LOGW(...) __android_log_print(ANDROID_LOG_WARN,  LOG_TAG, __VA_ARGS__)
 #define LOGI(...) __android_log_print(ANDROID_LOG_INFO,  LOG_TAG, __VA_ARGS__)
-#define LOGD(...) __android_log_print(ANDROID_LOG_DEBUG, LOG_TAG, __VA_ARGS__)
+
+/* liblog writes DEBUG lines unless something filters them, and SET_PARAM
+   logs one per call (a full sync is a few hundred) with the effect lock held,
+   the lock the mixer thread waits on. So they stay off unless
+   `setprop log.tag.RV4A-HAL D` (or V) asks for them. The property read is a
+   lookup in shared memory, far cheaper than the write to logd. */
+static bool rv4a_debug_log()
+{
+    char v[PROP_VALUE_MAX];
+    if (__system_property_get("log.tag." LOG_TAG, v) <= 0 &&
+        __system_property_get("persist.log.tag." LOG_TAG, v) <= 0)
+        return false;
+    return v[0] == 'V' || v[0] == 'v' || v[0] == 'D' || v[0] == 'd';
+}
+#define LOGD(...) do { if (rv4a_debug_log()) __android_log_print(ANDROID_LOG_DEBUG, LOG_TAG, __VA_ARGS__); } while (0)
 
 /* Buffers the audio server hands us vary by device and route; the engine sizes
    its internals from the block size given at init, so process in chunks no
@@ -56,8 +71,9 @@ static effect_descriptor_t rv4a_descriptor =
        whenever the module learns ids an older one would quietly ignore, so
        the app can tell the user to flash the new one. The AIDL plugin
        (magisk/aidl) reads this same name and adds " AIDL" to it.
-       v5: the spectral shaper and the binaural upmix. */
-    "RootfulViPER4Android engine v8",
+       v5: the spectral shaper and the binaural upmix.
+       v9: text payloads in slices of any length (id 12003). */
+    "RootfulViPER4Android engine v9",
     "alienware377"
 };
 
@@ -82,7 +98,7 @@ struct rv4a_context
        fixed-size partitions, then a commit id. */
     char *stringBuf;
     size_t stringCapacity;
-    int stringIndex;
+    size_t stringFilled;    /* bytes received so far */
 
     float *irBuf;
     size_t irCapacity;      /* in floats */
@@ -237,7 +253,7 @@ static bool handleBufferedPayload(rv4a_context *c, int32_t id,
         free(c->stringBuf);
         c->stringBuf = nullptr;
         c->stringCapacity = 0;
-        c->stringIndex = 0;
+        c->stringFilled = 0;
         /* Sanity-bound it: the geometry comes from another process, and a
            bogus product here would be a wild allocation followed by a wild
            write in the partition handler below. */
@@ -254,14 +270,30 @@ static bool handleBufferedPayload(rv4a_context *c, int32_t id,
     case 12001:     /* one 256-byte slice of it */
     {
         if (!c->stringBuf || vsize < 256) return true;
-        const size_t offset = (size_t)c->stringIndex * 256;
+        const size_t offset = c->stringFilled;
         if (offset + 256 > c->stringCapacity)
         {
-            LOGE("string partition %d past the end", c->stringIndex);
+            LOGE("string partition at %zu past the end", offset);
             return true;
         }
         memcpy(c->stringBuf + offset, val, 256);
-        c->stringIndex++;
+        c->stringFilled += 256;
+        return true;
+    }
+    case 12003:     /* engine v9: the next slice of any length, in one call */
+    {
+        /* The same buffer and the same bounds as 12001, but a slice is as long
+           as the call says (the app sends up to 16 KB), so a long script is a
+           few calls instead of a few hundred. The last one is not padded: the
+           buffer was zeroed when the geometry arrived. */
+        if (!c->stringBuf || vsize == 0) return true;
+        if ((size_t)vsize > c->stringCapacity - c->stringFilled)
+        {
+            LOGE("string slice of %u at %zu past the end", vsize, c->stringFilled);
+            return true;
+        }
+        memcpy(c->stringBuf + c->stringFilled, val, vsize);
+        c->stringFilled += vsize;
         return true;
     }
     case 9999:      /* how much impulse response is coming */
@@ -456,7 +488,7 @@ static bool handleBufferedPayload(rv4a_context *c, int32_t id,
             c->stringBuf = nullptr;
             c->stringCapacity = 0;
         }
-        c->stringIndex = 0;
+        c->stringFilled = 0;
         return true;
 
     default:
