@@ -53,10 +53,20 @@ rv4a_hal_kind() {
 # interface version its code was generated from, which is what decides the
 # layout of what it exchanges with a plugin. getInterfaceVersion is
 # transaction 16777215 in every AIDL interface.
+#
+# The reply is usually printed as "Result: Parcel(00000000 00000002 '...')",
+# but some builds put spaces inside the bracket (Android 17 on crDroid), and a
+# longer reply is split over lines that each start with an offset such as
+# "0x00000000:". Both are folded away before the two words are read.
+rv4a_parcel_words() {
+  tr '\n' ' ' | sed 's/0x[0-9a-fA-F]\{8\}://g' \
+    | sed -n 's/.*Parcel([[:space:]]*\([0-9a-fA-F]\{8\}\)[[:space:]][[:space:]]*\([0-9a-fA-F]\{8\}\).*/\1 \2/p'
+}
+
 rv4a_binder_version() {
-  out="$(service call "$RV4A_FACTORY" 16777215 2>/dev/null | head -n 1)"
-  st="$(echo "$out" | sed -n 's/.*Parcel(\([0-9a-fA-F]\{8\}\) \([0-9a-fA-F]\{8\}\).*/\1/p')"
-  hv="$(echo "$out" | sed -n 's/.*Parcel(\([0-9a-fA-F]\{8\}\) \([0-9a-fA-F]\{8\}\).*/\2/p')"
+  out="$(service call "$RV4A_FACTORY" 16777215 2>/dev/null | rv4a_parcel_words)"
+  st="${out% *}"
+  hv="${out#* }"
   [ "$st" = 00000000 ] && [ -n "$hv" ] || return 0
   v="$(printf '%d' "0x$hv" 2>/dev/null)"
   case "$v" in ''|*[!0-9]*) return 0 ;; esac

@@ -121,6 +121,10 @@ expect "linked statically: the manifest" "$(run "rv4a_choose_version '' '' 3")" 
 expect "nothing at all" "$(run "rv4a_choose_version '' '' ''")" none
 expect "binder answer parsed from service call" "$(BINDER_V=3 $SH -c ". '$MOD/common/aidl_common.sh'; . '$STUB'; rv4a_binder_version")" 3
 expect "an error from service call gives no answer" "$($SH -c ". '$MOD/common/aidl_common.sh'; service() { echo 'Result: Parcel(fffffffc 00000000 ...)'; }; rv4a_binder_version")" ""
+expect "spaces inside the bracket (Android 17, #36)" "$($SH -c ". '$MOD/common/aidl_common.sh'; service() { echo \"Result: Parcel( 00000000 00000002   '........')\"; }; rv4a_binder_version")" 2
+expect "reply split over lines with offsets" "$($SH -c ". '$MOD/common/aidl_common.sh'; service() { printf 'Result: Parcel(\n  0x00000000: 00000000 00000004 00000000 00000000 \"................\")\n'; }; rv4a_binder_version")" 4
+expect "spaced error reply still gives no answer" "$($SH -c ". '$MOD/common/aidl_common.sh'; service() { echo 'Result: Parcel( fffffffc 00000000 ...)'; }; rv4a_binder_version")" ""
+expect "no reply at all" "$($SH -c ". '$MOD/common/aidl_common.sh'; service() { :; }; rv4a_binder_version")" ""
 expect "a missing factory is not 'found'" "$(NO_FACTORY=1 $SH -c ". '$MOD/common/aidl_common.sh'; . '$STUB'; rv4a_service_registered x && echo yes || echo no")" no
 
 # ---------------------------------------------------------------- config choice

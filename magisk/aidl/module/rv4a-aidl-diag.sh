@@ -104,7 +104,10 @@ say "kind: $KIND"
 BV=""
 if [ $KIND = aidl ]; then
   run "service call $FACTORY 16777215"
-  hv="$(service call $FACTORY 16777215 2>/dev/null | head -n 1 | sed -n 's/.*Parcel(00000000 \([0-9a-fA-F]\{8\}\).*/\1/p')"
+  # Spaces inside the bracket and replies split over lines with an offset
+  # in front are both seen in the wild, so fold them away first.
+  hv="$(service call $FACTORY 16777215 2>/dev/null | tr '\n' ' ' | sed 's/0x[0-9a-fA-F]\{8\}://g' \
+    | sed -n 's/.*Parcel([[:space:]]*00000000[[:space:]][[:space:]]*\([0-9a-fA-F]\{8\}\).*/\1/p')"
   [ -n "$hv" ] && BV="$(printf '%d' "0x$hv" 2>/dev/null)"
   say "version reported by the factory: ${BV:-no answer}"
 fi
