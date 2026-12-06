@@ -609,8 +609,9 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
          * audio of the matched apps, so that source is never paused.
          */
         val keepsReadingWhileIdle: Boolean
-        fun read(buffer: FloatArray, pipe: PipelineIo)
-        fun read(buffer: ShortArray, pipe: PipelineIo)
+        /** Fills [buffer]; returns how many samples hold audio, or a negative error from AudioRecord. */
+        fun read(buffer: FloatArray, pipe: PipelineIo): Int
+        fun read(buffer: ShortArray, pipe: PipelineIo): Int
         fun pause()
         fun resume(pipe: PipelineIo)
         fun release()
@@ -618,8 +619,8 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
 
     private class PlaybackCaptureSource(private val recorder: AudioRecord) : CaptureSource {
         override val keepsReadingWhileIdle = false
-        override fun read(buffer: FloatArray, pipe: PipelineIo) { pipe.read(recorder, buffer) }
-        override fun read(buffer: ShortArray, pipe: PipelineIo) { pipe.read(recorder, buffer) }
+        override fun read(buffer: FloatArray, pipe: PipelineIo) = pipe.read(recorder, buffer)
+        override fun read(buffer: ShortArray, pipe: PipelineIo) = pipe.read(recorder, buffer)
         override fun pause() {
             if(recorder.state == AudioRecord.STATE_INITIALIZED &&
                 recorder.recordingState == AudioRecord.RECORDSTATE_RECORDING)
@@ -648,17 +649,19 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
         // The reader skips ahead on its own when too much is waiting (it sees the
         // pipe's fill level exactly), so the pipe never gets the timing-based
         // resync that screen capture does. Low latency is only told about a skip.
-        override fun read(buffer: FloatArray, pipe: PipelineIo) {
+        override fun read(buffer: FloatArray, pipe: PipelineIo): Int {
             val before = reader.skippedFrames
-            reader.read(buffer)
+            val n = reader.read(buffer)
             pipe.readFromPipe(this, buffer.size / 2, reader.skippedFrames - before)
             logSkips()
+            return n
         }
-        override fun read(buffer: ShortArray, pipe: PipelineIo) {
+        override fun read(buffer: ShortArray, pipe: PipelineIo): Int {
             val before = reader.skippedFrames
-            reader.read(buffer)
+            val n = reader.read(buffer)
             pipe.readFromPipe(this, buffer.size / 2, reader.skippedFrames - before)
             logSkips()
+            return n
         }
         override fun pause() {}
         override fun resume(pipe: PipelineIo) {}
@@ -812,6 +815,25 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
                 // first non-silent buffer resumes instantly and loses nothing.
                 var bufferGated = false
                 val bufferSecs = (bufferSize / 2.0) / sampleRate.toDouble()
+                val readGuard = CaptureReadGuard()
+
+                // What to do with a read result that is not a full buffer. True when
+                // there is audio to process; false when this pass has none and the
+                // loop starts over (after the pause the guard asks for).
+                fun hasAudio(read: Int, wanted: Int): Boolean {
+                    // A read that failed because the stop woke it is not a failure
+                    if (stop.requested) return false
+                    when (readGuard.onRead(read, wanted)) {
+                        CaptureReadGuard.Verdict.Process -> return true
+                        CaptureReadGuard.Verdict.Wait -> {}
+                        CaptureReadGuard.Verdict.Rebuild -> recreateRecorderRequested = true
+                        CaptureReadGuard.Verdict.GiveUp ->
+                            throw IllegalStateException("The capture stopped delivering audio (read result $read)")
+                    }
+                    Timber.w("Capture read returned $read, pausing ${readGuard.pauseMs} ms")
+                    Thread.sleep(readGuard.pauseMs)
+                    return false
+                }
                 while (!stop.requested && !isProcessorDisposing) {
                     if(recreateRecorderRequested) {
                         recreateRecorderRequested = false
@@ -892,7 +914,10 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
 
                     // Choose encoding and process data
                     if(encoding == AudioEncoding.PcmShort) {
-                        src.read(shortBuffer, pipe)
+                        if (!hasAudio(src.read(shortBuffer, pipe), shortBuffer.size)) continue
+                        // A short read only fills part of the buffer; the rest must not
+                        // replay what the block before left there
+                        shortBuffer.fill(0, readGuard.validSamples, shortBuffer.size)
                         var silent = suspendOnIdle
                         if (silent) {
                             for (v in shortBuffer) if (v.toInt() != 0) { silent = false; break }
@@ -906,7 +931,8 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
                         }
                     }
                     else {
-                        src.read(floatBuffer, pipe)
+                        if (!hasAudio(src.read(floatBuffer, pipe), floatBuffer.size)) continue
+                        floatBuffer.fill(0f, readGuard.validSamples, floatBuffer.size)
                         var silent = suspendOnIdle
                         if (silent) {
                             for (v in floatBuffer) if (v > 1e-7f || v < -1e-7f) { silent = false; break }
