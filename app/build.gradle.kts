@@ -1,4 +1,5 @@
-﻿import com.google.firebase.crashlytics.buildtools.gradle.CrashlyticsExtension
+﻿import com.android.build.gradle.internal.tasks.R8Task
+import com.google.firebase.crashlytics.buildtools.gradle.CrashlyticsExtension
 import java.util.Base64
 
 plugins {
@@ -93,8 +94,10 @@ android {
                 mappingFileUploadEnabled = false
             }
 
-            //proguardFiles("proguard-android-optimize.txt", "proguard-rules.pro")
-            isMinifyEnabled = false
+            // Names stay (-dontobfuscate), so crash files and anything looked up
+            // by name read as before; R8 only removes and optimises code.
+            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
+            isMinifyEnabled = true
             isShrinkResources = false
             signingConfig = signingConfigs.findByName("release") ?: signingConfigs.getByName("debug")
         }
@@ -206,6 +209,19 @@ android {
         }
     }
     namespace = "me.timschneeberger.rootlessjamesdsp"
+}
+
+// The Refine plugin rewrites the hidden-api-refined jar so that each stub holds
+// the framework class's name inside a file still called ...Hidden.class. That
+// is fine for compiling, and the app's own classes are remapped to the real
+// framework names, but R8 reads its classpath jars up front and stops at the
+// mismatch ("actually defines class"). The stubs are only compile-time, so
+// they are taken off R8's classpath.
+gradle.taskGraph.whenReady {
+    allTasks.filterIsInstance<R8Task>().forEach { r8 ->
+        val original = r8.project.files(*r8.referencedClasses.from.toTypedArray())
+        r8.referencedClasses.setFrom(original.filter { "hidden-api-refined" !in it.invariantSeparatorsPath })
+    }
 }
 
 // Hooks to upload native symbols to crashlytics automatically

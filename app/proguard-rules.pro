@@ -1,42 +1,109 @@
-# Add project specific ProGuard rules here.
-# You can control the set of applied configuration files using the
-# proguardFiles setting in build.gradle.kts.
+# R8 rules for the release and preview builds.
 #
-# For more details, see
-#   http://developer.android.com/guide/developing/tools/proguard.html
-
-# If your project uses WebView with JS, uncomment the following
-# and specify the fully qualified class name to the JavaScript interface
-# class:
-#-keepclassmembers class fqcn.of.javascript.interface.for.webview {
-#   public *;
-#}
-
-# Uncomment this to preserve the line number information for
-# debugging stack traces.
-#-keepattributes SourceFile,LineNumberTable
-
-# If you keep the line number information, uncomment this to
-# hide the original source file name.
-#-renamesourcefileattribute SourceFile
+# Names are kept as written (crash files stay readable and anything looked up
+# by name keeps working). R8 still removes code nothing reaches and optimises
+# what is left, so every entry point that is only reached by name needs a rule
+# here: the native code, the manifest and XML are covered by aapt's own rules,
+# the rest is listed below.
 
 -dontobfuscate
 
--keep class dev.doubledot.doki.** { *; }
+# Stack traces in the app's own crash files need file names and line numbers.
+# Signature and the annotations are what Gson, Retrofit and kotlinx.serialization
+# read at run time.
+-keepattributes SourceFile,LineNumberTable,Signature,InnerClasses,EnclosingMethod,Exceptions,*Annotation*
 
--keep class me.timschneeberger.hiddenapi_impl.** { *; }
+# ---------------------------------------------------------------------------
+# Native code
+# ---------------------------------------------------------------------------
 
--keep,allowoptimization class me.timschneeberger.rootlessjamesdsp.interop.** { *; }
--keep,allowoptimization class me.timschneeberger.rootlessjamesdsp.fragment.** { *; }
-
--keepclasseswithmembernames class * {
+# Every class with a native method (JamesDspWrapper, JdspImpResToolbox,
+# SofaReader). The JNI symbol is built from the class and method name, and the
+# descriptor classes have to stay too.
+-keepclasseswithmembers,includedescriptorclasses class * {
     native <methods>;
 }
 
--keepclasseswithmembernames class * {
-    public <init>(android.content.Context, android.util.AttributeSet);
+# libjamesdsp-wrapper looks these up by name: the interop package for
+# JamesDspWrapper, its callback interface and EelVmVariable (FindClass, then
+# the (String, String, boolean) constructor), and the four callback methods
+# through GetMethodID on whatever class implements JamesDspCallbacks.
+-keep class me.timschneeberger.rootlessjamesdsp.interop.** { *; }
+-keep class me.timschneeberger.rootlessjamesdsp.interop.structure.** { *; }
+-keepclassmembers class * implements me.timschneeberger.rootlessjamesdsp.interop.JamesDspWrapper$JamesDspCallbacks {
+    <methods>;
 }
 
--keepclasseswithmembernames class * {
-    public <init>(android.content.Context, android.util.AttributeSet, int);
+# ---------------------------------------------------------------------------
+# Classes created by name
+# ---------------------------------------------------------------------------
+
+# Fragments named in preference XML (app:fragment), navigation graphs and
+# restored from saved state are instantiated through their no-argument
+# constructor. Includes fragments outside the fragment package, such as
+# globalfx.GlobalModeSettingsFragment.
+-keep class * extends androidx.fragment.app.Fragment {
+    <init>();
 }
+-keep class me.timschneeberger.rootlessjamesdsp.fragment.** { *; }
+
+# Preference and view classes inflated from XML.
+-keep class me.timschneeberger.rootlessjamesdsp.preference.** {
+    <init>(...);
+}
+-keep class me.timschneeberger.rootlessjamesdsp.view.** {
+    <init>(...);
+}
+
+# Shizuku starts this class by name in its own process and builds it with
+# either constructor; the binder stub dispatches into the rest.
+-keep class me.timschneeberger.rootlessjamesdsp.capture.ShizukuCaptureUserService { *; }
+
+# hidden-api-impl: IAudioPolicyService is declared in the framework's own
+# package so the binder descriptor matches, and must not be merged or stripped.
+-keep class me.timschneeberger.hiddenapi_impl.** { *; }
+-keep class android.media.IAudioPolicyService { *; }
+
+# Framework classes that hidden-api-impl compiles against (hidden-api-stubs) and
+# that only exist on the device.
+-dontwarn android.permission.IPermissionManager
+-dontwarn android.permission.IPermissionManager$Stub
+-dontwarn com.android.internal.app.IAppOpsService
+-dontwarn com.android.internal.app.IAppOpsService$Stub
+
+# OkHttp's optional TLS providers; it only uses them when they are installed.
+-dontwarn org.bouncycastle.jsse.**
+-dontwarn org.conscrypt.**
+-dontwarn org.openjsse.**
+
+# ShizukuSystemServerApi.exec reaches this private method by reflection.
+-keepclassmembers class rikka.shizuku.Shizuku {
+    private static *** newProcess(...);
+}
+
+# ---------------------------------------------------------------------------
+# Serialisation
+# ---------------------------------------------------------------------------
+
+# Gson fills these by reflection from the AutoEq API response.
+-keep class me.timschneeberger.rootlessjamesdsp.model.api.** { *; }
+
+# Classes carried in a Bundle or an Intent as java.io.Serializable.
+-keepclassmembers class me.timschneeberger.rootlessjamesdsp.** implements java.io.Serializable {
+    static final long serialVersionUID;
+    private static final java.io.ObjectStreamField[] serialPersistentFields;
+    private void writeObject(java.io.ObjectOutputStream);
+    private void readObject(java.io.ObjectInputStream);
+    java.lang.Object writeReplace();
+    java.lang.Object readResolve();
+    <fields>;
+}
+
+# kotlinx.serialization (Profile, Translator), Retrofit, WorkManager, Room and
+# hiddenapibypass ship their own rules.
+
+# ---------------------------------------------------------------------------
+# Kept from before R8 was on
+# ---------------------------------------------------------------------------
+
+-keep class dev.doubledot.doki.** { *; }
