@@ -21,6 +21,7 @@
 //   lazy    a disabled EQ is not rebuilt, but is when it is switched on
 //   hold    block sizes that jitter, or alternate far apart, do not make the
 //           convolvers rebuild on every call
+//   flags   the audio thread's re-partition never writes the enabled flags
 //   asrc    at a rate the engine resamples, the partition follows the block it
 //           will actually see
 //
@@ -34,6 +35,8 @@
 #include <string.h>
 #include <math.h>
 #include <time.h>
+#include <pthread.h>
+#include <unistd.h>
 #include "jdsp_header.h"
 
 // pitch shifting is not under test; keep the link free of Rubber Band
@@ -287,6 +290,52 @@ static void testAsrc(void)
 	CHECK(last == 512, "asrc partition %u", last);
 }
 
+
+// The audio thread's re-partition must never write the effects' enabled flags:
+// the settings thread clears them without the lock, and a write back after
+// that leaves the effect filtering while the app says it is off.
+static JamesDSPLib *dr;
+static volatile int dstop = 0;
+static void *dAudio(void *a)
+{
+	(void)a;
+	static float di[4096 * 2], dob[4096 * 2];
+	for (long k = 0; !dstop; k++)
+	{
+		const size_t n = (k & 1) ? 2048 : 64;
+		dr->convBlockTime = 0.0; // as if the hold had long passed: rebuild on every block
+		for (size_t i = 0; i < n * 2; i++) di[i] = 0.1f * (float)sin(0.01 * (double)(k + (long)i));
+		dr->processFloatMultiplexd(dr, di, dob, n);
+	}
+	return 0;
+}
+static int testDisableRace(void)
+{
+	int violations = 0, rounds = 0;
+	dr = make(4096, 48000.0f);
+	setup(dr, FX_FIR | FX_GEQ);
+	pthread_t t;
+	pthread_create(&t, 0, dAudio, 0);
+	const double end = now() + 2.0;
+	while (now() < end)
+	{
+		MultimodalEqualizerEnable(dr, 1);
+		ArbitraryResponseEqualizerEnable(dr, 1);
+		usleep(1500); // the audio thread sees them on and starts a rebuild
+		MultimodalEqualizerDisable(dr);
+		ArbitraryResponseEqualizerDisable(dr);
+		usleep(8000); // let that rebuild finish
+		if (dr->equalizerEnabled || dr->arbitraryMagEnabled) violations++;
+		rounds++;
+	}
+	dstop = 1;
+	pthread_join(t, 0);
+	printf("disable race: %d rounds, %d where an effect came back on\n", rounds, violations);
+	CHECK(violations == 0, "the audio thread switched an effect back on %d times", violations);
+	destroy(dr);
+	return violations;
+}
+
 static void perf(void)
 {
 	static const int inits[] = { 4096, 128 };
@@ -398,6 +447,7 @@ int main(int argc, char **argv)
 	testLazy();
 	testHold();
 	testAsrc();
+	testDisableRace();
 	if (failures)
 	{
 		printf("FAILED (%d failure%s)\n", failures, failures == 1 ? "" : "s");

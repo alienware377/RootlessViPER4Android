@@ -385,12 +385,15 @@ static void JamesDSPRepartitionPlainConvolvers(JamesDSPLib *jdsp, char refreshAl
 	jdsp->convBlock = target;
 	jdsp->convBlockTime = now;
 	CrossfeedRepartition(jdsp);
+	/* Enable is asked not to switch anything on: the rebuild of a stale
+	   partition does not depend on it, and the enabled flags belong to the
+	   settings thread, which clears them without the lock. */
 	if (refreshAll)
 	{
 		if (jdsp->arbitraryMagEnabled)
-			ArbitraryResponseEqualizerEnable(jdsp, 1);
+			ArbitraryResponseEqualizerEnable(jdsp, 0);
 		if (jdsp->equalizerEnabled)
-			MultimodalEqualizerEnable(jdsp, 1);
+			MultimodalEqualizerEnable(jdsp, 0);
 	}
 }
 void JamesDSPRefreshConvolutions(JamesDSPLib *jdsp, char refreshAll)
