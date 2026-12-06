@@ -206,24 +206,23 @@ class ProcessedRecording(context: Context, private val onChanged: () -> Unit) {
         }
 
         val failed = summary.end == WavRecorder.End.WRITE_ERROR
-        val kept = if (summary.frames == 0L) {
+        var kept = true
+        var visible = false
+        if (summary.frames == 0L) {
             discard(entry.uri)
-            false
-        }
-        else if (failed) {
-            // The header may not have been patched; repair it from the length.
-            if (recover(entry.uri)) journalRemove(entry.uri)
-            true
+            kept = false
         }
         else {
-            publish(entry.uri)
-            journalRemove(entry.uri)
-            true
+            // A write error may have left the header unpatched; repair it from the length.
+            visible = if (failed) recover(entry.uri) else publish(entry.uri)
+            // A file that could not be published stays on the journal, so the
+            // next start tries again before the system removes the pending item.
+            if (visible) journalRemove(entry.uri)
         }
 
         val lostSeconds = summary.droppedFrames.toDouble() / entry.sampleRate
         when {
-            failed -> say(R.string.record_failed_write)
+            failed || (kept && !visible) -> say(R.string.record_failed_write)
             !kept -> say(R.string.record_nothing_to_save)
             summary.end == WavRecorder.End.SIZE_LIMIT -> say(R.string.record_stopped_size)
             lostSeconds > 0.0 -> say(R.string.record_saved_gaps, lostSeconds)
@@ -232,10 +231,14 @@ class ProcessedRecording(context: Context, private val onChanged: () -> Unit) {
         }
     }
 
-    private fun publish(uri: Uri) {
+    /** True only when the item is no longer pending, so other apps can see it. */
+    private fun publish(uri: Uri): Boolean {
         val values = ContentValues().apply { put(MediaStore.MediaColumns.IS_PENDING, 0) }
-        try { app.contentResolver.update(uri, values, null, null) }
-        catch (e: Exception) { Timber.e(e, "Could not publish $uri") }
+        return try { app.contentResolver.update(uri, values, null, null) == 1 }
+        catch (e: Exception) {
+            Timber.e(e, "Could not publish $uri")
+            false
+        }
     }
 
     private fun discard(uri: Uri) {
@@ -285,9 +288,9 @@ class ProcessedRecording(context: Context, private val onChanged: () -> Unit) {
                 if (channel.size() > end) channel.truncate(end)
                 channel.force(false)
             }
-            publish(uri)
-            Timber.i("Recovered an unfinished recording: $uri")
-            return true
+            val published = publish(uri)
+            if (published) Timber.i("Recovered an unfinished recording: $uri")
+            return published
         }
         catch (_: FileNotFoundException) {
             // The item is gone already, so there is nothing left to repair.
