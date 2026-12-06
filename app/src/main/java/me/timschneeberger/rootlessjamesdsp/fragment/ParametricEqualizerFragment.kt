@@ -265,11 +265,11 @@ class ParametricEqualizerFragment : Fragment() {
 
     private fun applySerialized(value: String) {
         restoringHistory = true
+        // The list's change callback saves, once, with the whole set of bands.
         adapter.bands.deserialize(value)
         adapter.notifyDataSetChanged()
         binding.equalizerSurface.setBands(adapter.bands, binding.preampInput.value.toDouble())
         updateViewState()
-        save()
         restoringHistory = false
         updateHistoryButtons()
     }
@@ -488,8 +488,7 @@ class ParametricEqualizerFragment : Fragment() {
         if (adapter.bands.size < 2) return
         val sorted = adapter.bands.sortedBy { it.frequency }
         if (sorted == adapter.bands.toList()) return
-        adapter.bands.clear()
-        adapter.bands.addAll(sorted)
+        adapter.bands.replaceWith(sorted)
         adapter.notifyDataSetChanged()
     }
 

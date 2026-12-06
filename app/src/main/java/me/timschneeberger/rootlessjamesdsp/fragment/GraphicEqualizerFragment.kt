@@ -82,8 +82,8 @@ class GraphicEqualizerFragment : Fragment() {
     private val autoEqSelectorLauncher =
         registerForActivityResult(AutoEqSelectorContract()) { result ->
             result?.let {
+                // The list's change callback saves, once, with the whole curve.
                 adapter.nodes.deserialize(it)
-                save()
             }
         }
 
@@ -107,10 +107,8 @@ class GraphicEqualizerFragment : Fragment() {
 
             when (val parsed = GraphicEqFile.parse(text)) {
                 is GraphicEqFile.Parsed.Ok -> {
-                    adapter.nodes.clear()
-                    adapter.nodes.addAll(parsed.nodes)
+                    adapter.nodes.replaceWith(parsed.nodes)
                     updateViewState()
-                    save()
                     ctx.toast(getString(R.string.geq_import_success, parsed.nodes.size))
                 }
                 is GraphicEqFile.Parsed.Error -> ctx.toast(importError(parsed))
@@ -146,7 +144,6 @@ class GraphicEqualizerFragment : Fragment() {
             result?.let {
                 adapter.nodes.deserialize(it.graphicEq)
                 updateViewState()
-                save()
                 if (it.enable) switchOn()
             }
         }
@@ -222,7 +219,6 @@ class GraphicEqualizerFragment : Fragment() {
                     adapter.nodes.deserialize(Constants.DEFAULT_GEQ)
                     updateViewState()
                     editorDiscard()
-                    save()
                 }
             }
         }
@@ -239,7 +235,6 @@ class GraphicEqualizerFragment : Fragment() {
                 it?.let {
                     adapter.nodes.deserialize(it)
                 }
-                save()
             }
         }
 

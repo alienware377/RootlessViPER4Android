@@ -1,14 +1,13 @@
 package me.timschneeberger.rootlessjamesdsp.model
 
 import android.os.Bundle
-import androidx.databinding.ObservableArrayList
 import me.timschneeberger.rootlessjamesdsp.utils.extensions.CompatExtensions.getSerializableAs
 import timber.log.Timber
 import java.text.DecimalFormat
 import java.text.DecimalFormatSymbols
 import java.util.*
 
-class GraphicEqNodeList : ObservableArrayList<GraphicEqNode>() {
+class GraphicEqNodeList : BulkObservableList<GraphicEqNode>() {
     private val dfFreq = DecimalFormat("0", DecimalFormatSymbols.getInstance(Locale.ENGLISH))
     private val dfGain = DecimalFormat("0", DecimalFormatSymbols.getInstance(Locale.ENGLISH))
 
@@ -18,17 +17,17 @@ class GraphicEqNodeList : ObservableArrayList<GraphicEqNode>() {
     }
 
     fun serialize(): String {
-        var str = "GraphicEQ: "
-        for (i in 0 until this.size) {
-            str += "${dfFreq.format(this[i].freq)} ${dfGain.format(this[i].gain)}; "
+        val sb = StringBuilder("GraphicEQ: ")
+        for (node in this) {
+            sb.append(dfFreq.format(node.freq)).append(' ').append(dfGain.format(node.gain)).append("; ")
         }
 
-        return str
+        return sb.toString()
     }
 
 
     fun deserialize(str: String) {
-        this.clear()
+        val parsed = ArrayList<GraphicEqNode>()
 
         str.replace("GraphicEQ:", "")
             .replace("\n", " ")
@@ -41,25 +40,30 @@ class GraphicEqNodeList : ObservableArrayList<GraphicEqNode>() {
                 val gain = pair.getOrNull(1)?.toDoubleOrNull()
 
                 if (freq != null && gain != null) {
-                    val node = GraphicEqNode(freq, gain)
-                    this.add(node)
+                    parsed.add(GraphicEqNode(freq, gain))
                 }
             }
+
+        replaceWith(parsed)
     }
 
     fun fromBundle(bundle: Bundle) {
-        this.clear()
-
-        val freq = bundle.getDoubleArray(STATE_FREQ) ?: return
-        val gain = bundle.getDoubleArray(STATE_GAIN) ?: return
+        val freq = bundle.getDoubleArray(STATE_FREQ)
+        val gain = bundle.getDoubleArray(STATE_GAIN)
+        if (freq == null || gain == null) {
+            replaceWith(emptyList())
+            return
+        }
         val uuids = bundle.getSerializableAs<Array<UUID>>(STATE_UUID)
 
         val count = Integer.min(freq.size, gain.size)
+        val restored = ArrayList<GraphicEqNode>(count)
         for (i in 0 until count) {
             val node = GraphicEqNode(freq[i], gain[i], uuids?.get(i) ?: UUID.randomUUID())
             Timber.d("tracking restored node UUID ${node.uuid} for ${freq[i]} Hz with ${gain[i]} dB (source: fromBundle)")
-            this.add(node)
+            restored.add(node)
         }
+        replaceWith(restored)
     }
 
     fun toBundle(): Bundle {
