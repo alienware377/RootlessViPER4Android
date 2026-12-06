@@ -1028,16 +1028,22 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
 
         isProcessorDisposing = true
         releaseShizukuClient()
-        stopSelf()
 
-        val heard = LocalBroadcastManager.getInstance(this).sendBroadcast(
-            Intent(Constants.ACTION_SHIZUKU_CAPTURE_FAILED)
-                .putExtra(Constants.EXTRA_SHIZUKU_FAILURE_REASON, reason)
-                .putExtra(Constants.EXTRA_SHIZUKU_FAILURE_DURING_STARTUP, duringStartup)
-        )
-        val action = ShizukuCapturePolicy.lossAction(duringStartup, ShizukuCapture.fallbackAllowed())
-        if (action == ShizukuCapturePolicy.LossAction.StopAndNotify || !heard || !shizukuStartHasWaiter)
-            ServiceNotificationHelper.pushShizukuCaptureLostNotification(this, reason)
+        try {
+            val heard = LocalBroadcastManager.getInstance(this).sendBroadcast(
+                Intent(Constants.ACTION_SHIZUKU_CAPTURE_FAILED)
+                    .putExtra(Constants.EXTRA_SHIZUKU_FAILURE_REASON, reason)
+                    .putExtra(Constants.EXTRA_SHIZUKU_FAILURE_DURING_STARTUP, duringStartup)
+            )
+            val action = ShizukuCapturePolicy.lossAction(duringStartup, ShizukuCapture.fallbackAllowed())
+            if (action == ShizukuCapturePolicy.LossAction.StopAndNotify || !heard || !shizukuStartHasWaiter)
+                ServiceNotificationHelper.pushShizukuCaptureLostNotification(this, reason)
+        }
+        finally {
+            // Last, so the failure reaches the screens before the stopped
+            // broadcast that onDestroy sends
+            stopSelf()
+        }
     }
 
     private fun buildAudioTrack(encoding: Int, sampleRate: Int, bufferSizeBytes: Int): AudioTrack {
