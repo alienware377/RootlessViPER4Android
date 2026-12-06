@@ -19,9 +19,7 @@ import me.timschneeberger.rootlessjamesdsp.utils.extensions.ContextExtensions.se
 import me.timschneeberger.rootlessjamesdsp.utils.extensions.ContextExtensions.toast
 import me.timschneeberger.rootlessjamesdsp.utils.extensions.ContextExtensions.unregisterLocalReceiver
 import timber.log.Timber
-import java.io.FileNotFoundException
 import java.io.IOException
-import java.nio.ByteBuffer
 import java.util.concurrent.Executors
 import java.util.concurrent.RejectedExecutionException
 
@@ -45,6 +43,7 @@ class ProcessedRecording(context: Context, private val onChanged: () -> Unit) {
     private class Active(val recorder: WavRecorder, val uri: Uri, val sampleRate: Int)
 
     private val app = context.applicationContext
+    private val pending = PendingRecordings(context)
     private val lock = Any()
     private var active: Active? = null
 
@@ -74,7 +73,7 @@ class ProcessedRecording(context: Context, private val onChanged: () -> Unit) {
             addAction(RecordingState.ACTION_REQUEST_STOP)
         }
         app.registerLocalReceiver(requestReceiver, filter)
-        onWorker { recoverLeftovers() }
+        onWorker { pending.recoverAll() }
     }
 
     /** Ends any recording and stops listening. The service is going away. */
@@ -126,7 +125,7 @@ class ProcessedRecording(context: Context, private val onChanged: () -> Unit) {
             }
             uri = resolver.insert(MediaStore.Audio.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY), values)
                 ?: throw IOException("MediaStore gave no address")
-            journalAdd(uri)
+            pending.add(uri)
             val descriptor = resolver.openFileDescriptor(uri, "rw")
                 ?: throw IOException("MediaStore gave no file")
             val channel = ParcelFileDescriptor.AutoCloseOutputStream(descriptor).channel
@@ -147,7 +146,7 @@ class ProcessedRecording(context: Context, private val onChanged: () -> Unit) {
             }
             if (!accepted) {
                 recorder.finish()
-                discard(uri)
+                pending.discard(uri)
                 if (!closed && rate != sampleRate) say(R.string.record_failed_start)
                 return
             }
@@ -157,7 +156,7 @@ class ProcessedRecording(context: Context, private val onChanged: () -> Unit) {
         }
         catch (e: Exception) {
             Timber.e(e, "Could not start recording")
-            uri?.let { discard(it) }
+            uri?.let { pending.discard(it) }
             say(R.string.record_failed_start)
         }
     }
@@ -209,15 +208,15 @@ class ProcessedRecording(context: Context, private val onChanged: () -> Unit) {
         var kept = true
         var visible = false
         if (summary.frames == 0L) {
-            discard(entry.uri)
+            pending.discard(entry.uri)
             kept = false
         }
         else {
             // A write error may have left the header unpatched; repair it from the length.
-            visible = if (failed) recover(entry.uri) else publish(entry.uri)
+            visible = if (failed) pending.recover(entry.uri) else pending.publish(entry.uri)
             // A file that could not be published stays on the journal, so the
             // next start tries again before the system removes the pending item.
-            if (visible) journalRemove(entry.uri)
+            if (visible) pending.remove(entry.uri) else pending.release(entry.uri)
         }
 
         val lostSeconds = summary.droppedFrames.toDouble() / entry.sampleRate
@@ -229,93 +228,6 @@ class ProcessedRecording(context: Context, private val onChanged: () -> Unit) {
             reason == Reason.FORMAT -> say(R.string.record_stopped_format)
             else -> say(R.string.record_saved)
         }
-    }
-
-    /** True only when the item is no longer pending, so other apps can see it. */
-    private fun publish(uri: Uri): Boolean {
-        val values = ContentValues().apply { put(MediaStore.MediaColumns.IS_PENDING, 0) }
-        return try { app.contentResolver.update(uri, values, null, null) == 1 }
-        catch (e: Exception) {
-            Timber.e(e, "Could not publish $uri")
-            false
-        }
-    }
-
-    private fun discard(uri: Uri) {
-        try { app.contentResolver.delete(uri, null, null) }
-        catch (e: Exception) { Timber.w(e, "Could not delete $uri") }
-        journalRemove(uri)
-    }
-
-    // Leftovers from a recording that never reached its end
-
-    private fun recoverLeftovers() {
-        val running = synchronized(lock) { active?.uri?.toString() }
-        for (text in journalRead()) {
-            if (text == running) continue
-            if (recover(Uri.parse(text))) journalRemove(Uri.parse(text))
-        }
-    }
-
-    /** True when the item is dealt with (published or deleted), false when it should be tried again later. */
-    private fun recover(uri: Uri): Boolean {
-        val resolver = app.contentResolver
-        try {
-            val head = ByteArray(WavHeader.SIZE)
-            val reader = resolver.openFileDescriptor(uri, "r") ?: return false
-            val (length, got) = ParcelFileDescriptor.AutoCloseInputStream(reader).use { input ->
-                var read = 0
-                while (read < head.size) {
-                    val n = input.read(head, read, head.size - read)
-                    if (n < 0) break
-                    read += n
-                }
-                input.channel.size() to read
-            }
-            val leftover = if (got == head.size) WavHeader.inspect(head, length) else null
-            if (leftover == null) {
-                // Empty, or not something this recorder wrote.
-                resolver.delete(uri, null, null)
-                return true
-            }
-
-            val writer = resolver.openFileDescriptor(uri, "rw") ?: return false
-            ParcelFileDescriptor.AutoCloseOutputStream(writer).use { output ->
-                val channel = output.channel
-                val fixed = ByteBuffer.wrap(WavHeader.create(leftover.sampleRate, leftover.dataBytes))
-                while (fixed.hasRemaining()) channel.write(fixed, fixed.position().toLong())
-                val end = WavHeader.SIZE + leftover.dataBytes
-                if (channel.size() > end) channel.truncate(end)
-                channel.force(false)
-            }
-            val published = publish(uri)
-            if (published) Timber.i("Recovered an unfinished recording: $uri")
-            return published
-        }
-        catch (_: FileNotFoundException) {
-            // The item is gone already, so there is nothing left to repair.
-            return true
-        }
-        catch (e: Exception) {
-            Timber.w(e, "Could not recover $uri")
-            return false
-        }
-    }
-
-    // Journal of items that are still pending
-
-    private fun journal() = app.getSharedPreferences(JOURNAL, Context.MODE_PRIVATE)
-
-    private fun journalRead(): Set<String> = journal().getStringSet(JOURNAL_KEY, emptySet()).orEmpty().toSet()
-
-    @Synchronized
-    private fun journalAdd(uri: Uri) {
-        journal().edit().putStringSet(JOURNAL_KEY, journalRead() + uri.toString()).commit()
-    }
-
-    @Synchronized
-    private fun journalRemove(uri: Uri) {
-        journal().edit().putStringSet(JOURNAL_KEY, journalRead() - uri.toString()).commit()
     }
 
     // Messages
@@ -332,7 +244,5 @@ class ProcessedRecording(context: Context, private val onChanged: () -> Unit) {
     private companion object {
         const val FOLDER = "ViPER4Android"
         const val MIME_WAV = "audio/x-wav"
-        const val JOURNAL = "processed_recording"
-        const val JOURNAL_KEY = "pending"
     }
 }

@@ -51,6 +51,7 @@ import me.timschneeberger.rootlessjamesdsp.interop.JamesDspWrapper
 import me.timschneeberger.rootlessjamesdsp.model.ProcessorMessage
 import me.timschneeberger.rootlessjamesdsp.model.preset.Preset
 import me.timschneeberger.rootlessjamesdsp.preference.FileLibraryPreference
+import me.timschneeberger.rootlessjamesdsp.recording.PendingRecordings
 import me.timschneeberger.rootlessjamesdsp.recording.RecordingMenu
 import me.timschneeberger.rootlessjamesdsp.recording.RecordingState
 import me.timschneeberger.rootlessjamesdsp.service.BaseAudioProcessorService
@@ -414,6 +415,7 @@ class MainActivity : BaseActivity() {
             registerLocalReceiver(broadcastReceiver, this)
         }
         registerLocalReceiver(processorMessageReceiver, IntentFilter(Constants.ACTION_PROCESSOR_MESSAGE))
+        PendingRecordings.recoverInBackground(this)
 
         // Rootless: don't toggle on click, we handle that in the onClickListener
         // Every assignment to isToggled runs through the view's setter, so this
