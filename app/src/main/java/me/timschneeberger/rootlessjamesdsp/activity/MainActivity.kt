@@ -41,7 +41,6 @@ import me.timschneeberger.rootlessjamesdsp.R
 import me.timschneeberger.rootlessjamesdsp.capture.ShizukuCapture
 import me.timschneeberger.rootlessjamesdsp.capture.ShizukuCapturePolicy
 import me.timschneeberger.rootlessjamesdsp.databinding.ActivityDspMainBinding
-import me.timschneeberger.rootlessjamesdsp.databinding.ContentMainBinding
 import me.timschneeberger.rootlessjamesdsp.flavor.CrashlyticsImpl
 import me.timschneeberger.rootlessjamesdsp.updates.GithubUpdater
 import me.timschneeberger.rootlessjamesdsp.fragment.DspFragment
@@ -96,7 +95,6 @@ import kotlin.concurrent.schedule
 class MainActivity : BaseActivity() {
     /* UI bindings */
     lateinit var binding: ActivityDspMainBinding
-    private lateinit var bindingContent: ContentMainBinding
     private lateinit var dspFragment: DspFragment
 
     /* Rootless version */
@@ -356,7 +354,6 @@ class MainActivity : BaseActivity() {
 
         mediaProjectionManager = getSystemService<MediaProjectionManager>()!!
         binding = ActivityDspMainBinding.inflate(layoutInflater)
-        bindingContent = ContentMainBinding.inflate(layoutInflater)
 
         val check = applicationContext.check()
         if(check != 0) {
