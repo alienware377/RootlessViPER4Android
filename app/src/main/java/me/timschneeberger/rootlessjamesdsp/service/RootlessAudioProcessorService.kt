@@ -33,6 +33,9 @@ import me.timschneeberger.rootlessjamesdsp.R
 import me.timschneeberger.rootlessjamesdsp.flavor.CrashlyticsImpl
 import me.timschneeberger.rootlessjamesdsp.interop.JamesDspLocalEngine
 import me.timschneeberger.rootlessjamesdsp.interop.ProcessorMessageHandler
+import me.timschneeberger.rootlessjamesdsp.lowlatency.LatencyReport
+import me.timschneeberger.rootlessjamesdsp.lowlatency.LowLatencyPlan
+import me.timschneeberger.rootlessjamesdsp.lowlatency.PipelineIo
 import me.timschneeberger.rootlessjamesdsp.model.IEffectSession
 import me.timschneeberger.rootlessjamesdsp.model.preference.AudioEncoding
 import me.timschneeberger.rootlessjamesdsp.model.room.AppBlocklistDatabase
@@ -486,27 +489,37 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
         val encoding = AudioEncoding.fromInt(
             preferences.get<String>(R.string.key_audioformat_encoding).toIntOrNull() ?: 1
         )
-        val bufferSize = preferences.get<Float>(R.string.key_audioformat_buffersize).toInt()
-        val bufferSizeBytes = when (encoding) {
-            AudioEncoding.PcmFloat -> bufferSize * Float.SIZE_BYTES
-            else -> bufferSize * Short.SIZE_BYTES
-        }
+        val configuredBufferSize = preferences.get<Float>(R.string.key_audioformat_buffersize).toInt()
         val encodingFormat = when (encoding) {
             AudioEncoding.PcmShort -> AudioFormat.ENCODING_PCM_16BIT
             else -> AudioFormat.ENCODING_PCM_FLOAT
         }
         val sampleRate = clamp(determineSamplingRate(), 44100, 48000)
 
+        // Low latency swaps the one big block for small reads and a small output queue.
+        val plan = if (preferences.get<Boolean>(R.string.key_audioformat_low_latency))
+            LowLatencyPlan.create(
+                determineBufferSize(),
+                PipelineIo.captureMinFrames(sampleRate, encodingFormat),
+                configuredBufferSize / 2
+            )
+        else null
+        val bufferSize = if (plan != null) plan.blockFrames * 2 else configuredBufferSize
+        val bytesPerSample = if (encoding == AudioEncoding.PcmFloat) Float.SIZE_BYTES else Short.SIZE_BYTES
+        val bufferSizeBytes = bufferSize * bytesPerSample
+        val captureBytes = if (plan != null) plan.captureFrames * 2 * bytesPerSample else bufferSizeBytes
+        val trackBytes = if (plan != null) plan.trackCapacityFrames * 2 * bytesPerSample else bufferSizeBytes
+
         Timber.i("Sample rate: $sampleRate; Encoding: ${encoding.name}; " +
                 "Buffer size: $bufferSize; Buffer size (bytes): $bufferSizeBytes ; " +
-                "HAL buffer size (bytes): ${determineBufferSize()}")
+                "HAL buffer size (bytes): ${determineBufferSize()}; Low latency plan: $plan")
 
         // Create recorder and track
         var recorder: AudioRecord
         val track: AudioTrack
         try {
-            recorder = buildAudioRecord(encodingFormat, sampleRate, bufferSizeBytes)
-            track = buildAudioTrack(encodingFormat, sampleRate, bufferSizeBytes)
+            recorder = buildCaptureWithFallback(encodingFormat, sampleRate, captureBytes, bufferSizeBytes)
+            track = buildAudioTrack(encodingFormat, sampleRate, trackBytes, plan != null)
         }
         catch(ex: Exception) {
             Timber.e("Failed to create initial audio record/track")
@@ -523,6 +536,11 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
         // TODO Move all audio-related code to C++
         recorderThread = Thread {
             try {
+                // How long the output takes to be heard, for smooth volume.
+                val outputLag = RootlessOutputLag.Probe(sampleRate, bufferSize / 2)
+                val pipe = PipelineIo(sampleRate, plan, outputLag)
+                pipe.onThreadStart()
+                pipe.trackBuilt(track)
                 // Rebuilding the processing pipeline must not overwrite the current
                 // session-aware notification with a false "idle" state.
                 ServiceNotificationHelper.pushServiceNotification(
@@ -541,8 +559,6 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
                 // first non-silent buffer resumes instantly and loses nothing.
                 var bufferGated = false
                 val bufferSecs = (bufferSize / 2.0) / sampleRate.toDouble()
-                // How long the output takes to be heard, for smooth volume.
-                val outputLag = RootlessOutputLag.Probe(sampleRate, bufferSize / 2)
                 while (!isProcessorDisposing) {
                     if(recreateRecorderRequested) {
                         recreateRecorderRequested = false
@@ -561,7 +577,7 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
                         }
 
                         // Recreate recorder with new AudioPlaybackRecordingConfiguration
-                        recorder = buildAudioRecord(encodingFormat, sampleRate, bufferSizeBytes)
+                        recorder = buildCaptureWithFallback(encodingFormat, sampleRate, captureBytes, bufferSizeBytes)
                         Timber.d("Recorder recreated")
                     }
 
@@ -586,17 +602,16 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
 
                     // Resume recorder if suspended
                     if(recorder.recordingState == AudioRecord.RECORDSTATE_STOPPED) {
-                        recorder.startRecording()
+                        pipe.startCapture(recorder)
                     }
                     // Resume track if suspended
                     if(track.playState != AudioTrack.PLAYSTATE_PLAYING) {
-                        outputLag.restarted()
-                        track.play()
+                        pipe.playTrack(track)
                     }
 
                     // Choose encoding and process data
                     if(encoding == AudioEncoding.PcmShort) {
-                        recorder.read(shortBuffer, 0, shortBuffer.size, AudioRecord.READ_BLOCKING)
+                        pipe.read(recorder, shortBuffer)
                         var silent = suspendOnIdle
                         if (silent) {
                             for (v in shortBuffer) if (v.toInt() != 0) { silent = false; break }
@@ -604,14 +619,13 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
                         if (updateSilenceGate(silent, bufferSecs)) {
                             if (!bufferGated) { bufferGated = true; track.stop() }
                         } else {
-                            if (bufferGated) { bufferGated = false; outputLag.restarted(); track.play() }
+                            if (bufferGated) { bufferGated = false; pipe.playTrack(track) }
                             engine.processInt16(shortBuffer, shortOutBuffer)
-                            val n = track.write(shortOutBuffer, 0, shortOutBuffer.size, AudioTrack.WRITE_BLOCKING)
-                            if (n > 0) outputLag.wrote(track, n / 2)
+                            pipe.write(track, shortOutBuffer)
                         }
                     }
                     else {
-                        recorder.read(floatBuffer, 0, floatBuffer.size, AudioRecord.READ_BLOCKING)
+                        pipe.read(recorder, floatBuffer)
                         var silent = suspendOnIdle
                         if (silent) {
                             for (v in floatBuffer) if (v > 1e-7f || v < -1e-7f) { silent = false; break }
@@ -619,10 +633,9 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
                         if (updateSilenceGate(silent, bufferSecs)) {
                             if (!bufferGated) { bufferGated = true; track.stop() }
                         } else {
-                            if (bufferGated) { bufferGated = false; outputLag.restarted(); track.play() }
+                            if (bufferGated) { bufferGated = false; pipe.playTrack(track) }
                             engine.processFloat(floatBuffer, floatOutBuffer)
-                            val n = track.write(floatOutBuffer, 0, floatOutBuffer.size, AudioTrack.WRITE_BLOCKING)
-                            if (n > 0) outputLag.wrote(track, n / 2)
+                            pipe.write(track, floatOutBuffer)
                         }
                     }
                 }
@@ -644,6 +657,7 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
 
                 recorder.release()
                 track.release()
+                LatencyReport.clear()
             }
         }
         recorderThread!!.start()
@@ -672,7 +686,7 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
         startRecording()
     }
 
-    private fun buildAudioTrack(encoding: Int, sampleRate: Int, bufferSizeBytes: Int): AudioTrack {
+    private fun buildAudioTrack(encoding: Int, sampleRate: Int, bufferSizeBytes: Int, lowLatency: Boolean): AudioTrack {
         // Media, not unknown, so Android Auto and other features that forward
         // media audio elsewhere pick this track up too. See ProcessedTrackUsage.
         // No preferred device is set on purpose: naming a device would stop
@@ -721,7 +735,20 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
             .setTransferMode(AudioTrack.MODE_STREAM)
             .setAudioAttributes(attributesBuilder.build())
             .setBufferSizeInBytes(bufferSize)
+            .apply { if (lowLatency) setPerformanceMode(AudioTrack.PERFORMANCE_MODE_LOW_LATENCY) }
             .build()
+    }
+
+    // The small low latency capture buffer is a request; fall back to the old size if Android refuses it.
+    private fun buildCaptureWithFallback(encoding: Int, sampleRate: Int, bytes: Int, fallbackBytes: Int): AudioRecord {
+        try {
+            return buildAudioRecord(encoding, sampleRate, bytes)
+        }
+        catch (ex: Exception) {
+            if (bytes == fallbackBytes) throw ex
+            Timber.w(ex, "Capture buffer of $bytes bytes refused, using $fallbackBytes")
+        }
+        return buildAudioRecord(encoding, sampleRate, fallbackBytes)
     }
 
     @SuppressLint("MissingPermission")

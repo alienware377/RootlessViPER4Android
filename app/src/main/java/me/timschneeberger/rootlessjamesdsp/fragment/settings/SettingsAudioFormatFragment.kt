@@ -2,6 +2,8 @@ package me.timschneeberger.rootlessjamesdsp.fragment.settings
 
 import android.content.Intent
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import androidx.preference.ListPreference
 import androidx.preference.Preference
 import kotlinx.coroutines.CoroutineScope
@@ -10,6 +12,7 @@ import kotlinx.coroutines.launch
 import me.timschneeberger.rootlessjamesdsp.R
 import me.timschneeberger.rootlessjamesdsp.activity.OnboardingActivity
 import me.timschneeberger.rootlessjamesdsp.interop.BenchmarkManager
+import me.timschneeberger.rootlessjamesdsp.lowlatency.LatencyReport
 import me.timschneeberger.rootlessjamesdsp.preference.MaterialSeekbarPreference
 import me.timschneeberger.rootlessjamesdsp.preference.MaterialSwitchPreference
 import me.timschneeberger.rootlessjamesdsp.service.RootAudioProcessorService
@@ -29,6 +32,8 @@ class SettingsAudioFormatFragment : SettingsBaseFragment() {
 
     private val encoding by lazy { findPreference<ListPreference>(getString(R.string.key_audioformat_encoding)) }
     private val bufferSize by lazy { findPreference<MaterialSeekbarPreference>(getString(R.string.key_audioformat_buffersize)) }
+    private val lowLatency by lazy { findPreference<MaterialSwitchPreference>(getString(R.string.key_audioformat_low_latency)) }
+    private val delayStatus by lazy { findPreference<Preference>(getString(R.string.key_audioformat_low_latency_status)) }
     private val legacyMode by lazy { findPreference<MaterialSwitchPreference>(getString(R.string.key_audioformat_processing)) }
     private val enhancedMode by lazy { findPreference<MaterialSwitchPreference>(getString(R.string.key_audioformat_enhanced_processing)) }
     private val enhancedModeInfo by lazy { findPreference<Preference>(getString(R.string.key_audioformat_enhanced_processing_info)) }
@@ -36,6 +41,14 @@ class SettingsAudioFormatFragment : SettingsBaseFragment() {
     private val benchmarkRefresh by lazy { findPreference<Preference>(getString(R.string.key_audioformat_optimization_refresh)) }
 
     private val preferences: Preferences.App by inject()
+
+    private val handler = Handler(Looper.getMainLooper())
+    private val refreshDelay = object : Runnable {
+        override fun run() {
+            showDelay()
+            handler.postDelayed(this, 1000)
+        }
+    }
 
     override fun onCreatePreferences(savedInstanceState: Bundle?, rootKey: String?) {
         preferenceManager.sharedPreferencesName = Constants.PREF_APP
@@ -117,6 +130,41 @@ class SettingsAudioFormatFragment : SettingsBaseFragment() {
         encoding?.setOnPreferenceChangeListener { _, _ ->
             context?.sendLocalBroadcast(Intent(Constants.ACTION_SERVICE_HARD_REBOOT_CORE))
             true
+        }
+        lowLatency?.setOnPreferenceChangeListener { _, _ ->
+            delayStatus?.setSummary(R.string.audio_format_delay_idle)
+            context?.sendLocalBroadcast(Intent(Constants.ACTION_SERVICE_HARD_REBOOT_CORE))
+            true
+        }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        handler.post(refreshDelay)
+    }
+
+    override fun onPause() {
+        handler.removeCallbacks(refreshDelay)
+        super.onPause()
+    }
+
+    // The measured delay is the same figure with the option on or off, so the two can be compared.
+    private fun showDelay() {
+        val status = delayStatus ?: return
+        val report = LatencyReport.current(System.nanoTime() / 1_000_000L)
+        val total = report?.totalMs
+        status.summary = when {
+            report == null -> getString(R.string.audio_format_delay_idle)
+            total != null -> getString(
+                R.string.audio_format_delay_total,
+                total.toInt(), report.captureMs!!.toInt(), report.outputMs!!.toInt(),
+                report.outputBufferFrames, report.dropouts
+            )
+            report.outputMs != null -> getString(
+                R.string.audio_format_delay_output_only,
+                report.outputMs.toInt(), report.outputBufferFrames, report.dropouts
+            )
+            else -> getString(R.string.audio_format_delay_idle)
         }
     }
 
