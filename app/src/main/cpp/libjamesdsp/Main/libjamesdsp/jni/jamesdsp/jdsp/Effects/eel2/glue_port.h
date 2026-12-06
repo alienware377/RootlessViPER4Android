@@ -408,12 +408,22 @@ static void *GLUE_realAddress(void *fn, void *fn_e, int32_t *size)
 #define EEL_BC_STACK_PUSH(type, val) (*(type *)(stackptr -= EEL_BC_STACK_POP_SIZE)) = (val)
 #define EEL_BC_STACK_POP() (stackptr += EEL_BC_STACK_POP_SIZE)
 #define EEL_BC_TRUE ((float*)(INT_PTR)1)
-static void GLUE_CALL_CODE(INT_PTR bp, INT_PTR cp, INT_PTR rt) 
+// Runs the code once, or, when blockLen is not 0, once for each of blockLen
+// samples: the two variables are loaded from buf0/buf1 before each run and
+// written back after it (a result that is not a finite number becomes 0), so
+// a block pays for the stack frame once instead of once per sample.
+static void GLUE_CALL_CODE(INT_PTR bp, INT_PTR cp, INT_PTR rt, size_t blockLen, float *buf0, float *buf1, float *var0, float *var1) 
 {
   char __stack[EEL_BC_STACKSIZE];
   char *iptr = (char*)cp;
   char *stackptr=__stack + EEL_BC_STACKSIZE;
   float *p1 = NULL, *p2 = NULL, *p3 = NULL, *wtp = (float*)bp;
+  size_t sample = 0;
+  if (blockLen)
+  {
+    *var0 = buf0[0];
+    *var1 = buf1[0];
+  }
 #define fp_top (_fpstacktop[0])
 #define fp_top2 (_fpstacktop[-1])
 #define fp_push(x) *++_fpstacktop=(x)
@@ -552,9 +562,24 @@ static void GLUE_CALL_CODE(INT_PTR bp, INT_PTR cp, INT_PTR rt)
       case EEL_BC_RET: eel_l_EEL_BC_RET: 
         if (EEL_BC_STACK_POP() > __stack+EEL_BC_STACKSIZE) 
         {
-          return;
+          if (!blockLen)
+            return;
+          // end of one sample: store it, and start the next from the top
+          // with the state a fresh call would have
+          buf0[sample] = (isinf(*var0) || isnan(*var0)) ? 0.0f : *var0;
+          buf1[sample] = (isinf(*var1) || isnan(*var1)) ? 0.0f : *var1;
+          if (++sample >= blockLen)
+            return;
+          *var0 = buf0[sample];
+          *var1 = buf1[sample];
+          iptr = (char*)cp;
+          stackptr = __stack + EEL_BC_STACKSIZE;
+          p1 = p2 = p3 = NULL;
+          wtp = (float*)bp;
+          _fpstacktop = fpstack - 1;
         }
-        iptr = *(void **)(stackptr - EEL_BC_STACK_POP_SIZE);
+        else
+          iptr = *(void **)(stackptr - EEL_BC_STACK_POP_SIZE);
       EEL_NEXT();
       case EEL_BC_JMP_NC: eel_l_EEL_BC_JMP_NC: 
         iptr += sizeof(GLUE_JMP_TYPE)+*(GLUE_JMP_TYPE *)iptr;

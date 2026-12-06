@@ -7830,7 +7830,16 @@ void NSEEL_code_execute(NSEEL_CODEHANDLE code)
 	codeHandleType *h = (codeHandleType *)code;
 	INT_PTR codeptr = (INT_PTR)h->code;
 	INT_PTR tabptr = (INT_PTR)h->workTable;
-	GLUE_CALL_CODE(tabptr, codeptr, (INT_PTR)h->ramPtr);
+	GLUE_CALL_CODE(tabptr, codeptr, (INT_PTR)h->ramPtr, 0, NULL, NULL, NULL, NULL);
+}
+void NSEEL_code_execute_block(NSEEL_CODEHANDLE code, float *buf0, float *buf1, size_t n, float *var0, float *var1)
+{
+	codeHandleType *h = (codeHandleType *)code;
+	if (n == 0)
+		return;
+	INT_PTR codeptr = (INT_PTR)h->code;
+	INT_PTR tabptr = (INT_PTR)h->workTable;
+	GLUE_CALL_CODE(tabptr, codeptr, (INT_PTR)h->ramPtr, n, buf0, buf1, var0, var1);
 }
 int32_t NSEEL_code_geterror_flag(NSEEL_VMCTX ctx)
 {

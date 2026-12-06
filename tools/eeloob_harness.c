@@ -145,6 +145,14 @@ int main(int argc, char **argv)
 		"@sample\ndone == 0 ? (h = xFloatF(3); resetSysMemRegion(); x = xF2f32(h); y = strlen(h); done = 1;);\n"
 		"spl0 = x + y + 0.25; spl1 = 0.5;\n", 0.25f, 0.5f);
 
+	printf("== results that are not numbers ==\n");
+	expect("a script that returns NaN and infinity gives silence",
+		"@init\ninf = 1e30 * 1e30; nan = inf - inf;\n@sample\nspl0 = nan; spl1 = inf;\n", 0.0f, 0.0f);
+	expect("a bad sample does not disturb the next ones",
+		"@init\ninf = 1e30 * 1e30; nan = inf - inf; c = 0;\n@sample\nc += 1; spl0 = (c % 2) ? nan : 0.25; spl1 = (c % 2) ? -inf : 0.5;\n", 0.25f, 0.5f);
+	expect("variables keep their value from one sample to the next",
+		"@init\nc = 0;\n@sample\nc += 1; spl0 = c == 192 ? 0.125 : 0; spl1 = 0.5;\n", 0.125f, 0.5f);
+
 	printf(failures ? "FAIL (%d)\n" : "PASS\n", failures);
 	return failures != 0;
 }
