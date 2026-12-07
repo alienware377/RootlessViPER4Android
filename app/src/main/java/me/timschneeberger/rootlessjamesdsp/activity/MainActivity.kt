@@ -293,7 +293,7 @@ class MainActivity : BaseActivity() {
      * 494 files, and on a normal start there is nothing to do, so the
      * stored version is all that is checked. Files already there are not
      * touched unless [force] is set, so an update only adds new ones. A bundled
-     * file the user deleted therefore stays deleted until the next app update
+     * file deleted by hand therefore stays deleted until the next app update
      * or the repair button; it no longer comes back on every start.
      */
     private fun installAssetsInBackground(force: Boolean) {
@@ -573,7 +573,7 @@ class MainActivity : BaseActivity() {
         }
 
         // Root: recording the processed sound takes the audio recording permission and the
-        // screen capture consent, asked for when the user starts a recording
+        // screen capture consent, asked for when a recording is started
         if (SdkCheck.isQ && isRoot()) {
             recordPermissionLauncher = registerForActivityResult(
                 ActivityResultContracts.RequestPermission()

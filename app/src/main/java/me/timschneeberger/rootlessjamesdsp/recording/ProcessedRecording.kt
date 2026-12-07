@@ -206,7 +206,7 @@ class ProcessedRecording(
         finish(entry, summary, Reason.SERVICE)
     }
 
-    /** Publishes or discards the finished file and tells the user what happened. */
+    /** Publishes or discards the finished file and says what happened. */
     private fun finish(entry: Active, summary: WavRecorder.Summary?, reason: Reason) {
         if (summary == null) {
             // The writer is stuck on the disk. The pending item stays in the

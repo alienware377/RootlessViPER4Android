@@ -214,7 +214,7 @@ class RootRecordingService : Service() {
 
     private fun poweredOn() = preferences.get<Boolean>(R.string.key_powered_on)
 
-    /** The file ended on its own (the user stopped it, it is full, the disk failed): nothing more to capture. */
+    /** The file ended on its own (stopped from the app, full, or the disk failed): nothing more to capture. */
     private fun onRecordingChanged() {
         if (!RecordingState.isActive) endSession()
     }

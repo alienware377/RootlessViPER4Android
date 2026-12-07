@@ -1335,10 +1335,10 @@ abstract class JamesDspBaseEngine(
         private val dfMergeGain = java.text.DecimalFormat("0.000000", java.text.DecimalFormatSymbols.getInstance(java.util.Locale.ENGLISH))
     }
 
-    /** Pushes the user's processing order (if any) down to the engine. */
+    /** Pushes the chosen processing order (if any) down to the engine. */
     fun applyChainOrder() {
         // V4A-only mode runs the original ViPER4Android chain. Pinned at read
-        // time so the user's own order is preserved and returns untouched when
+        // time so the chosen order is preserved and returns untouched when
         // the mode is switched off.
         if (V4aMode.isOn(context)) {
             setChainOrder(V4aMode.v4aChainOrder)

@@ -5,7 +5,7 @@ package me.timschneeberger.rootlessjamesdsp.recording
  *
  * An app that forbids being recorded (Spotify is the usual one) is not
  * refused by Android: its sound arrives as digital silence. The file then
- * fills with silence and nothing says why. This tells the user once.
+ * fills with silence and nothing says why. This says so once.
  *
  * Silence alone proves nothing (the music may be paused), so after
  * [thresholdMs] of it in a row the caller is asked whether a player is
