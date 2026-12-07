@@ -864,6 +864,11 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
                 // first non-silent buffer resumes instantly and loses nothing.
                 var bufferGated = false
                 val bufferSecs = (bufferSize / 2.0) / sampleRate.toDouble()
+                // Whether the last processed block came out silent, and how long
+                // the loop has been waiting for that since the last session left.
+                // Idle suspension waits for the effect tails to fade first.
+                var engineQuiet = true
+                var idleDrainSecs = 0.0
                 val readGuard = CaptureReadGuard()
 
                 // What to do with a read result that is not a full buffer. True when
@@ -938,8 +943,15 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
                     // plays it, so "no known session" (a player the session list
                     // has not caught up with, or one it ignores) would swallow
                     // real audio. The silence gate below saves the work instead.
-                    if(isProcessorIdle && SilenceGate.maySkipSilence(suspendOnIdle, RecordingState.isActive) && !src.keepsReadingWhileIdle)
+                    val idleSkip = isProcessorIdle && SilenceGate.maySkipSilence(suspendOnIdle, RecordingState.isActive) && !src.keepsReadingWhileIdle
+                    if (!idleSkip) idleDrainSecs = 0.0
+                    // Not before the effect tails have faded: a reverb or echo cut off
+                    // here stays frozen inside the effects and plays over the start of
+                    // whatever comes next. Until then the loop runs on, processing the
+                    // silence the capture still delivers.
+                    if (idleSkip && SilenceGate.maySuspendIdle(engineQuiet, idleDrainSecs))
                     {
+                        idleDrainSecs = 0.0
                         if(track.state == AudioTrack.STATE_INITIALIZED &&
                             track.playState != AudioTrack.PLAYSTATE_STOPPED)
                             track.stop()
@@ -981,9 +993,13 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
                         }
                         if (silenceGate.update(silent, bufferSecs)) {
                             if (!bufferGated) { bufferGated = true; track.stop() }
+                            // 20 s of processed silence: any tail has long faded
+                            engineQuiet = true
                         } else {
                             if (bufferGated) { bufferGated = false; pipe.playTrack(track) }
                             engine.processInt16(shortBuffer, shortOutBuffer)
+                            engineQuiet = SilenceGate.isQuiet(shortOutBuffer)
+                            if (idleSkip) idleDrainSecs += bufferSecs
                             pipe.write(track, shortOutBuffer)
                         }
                     }
@@ -996,9 +1012,13 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
                         }
                         if (silenceGate.update(silent, bufferSecs)) {
                             if (!bufferGated) { bufferGated = true; track.stop() }
+                            // 20 s of processed silence: any tail has long faded
+                            engineQuiet = true
                         } else {
                             if (bufferGated) { bufferGated = false; pipe.playTrack(track) }
                             engine.processFloat(floatBuffer, floatOutBuffer)
+                            engineQuiet = SilenceGate.isQuiet(floatOutBuffer)
+                            if (idleSkip) idleDrainSecs += bufferSecs
                             pipe.write(track, floatOutBuffer)
                         }
                     }

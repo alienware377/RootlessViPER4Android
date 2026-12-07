@@ -42,4 +42,23 @@ class SilenceGateTest {
         assertFalse(SilenceGate.maySkipSilence(suspendOnIdle = false, recordingActive = false))
         assertFalse(SilenceGate.maySkipSilence(suspendOnIdle = false, recordingActive = true))
     }
+
+    @Test
+    fun `idle suspension waits for the effect tail to fade`() {
+        // A reverb tail still sounding: keep running
+        assertFalse(SilenceGate.maySuspendIdle(engineQuiet = false, drainedSecs = 0.5))
+        assertFalse(SilenceGate.maySuspendIdle(engineQuiet = false, drainedSecs = 19.9))
+        // Faded out, or waited long enough for an effect that never settles
+        assertTrue(SilenceGate.maySuspendIdle(engineQuiet = true, drainedSecs = 0.0))
+        assertTrue(SilenceGate.maySuspendIdle(engineQuiet = false, drainedSecs = SilenceGate.MAX_IDLE_DRAIN_SECS))
+    }
+
+    @Test
+    fun `a block below about -80 dBFS counts as faded out`() {
+        assertTrue(SilenceGate.isQuiet(FloatArray(512)))
+        assertTrue(SilenceGate.isQuiet(FloatArray(512) { if (it % 2 == 0) 5e-5f else -5e-5f }))
+        assertFalse(SilenceGate.isQuiet(FloatArray(512).also { it[300] = -0.01f }))
+        assertTrue(SilenceGate.isQuiet(ShortArray(512) { (it % 7 - 3).toShort() }))
+        assertFalse(SilenceGate.isQuiet(ShortArray(512).also { it[10] = 40 }))
+    }
 }
