@@ -69,6 +69,7 @@ struct rv4a_context
     bool configured;
     uint32_t sampleRate;
     uint32_t channels;
+    audio_channel_mask_t channelMask;
     uint8_t outAccessMode;   /* write or accumulate */
     uint64_t blocks;         /* processed block counter, for log throttling */
 
@@ -112,6 +113,7 @@ struct rv4a_context
        written through by the others. */
     float *mixBuf;
     size_t mixFrames;
+    float stereoBuf[RV4A_BLOCK * 2];
 };
 
 /* A frame count larger than this is a corrupt descriptor rather than a real
@@ -191,6 +193,41 @@ static int32_t rv4a_process(effect_handle_t self, audio_buffer_t *in, audio_buff
        not 44.1 or 48 kHz (a USB DAC, most likely) is filtered at the right
        rate. */
     const bool accumulate = (c->outAccessMode == EFFECT_BUFFER_ACCESS_ACCUMULATE);
+    if (c->channels > 2)
+    {
+        /* The DSP is stereo. Apply it to front left/right (or index 0/1)
+           without downmixing or losing the other channels. Process bounded
+           chunks so this path needs no allocation on the audio thread. */
+        for (size_t offset = 0; offset < frames; offset += RV4A_BLOCK)
+        {
+            const size_t count = (frames - offset < RV4A_BLOCK) ? frames - offset : RV4A_BLOCK;
+            for (size_t i = 0; i < count; ++i)
+            {
+                const float *src = in->f32 + (offset + i) * c->channels;
+                c->stereoBuf[2 * i] = src[0];
+                c->stereoBuf[2 * i + 1] = src[1];
+            }
+            c->dsp.processFloatMultiplexd(&c->dsp, c->stereoBuf, c->stereoBuf, count);
+            for (size_t i = 0; i < count; ++i)
+            {
+                const float *src = in->f32 + (offset + i) * c->channels;
+                float *dst = out->f32 + (offset + i) * c->channels;
+                if (accumulate)
+                {
+                    dst[0] += c->stereoBuf[2 * i];
+                    dst[1] += c->stereoBuf[2 * i + 1];
+                    for (size_t ch = 2; ch < c->channels; ++ch) dst[ch] += src[ch];
+                }
+                else
+                {
+                    if (src != dst) memcpy(dst + 2, src + 2, (c->channels - 2) * sizeof(float));
+                    dst[0] = c->stereoBuf[2 * i];
+                    dst[1] = c->stereoBuf[2 * i + 1];
+                }
+            }
+        }
+        return 0;
+    }
     float *dst = out->f32;
     if (accumulate)
     {
@@ -494,8 +531,8 @@ static int32_t rv4a_command(effect_handle_t self, uint32_t cmdCode, uint32_t cmd
              cfg->outputCfg.samplingRate, cfg->outputCfg.format, cfg->outputCfg.channels,
              cfg->outputCfg.accessMode);
 
-        /* The engine works on planar float stereo. Anything else would be
-           misread as floats and produce noise, so refuse it loudly instead. */
+        /* The engine works on float stereo; multichannel layouts with a
+           leading left/right pair are adapted in rv4a_process. */
         if (cfg->inputCfg.format != AUDIO_FORMAT_PCM_FLOAT ||
             cfg->outputCfg.format != AUDIO_FORMAT_PCM_FLOAT)
         {
@@ -503,10 +540,19 @@ static int32_t rv4a_command(effect_handle_t self, uint32_t cmdCode, uint32_t cmd
                  cfg->inputCfg.format, cfg->outputCfg.format);
             return -EINVAL;
         }
-        if (cfg->inputCfg.channels != AUDIO_CHANNEL_OUT_STEREO ||
-            cfg->outputCfg.channels != AUDIO_CHANNEL_OUT_STEREO)
+        const audio_channel_mask_t mask = cfg->inputCfg.channels;
+        const uint32_t bits = audio_channel_mask_get_bits(mask);
+        const auto representation = audio_channel_mask_get_representation(mask);
+        const uint32_t channels = audio_channel_count_from_out_mask(mask);
+        if (mask != cfg->outputCfg.channels || (bits & 3u) != 3u ||
+            (representation != AUDIO_CHANNEL_REPRESENTATION_POSITION &&
+             representation != AUDIO_CHANNEL_REPRESENTATION_INDEX) ||
+            (representation == AUDIO_CHANNEL_REPRESENTATION_POSITION &&
+             (bits & ~(uint32_t)AUDIO_CHANNEL_OUT_ALL)) ||
+            (representation == AUDIO_CHANNEL_REPRESENTATION_INDEX && (bits & ~0xffffffu)) ||
+            channels < 2 || channels > 24)
         {
-            LOGE("SET_CONFIG: refusing non-stereo (in 0x%x out 0x%x)",
+            LOGE("SET_CONFIG: refusing incompatible channel layouts (in 0x%x out 0x%x)",
                  cfg->inputCfg.channels, cfg->outputCfg.channels);
             return -EINVAL;
         }
@@ -515,14 +561,16 @@ static int32_t rv4a_command(effect_handle_t self, uint32_t cmdCode, uint32_t cmd
            one (48000 % rate) and builds a resampler from the ratio: 0 divided
            by zero and crashed the audio server, and a rate in the billions
            overflowed. Real streams are between 8 and 768 kHz. */
-        if (cfg->inputCfg.samplingRate < 8000 || cfg->inputCfg.samplingRate > 768000)
+        if (cfg->inputCfg.samplingRate < 8000 || cfg->inputCfg.samplingRate > 768000 ||
+            cfg->inputCfg.samplingRate != cfg->outputCfg.samplingRate)
         {
             LOGE("SET_CONFIG: refusing sample rate %u", cfg->inputCfg.samplingRate);
             return -EINVAL;
         }
 
         c->sampleRate = cfg->inputCfg.samplingRate;
-        c->channels = 2;
+        c->channels = channels;
+        c->channelMask = mask;
         c->outAccessMode = cfg->outputCfg.accessMode;
 
         /* EffectCreate has already built the engine, at 48 kHz, and it lives
@@ -561,7 +609,8 @@ static int32_t rv4a_command(effect_handle_t self, uint32_t cmdCode, uint32_t cmd
         memset(reply, 0, sizeof(*reply));
         reply->inputCfg.samplingRate = reply->outputCfg.samplingRate =
             c->sampleRate ? c->sampleRate : 48000;
-        reply->inputCfg.channels = reply->outputCfg.channels = AUDIO_CHANNEL_OUT_STEREO;
+        reply->inputCfg.channels = reply->outputCfg.channels =
+            c->configured ? c->channelMask : AUDIO_CHANNEL_OUT_STEREO;
         reply->inputCfg.format = reply->outputCfg.format = AUDIO_FORMAT_PCM_FLOAT;
         reply->inputCfg.accessMode = EFFECT_BUFFER_ACCESS_READ;
         reply->outputCfg.accessMode = c->outAccessMode;

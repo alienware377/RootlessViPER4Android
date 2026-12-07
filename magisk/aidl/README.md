@@ -68,9 +68,24 @@ fmq/, compat/            libfmq and the platform headers the NDK lacks
   exported; libc++, the interface code and the legacy effect are private.
   Runtime dependencies: libbinder_ndk, liblog, libc, libm, libdl. 16 KB
   aligned. Strict linking. `check-elf.sh` enforces all of this.
-- **Never abort.** Configurations the engine cannot take (anything but
-  32-bit float stereo) are refused with `EX_ILLEGAL_ARGUMENT` before they reach
-  AOSP code that would abort, and the logging shim does not abort on fatal.
+- **Never abort.** Unsupported configurations are refused with
+  `EX_ILLEGAL_ARGUMENT` before they reach AOSP code that would abort, and the
+  logging shim does not abort on fatal. Float layouts with a front left/right
+  pair are supported, including 5.1 and 7.1: the stereo DSP processes that
+  pair and all other channels pass through unchanged. Index layouts use
+  channels 0 and 1. Input and output layouts and rates must match; the DSP's
+  internal resampler handles unusual stream rates, not conversion between two
+  different rates in the effect interface.
+
+### USB and direct playback
+
+The engine is a software insert, not a hardware-offload effect. A direct,
+offloaded, mmap, exclusive USB, or otherwise bypassing playback path may never
+send audio through it, regardless of the USB DAC's channel layout or sample
+rate. Advertising offload support would not make that audio available to the
+engine. Depending on the device, fast tracks can bypass a global software
+effect too. The module does not automatically modify audio policy or vendor
+properties, since a device-specific policy change can break other audio routes.
 
 Known limit: the plugin carries its own copy of the IEffect binder class. When
 audioserver hands an effect back to the factory's `destroyEffect`, the factory

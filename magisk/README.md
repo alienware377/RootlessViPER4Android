@@ -16,6 +16,17 @@ rebuilt delay, the retuned speaker optimisation. `JamesDspRemoteEngine` returns
 This module ships the fork's own engine instead, exposing the same effect
 descriptor the app looks up, so no app-side change is needed.
 
+## USB and multichannel playback
+
+For float multichannel streams that reach the effect, the stereo engine
+processes the front left/right pair (or index channels 0 and 1); the other
+channels pass through unchanged. Input and output layouts and rates must match.
+The engine can process unusual matching stream rates via its own resampler.
+
+Direct, exclusive, offloaded or fast streams may bypass a global software
+effect altogether. The module cannot force those streams through the effect and
+does not change audio policy or vendor properties automatically.
+
 ## Building
 
 Run `magisk/build-module.sh` from the repository root: it builds every ABI and
