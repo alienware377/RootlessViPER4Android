@@ -8,6 +8,8 @@ import me.timschneeberger.rootlessjamesdsp.R
 import me.timschneeberger.rootlessjamesdsp.globalfx.GlobalMode
 import me.timschneeberger.rootlessjamesdsp.utils.extensions.ContextExtensions.sendLocalBroadcast
 import me.timschneeberger.rootlessjamesdsp.utils.extensions.ContextExtensions.toast
+import me.timschneeberger.rootlessjamesdsp.utils.SdkCheck
+import me.timschneeberger.rootlessjamesdsp.utils.isRoot
 import me.timschneeberger.rootlessjamesdsp.utils.isRootless
 
 /** What the screens and the notification need to know about a recording, without loading the recorder. */
@@ -31,7 +33,8 @@ object RecordingMenu {
     /** Drops the entry where it cannot work, and names it for what a tap does now. */
     fun refresh(menu: Menu) {
         val item = menu.findItem(R.id.action_record_processed) ?: return
-        if (!isRootless()) {
+        // The rooted app records through screen capture, which starts at Android 10
+        if (!isRootless() && !(isRoot() && SdkCheck.isQ)) {
             menu.removeItem(item.itemId)
             return
         }

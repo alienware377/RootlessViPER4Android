@@ -118,7 +118,7 @@ object ServiceNotificationHelper: KoinComponent {
         return RepostGate.Content(
             title = context.getString(
                 when {
-                    RecordingState.isActive -> R.string.notification_recording_title
+                    isRootless() && RecordingState.isActive -> R.string.notification_recording_title
                     enabled -> R.string.notification_processing_title
                     else -> R.string.notification_processing_disabled_title
                 }
