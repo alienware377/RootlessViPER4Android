@@ -407,8 +407,22 @@ R="$T/d1"; mkdir -p "$R/data/adb/metamodule" "$R/system"
 ln -s ../vendor "$R/system/vendor"
 KSU=true KSU_VER=v3.0.1 BINDER_V=2 install_case overlay "$R" "$T/d1.props"; rc=$?
 B="$MP"
-[ $rc = 0 ] && [ -f "$B/vendor/lib64/soundfx/librv4a_aidl_v2.so" ] && [ ! -e "$B/system/vendor" ]
-ok "KernelSU 3: installer stages the library in top-level vendor" $?
+# meta-overlayfs only relocates a module that has a system/ directory, so the
+# top-level vendor tree must be mirrored under system/ for the manager to
+# mount it at all (otherwise the install is silently inert).
+[ $rc = 0 ] && [ -f "$B/vendor/lib64/soundfx/librv4a_aidl_v2.so" ] &&
+  [ "$(readlink "$B/system/vendor")" = ../vendor ]
+ok "KernelSU 3 with a metamodule: vendor tree mirrored under system/" $?
+# KernelSU 2 mounts the module's own trees itself, and needs no metamodule
+# (KernelSU 3+ without one is refused by the installer, tested elsewhere).
+rm -rf "$R/data/adb/metamodule"
+KSU=true KSU_VER=v2.1.0 BINDER_V=2 install_case overlaynometa "$R" "$T/d1.props"; rc=$?
+[ $rc = 0 ] && [ -f "$MP/vendor/lib64/soundfx/librv4a_aidl_v2.so" ] && [ ! -e "$MP/system" ]
+ok "no metamodule: installer stages top-level vendor only" $?
+mkdir -p "$R/data/adb/metamodule"
+rm -rf "$MP/system" "$MP/vendor" "$MP/configs" "$MP/install.prop"
+KSU=true KSU_VER=v3.0.1 BINDER_V=2 install_case overlay "$R" "$T/d1.props"; rc=$?
+B="$MP"
 mkdir -p "$R/vendor/lib64/soundfx"
 cp "$B/vendor/lib64/soundfx/librv4a_aidl_v2.so" "$R/vendor/lib64/soundfx/"
 rm -f "$T/mounts"

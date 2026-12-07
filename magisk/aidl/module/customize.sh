@@ -245,6 +245,23 @@ LIBDIR="$MODPATH/${LIB_MODULE_PATH%/*}"
 mkdir -p "$LIBDIR"
 cp "$MODPATH/libs/$ABI/$LIB" "$LIBDIR/$LIB" || refuse "Could not stage $LIB."
 rm -rf "$MODPATH/libs"
+# A metamodule (meta-overlayfs and the ones modelled on it) only relocates a
+# module whose files sit under a system/ tree: metainstall.sh checks for
+# $MODPATH/system and otherwise leaves the module where it is, while the
+# manager mounts nothing but the metamodule's image. A library staged only in
+# top-level vendor/ is then never mounted, and this module would install
+# cleanly and report "the root manager did not mount the library". Mirror the
+# staged partition tree into system/ with the same symlink the device uses
+# (/system/vendor -> ../vendor), so the metamodule carries it into the image.
+if rv4a_metamodule; then
+  case "$LIB_MODULE_PATH" in
+    vendor/*)
+      mkdir -p "$MODPATH/system"
+      [ -e "$MODPATH/system/vendor" ] || [ -L "$MODPATH/system/vendor" ] ||
+        ln -s ../vendor "$MODPATH/system/vendor"
+      ;;
+  esac
+fi
 for PART in system vendor odm product system_ext oem; do
   [ ! -d "$MODPATH/$PART" ] || set_perm_recursive "$MODPATH/$PART" 0 0 0755 0644
 done
