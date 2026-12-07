@@ -201,7 +201,8 @@ static void leakCase(const char *label, const char *path, int mode, int advLen, 
 	for (int r = -1; r < rounds; r++)
 	{
 		if (r == 0) { b0 = liveBlocks; y0 = liveBytes; }
-		int adv[6] = {-80, -100, 0, 0, 0, 0};
+		// Room for the longest list a case passes (7), not just the valid 6
+		int adv[8] = {-80, -100, 0, 0, 0, 0, 0, 0};
 		int info[4] = {0};
 		jfloatArray out = call(path, mode, adv, advLen, info);
 		if (r == 0 && dump && out)

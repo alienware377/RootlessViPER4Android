@@ -65,7 +65,7 @@ xprcmp (const xpr *pa, const xpr *pb)
 	return -m;
       else
 	{
-	  for (e = 0; *(++p) == *(++q) && e < XDIM; ++e);
+	  for (e = 0; e < XDIM && *(++p) == *(++q); ++e); /* bound first: equal numbers read one past the end */
 	  if (e < XDIM)
 	    return (*p > *q ? m : -m);
 	  else

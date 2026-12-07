@@ -40,7 +40,13 @@ if [ -n "${SANITIZE:-}" ]; then
     export ASAN_OPTIONS="detect_leaks=0:abort_on_error=0:halt_on_error=1"
     export UBSAN_OPTIONS="print_stacktrace=1:suppressions=$PWD/tools/ubsan.supp"
 fi
-SHIM="-I tools/hostshim"
+# JNI headers for the harnesses that compile the JNI glue (irleak). The NDK's
+# jni.h is not on a Linux host; a JDK's is, as on the GitHub runners.
+JNIINC=""
+for d in ${JAVA_HOME:-} ${JAVA_HOME_17_X64:-} /usr/lib/jvm/*; do
+    if [ -f "$d/include/jni.h" ]; then JNIINC="-I $d/include -I $d/include/linux"; break; fi
+done
+SHIM="-I tools/hostshim $JNIINC"
 COMMONC="-Wno-error=implicit-function-declaration -Wno-error=incompatible-function-pointer-types -Wno-error=implicit-int -Wno-error=int-conversion"
 TIMEOUT=${TIMEOUT:-300}
 mkdir -p $OUT/objs
@@ -52,8 +58,22 @@ ENGINE=$OUT/libengine.a
 if [ ! -f $ENGINE ] || [ -n "$(find $J \( -name '*.c' -o -name '*.cpp' -o -name '*.h' \) -newer $ENGINE | head -1)" ]; then
     echo "== building engine archive"
     rm -f $OUT/objs/*.o
-    find $J -name '*.c' | xargs -P "${JOBS:-$(nproc)}" -I{} sh -c \
-        'o=$(echo "{}" | sed "s|/|_|g; s|\.c$|.o|"); clang -O2 -w -ffp-contract=off -fPIC -std=gnu11 '"$SAN $SANC $COMMONC $SHIM"' -I '"$J"' -c "{}" -o '"$OUT"'/objs/$o' \
+    # The EEL2 interpreter (Liveprog) calls its builtins through one generic
+    # function pointer type, measures code size by offsetting a null output
+    # pointer, packs filter state four bytes into its float memory, and turns
+    # script numbers into indexes with a plain cast (ARM saturates out of range
+    # values, which the out-of-range handling relies on). All four are how the
+    # upstream design works and run fine on the phone, so under the sanitizers
+    # those checks are left out for eel2 only.
+    EELSAN=""
+    [ -n "$SAN" ] && EELSAN="-fno-sanitize=function,pointer-overflow,alignment,float-cast-overflow"
+    build_c() {
+        xargs -P "${JOBS:-$(nproc)}" -I{} sh -c \
+            'o=$(echo "{}" | sed "s|/|_|g; s|\.c$|.o|"); clang -O2 -w -ffp-contract=off -fPIC -std=gnu11 '"$SAN $1 $SANC $COMMONC $SHIM"' -I '"$J"' -c "{}" -o '"$OUT"'/objs/$o'
+    }
+    find $J -name '*.c' -not -path '*/Effects/eel2/*' | build_c "" \
+        || { echo "engine build failed"; exit 1; }
+    find $J/Effects/eel2 -name '*.c' | build_c "$EELSAN" \
         || { echo "engine build failed"; exit 1; }
     # The engine's one C++ file (the Signalsmith shim) needs the vendored
     # header-only library from third_party.
@@ -141,6 +161,9 @@ for n in "${names[@]}"; do
     src=$(ls tools/${n}_harness.c tools/${n}_harness.cpp 2>/dev/null | head -1)
     [ -z "$src" ] && { echo "?? no harness $n"; continue; }
     case $DEVICE_ONLY in *" $n "*) skipped+=("$n"); echo "-- $n: device only, skipped"; continue ;; esac
+    if [ -z "$JNIINC" ] && grep -q 'JdspImpResToolbox.c' "$src"; then
+        skipped+=("$n"); echo "-- $n: no JNI headers on this host (install a JDK), skipped"; continue
+    fi
     log=$OUT/$n.log
     recipe $n > $OUT/$n.build.log 2>&1; rc=$?
     if [ $rc -ne 2 ]; then
@@ -162,12 +185,16 @@ for n in "${names[@]}"; do
             *)     line="clang -O2 -w -ffp-contract=off -I $J $src <engine objects> -lm" ;;
         esac
     fi
-    # NDK clang -> host clang; drop -o target; engine objects -> archive
+    # NDK clang -> host clang; drop -o target; engine objects -> archive.
+    # Unresolved symbols left as null PLT slots load on Android but not with
+    # glibc ("unexpected PLT reloc type 0x00"), so on the host the engine
+    # archive resolves them instead.
     cmd=$(echo "$line" | sed -E \
         -e 's#\$NDK/[a-z0-9_]+-linux-android[0-9]*-clang\+\+#clang++#' \
         -e 's#\$NDK/[a-z0-9_]+-linux-android[0-9]*-clang#clang#' \
         -e 's#-static-libstdc\+\+##' \
         -e 's#-llog##g' \
+        -e 's#-Wl,--unresolved-symbols=ignore-all#<engine objects>#' \
         -e 's#-o [^ ]+##' \
         -e 's#<engine objects>#'"$ENGINE"'#')
     # A harness that brings tools/lockstub.c and the whole engine gets the
