@@ -41,6 +41,10 @@
     <string name="record_failed_write">The recording stopped because the file could not be written.</string>
     <string name="record_needs_processing">Turn on audio processing to record it.</string>
     <string name="record_unavailable_global">Recording is not available in global mode.</string>
+    <string name="record_root_needs_microphone">Recording needs the audio recording permission. It is only used to take the sound that is playing, never the microphone.</string>
+    <string name="record_root_silent_hint">No sound has come in for a few seconds, although something is playing. Some apps, such as Spotify, do not let their sound be recorded this way, so the file may stay silent.</string>
+    <string name="record_root_capture_lost">The recording stopped because the sound could not be captured any more.</string>
+    <string name="notification_recording_root_text">Saving the sound with your effects on.</string>
 
     <!-- Permission request notifications -->
     <string name="notification_request_permission_title">User action is required to launch RootlessViPER4Android</string>

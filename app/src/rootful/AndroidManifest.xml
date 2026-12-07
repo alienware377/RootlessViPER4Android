@@ -7,5 +7,11 @@
 
     <application
         tools:node="merge">
+        <!-- Only exists while "Record processed audio" is writing a file. -->
+        <service
+            android:name=".service.RootRecordingService"
+            android:enabled="true"
+            android:exported="false"
+            android:foregroundServiceType="mediaProjection" />
     </application>
 </manifest>
