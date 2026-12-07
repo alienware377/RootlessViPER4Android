@@ -36,7 +36,12 @@ import java.util.concurrent.RejectedExecutionException
  * fixes their header from the file length and publishes them.
  */
 @RequiresApi(Build.VERSION_CODES.Q)
-class ProcessedRecording(context: Context, private val onChanged: () -> Unit) {
+class ProcessedRecording(
+    context: Context,
+    /** A start that was asked for did not happen; the owner may have something to tear down. */
+    private val onStartFailed: () -> Unit = {},
+    private val onChanged: () -> Unit,
+) {
     private enum class Reason { USER, FORMAT, SERVICE }
 
     private class Active(val recorder: WavRecorder, val uri: Uri, val sampleRate: Int)
@@ -113,6 +118,7 @@ class ProcessedRecording(context: Context, private val onChanged: () -> Unit) {
         val rate = sampleRate
         if (closed || rate <= 0) {
             say(R.string.record_needs_processing)
+            onStartFailed()
             return
         }
         if (synchronized(lock) { active != null }) return
@@ -151,6 +157,7 @@ class ProcessedRecording(context: Context, private val onChanged: () -> Unit) {
                 recorder.finish()
                 pending.discard(uri)
                 if (!closed && rate != sampleRate) say(R.string.record_failed_start)
+                onStartFailed()
                 return
             }
             Timber.i("Recording processed audio to $uri at $rate Hz")
@@ -161,6 +168,7 @@ class ProcessedRecording(context: Context, private val onChanged: () -> Unit) {
             Timber.e(e, "Could not start recording")
             uri?.let { pending.discard(it) }
             say(R.string.record_failed_start)
+            onStartFailed()
         }
     }
 

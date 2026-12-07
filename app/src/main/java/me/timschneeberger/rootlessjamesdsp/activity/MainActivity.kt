@@ -57,8 +57,10 @@ import me.timschneeberger.rootlessjamesdsp.preference.FileLibraryPreference
 import me.timschneeberger.rootlessjamesdsp.recording.PendingRecordings
 import me.timschneeberger.rootlessjamesdsp.recording.RecordingMenu
 import me.timschneeberger.rootlessjamesdsp.recording.RecordingState
+import me.timschneeberger.rootlessjamesdsp.recording.RootRecordingFlow
 import me.timschneeberger.rootlessjamesdsp.service.BaseAudioProcessorService
 import me.timschneeberger.rootlessjamesdsp.service.RootAudioProcessorService
+import me.timschneeberger.rootlessjamesdsp.service.RootRecordingService
 import me.timschneeberger.rootlessjamesdsp.service.RootlessAudioProcessorService
 import me.timschneeberger.rootlessjamesdsp.globalfx.GlobalPower
 import me.timschneeberger.rootlessjamesdsp.utils.Constants
@@ -106,6 +108,8 @@ class MainActivity : BaseActivity() {
     /* Root version */
     private var hasLoadFailed = false
     private lateinit var runtimePermissionLauncher: ActivityResultLauncher<Array<String>>
+    private lateinit var recordPermissionLauncher: ActivityResultLauncher<String>
+    private lateinit var recordCaptureLauncher: ActivityResultLauncher<Intent>
 
     private var processorService: BaseAudioProcessorService? = null
     private var processorServiceBound: Boolean = false
@@ -210,7 +214,10 @@ class MainActivity : BaseActivity() {
                     true
                 }
                 R.id.action_record_processed -> {
-                    RecordingMenu.onClick(this, SdkCheck.isQ && processorService is RootlessAudioProcessorService)
+                    if (SdkCheck.isQ && isRoot())
+                        onRootRecordClicked()
+                    else
+                        RecordingMenu.onClick(this, SdkCheck.isQ && processorService is RootlessAudioProcessorService)
                     true
                 }
                 R.id.action_revert -> {
@@ -565,6 +572,29 @@ class MainActivity : BaseActivity() {
             }
         }
 
+        // Root: recording the processed sound takes the audio recording permission and the
+        // screen capture consent, asked for when the user starts a recording
+        if (SdkCheck.isQ && isRoot()) {
+            recordPermissionLauncher = registerForActivityResult(
+                ActivityResultContracts.RequestPermission()
+            ) { granted ->
+                if (granted) askRecordingCapture()
+                else toast(getString(R.string.record_root_needs_microphone))
+            }
+            recordCaptureLauncher = registerForActivityResult(
+                ActivityResultContracts.StartActivityForResult()
+            ) { result ->
+                val data = result.data
+                if (result.resultCode == RESULT_OK && data != null) {
+                    try { RootRecordingService.start(this, data) }
+                    catch (ex: Exception) {
+                        Timber.e(ex, "Could not start the recording service")
+                        toast(getString(R.string.record_failed_start))
+                    }
+                }
+            }
+        }
+
         // Rootless: request capture permission instantly, if redirected from onboarding
         if (SdkCheck.isQ && isRootless()) {
             if (intent.getBooleanExtra(EXTRA_FORCE_SHOW_CAPTURE_PROMPT, false)) {
@@ -769,6 +799,32 @@ class MainActivity : BaseActivity() {
                 dialog.dismiss()
             }
             .show()
+    }
+
+    /** The rooted app's "Record processed audio": ask for what is missing, then start the service. */
+    @RequiresApi(Build.VERSION_CODES.Q)
+    private fun onRootRecordClicked() {
+        val engine = JamesDspRemoteEngine.isPluginInstalled()
+        val processing = prefsApp.get<Boolean>(R.string.key_powered_on) &&
+                (engine == JamesDspRemoteEngine.PluginState.Available || engine == JamesDspRemoteEngine.PluginState.Outdated)
+        when (RootRecordingFlow.next(RecordingState.isActive, RootRecordingService.running, processing, hasRecordPermission())) {
+            RootRecordingFlow.Step.STOP -> sendLocalBroadcast(Intent(RecordingState.ACTION_REQUEST_STOP))
+            RootRecordingFlow.Step.WAIT -> {}
+            RootRecordingFlow.Step.NEEDS_PROCESSING -> toast(getString(R.string.record_needs_processing))
+            RootRecordingFlow.Step.ASK_MICROPHONE -> recordPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+            RootRecordingFlow.Step.ASK_PROJECTION -> askRecordingCapture()
+        }
+    }
+
+    @RequiresApi(Build.VERSION_CODES.Q)
+    private fun askRecordingCapture() {
+        try {
+            recordCaptureLauncher.launch(mediaProjectionManager.createScreenCaptureIntent())
+        }
+        catch (ex: ActivityNotFoundException) {
+            toast(getString(R.string.error_projection_api_missing))
+            Timber.e(ex)
+        }
     }
 
     private fun showLibraryLoadError() {

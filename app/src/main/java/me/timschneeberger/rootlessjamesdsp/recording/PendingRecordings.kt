@@ -7,6 +7,7 @@ import android.os.Build
 import android.os.ParcelFileDescriptor
 import android.provider.MediaStore
 import androidx.annotation.RequiresApi
+import me.timschneeberger.rootlessjamesdsp.utils.isRoot
 import me.timschneeberger.rootlessjamesdsp.utils.isRootless
 import timber.log.Timber
 import java.io.FileNotFoundException
@@ -157,7 +158,7 @@ class PendingRecordings(context: Context) {
          * even if processing is not switched on again soon.
          */
         fun recoverInBackground(context: Context) {
-            if (!isRootless() || Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return
+            if ((!isRootless() && !isRoot()) || Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return
             if (!sweep.needed) return
             val app = context.applicationContext
             Thread({
