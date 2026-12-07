@@ -4,8 +4,9 @@
 # On phones whose audio effects run behind the AIDL effect HAL, the vendor's
 # effect factory reads audio_effects_config.xml and loads every library
 # listed in it. This module adds one library, and two lines to copies of the
-# config files the factory may read. It does not replace or restart any
-# service, add SELinux policy or patch any system library.
+# config files the factory may read. Live activation asks init to restart the
+# owning audio service, with rollback on failure. No SELinux policy or system
+# library is patched.
 #
 # It refuses to install whenever anything does not match what it was built
 # and tested for, because the library is loaded inside the audio HAL itself:
@@ -47,14 +48,12 @@ case "$ARCH" in
 esac
 
 # --- 0. root that loads after boot ------------------------------------------
-LATE=0
 if rv4a_late_load; then
-  LATE=1
-  ui_print "- Root loads after boot here (late-load or a temporary root)."
-  ui_print "  The audio system read its effect list before that, so once"
-  ui_print "  the module is mounted it restarts the audio system once to"
-  ui_print "  read it again. Sound stops for a moment when that happens,"
-  ui_print "  and it happens again each time root is loaded."
+  ui_print "- Audio is already running. Activation is checked again when"
+  ui_print "  the module is mounted, rather than decided by the installer."
+  ui_print "  Live activation asks init to restart audio once if needed."
+  ui_print "  This briefly interrupts all sound, including calls and alarms."
+  ui_print "  Failed activation removes our config entries before recovery."
 fi
 if [ "$ROOT_IMPL" = KernelSU ] && ! rv4a_metamodule; then
   if [ "$(rv4a_ksu_major)" -ge 3 ]; then
@@ -282,19 +281,21 @@ ui_print "- Installed $LIB"
   echo "root=$ROOT_IMPL $ROOT_VER"
   echo "installed=$(date 2>/dev/null)"
 } > "$MODPATH/install.prop"
-if [ "$LATE" = 1 ]; then touch "$MODPATH/.late_load"; else rm -f "$MODPATH/.late_load"; fi
+# Old builds used an install-time marker. Activation is decided at runtime.
+rm -f "$MODPATH/.late_load" "$MODPATH/.early_boot" "$MODPATH/.boot_incomplete" "$MODPATH/.boot_strikes"
 
 # A self-disable from an earlier test build would otherwise survive the
 # upgrade and leave this one switched off.
 rm -f "$RV4A_ROOT/data/adb/modules/$RV4A_MODID/disable"
 
 ui_print " "
-if [ "$LATE" = 1 ]; then
-  ui_print "- Done. Reboot and load root again as usual, then open"
-  ui_print "  RootfulViPER4Android."
-else
-  ui_print "- Done. Reboot, then open RootfulViPER4Android."
-fi
+ui_print "- Done. With root available at boot, reboot, then open the app."
+ui_print "  With late/temporary root, activate the module and mount its"
+ui_print "  library through your manager; no reboot is needed for audio"
+ui_print "  activation. If root does not run module hooks, run as root:"
+ui_print "    sh /data/adb/modules/$RV4A_MODID/service.sh"
+ui_print "  Do not run it from modules_update. A root without library"
+ui_print "  mounting support leaves the module inactive."
 ui_print " "
 ui_print "  The module switches itself off if the audio system"
 ui_print "  restarts three times within three minutes, or after two"

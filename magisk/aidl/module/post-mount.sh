@@ -1,7 +1,8 @@
 #!/system/bin/sh
 # KernelSU and APatch: runs once the manager has mounted the module's files,
-# still before the audio HAL starts. Mounts our config copies on top, so that
-# they can be taken away again without a reboot (see rv4a_mount_stage).
+# normally before the audio HAL starts (not guaranteed for late root). Mounts
+# our config copies on top so they can be taken away again without a reboot
+# (see rv4a_mount_stage).
 
 MODDIR=${0%/*}
 [ -n "$MODDIR" ] && [ -d "$MODDIR" ] || exit 0

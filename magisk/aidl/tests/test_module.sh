@@ -23,6 +23,9 @@ expect() { [ "$2" = "$3" ]; ok "$1 (got '$2')" $?; }
 run() { $SH -c ". '$MOD/common/aidl_common.sh'; $1"; }   # one function call in the shell under test
 CR="$(printf '\r')"
 export CLOCK="$T/clock"; echo 1000 > "$CLOCK"
+# Explicit fixture identities: unknown root must no longer mean Magisk.
+export MAGISK_VER_CODE=30000 RV4A_PROPS="$T/empty.props"
+: > "$RV4A_PROPS"
 
 # ---------------------------------------------------------------- fixtures
 mkcfg() {  # mkcfg <file> [crlf|mixed] [nofinal]
@@ -110,6 +113,8 @@ L="$T/leftover"; mkdir -p "$L/data/adb/ksu" "$L/data/adb/magisk"
 expect "Magisk with a leftover KernelSU folder is Magisk" "$(KSU= RV4A_ROOT=$L run rv4a_root_impl)" Magisk
 expect "KSU=false does not count" "$(KSU=false RV4A_ROOT=$L run rv4a_root_impl)" Magisk
 expect "KernelSU's variable beats a leftover Magisk folder" "$(KSU=true RV4A_ROOT=$L run rv4a_root_impl)" KernelSU
+expect "an unknown root is not silently treated as Magisk" \
+  "$(MAGISK_VER_CODE= KSU= APATCH= RV4A_ROOT=$T/unknown run rv4a_root_impl)" unknown
 R="$T/v5"; mkvintf "$R/vendor/etc/vintf/manifest.xml" 2 hidl
 expect "only an HIDL declaration gives no answer" "$(RV4A_ROOT=$R run rv4a_vintf_effect_version)" ""
 expect "binder answer wins over the manifest" "$(run 'rv4a_choose_version 2 2 4')" "2 binder"
@@ -126,6 +131,10 @@ expect "reply split over lines with offsets" "$($SH -c ". '$MOD/common/aidl_comm
 expect "spaced error reply still gives no answer" "$($SH -c ". '$MOD/common/aidl_common.sh'; service() { echo 'Result: Parcel( fffffffc 00000000 ...)'; }; rv4a_binder_version")" ""
 expect "no reply at all" "$($SH -c ". '$MOD/common/aidl_common.sh'; service() { :; }; rv4a_binder_version")" ""
 expect "a missing factory is not 'found'" "$(NO_FACTORY=1 $SH -c ". '$MOD/common/aidl_common.sh'; . '$STUB'; rv4a_service_registered x && echo yes || echo no")" no
+expect "a cached version reply does not mask a failed descriptor query" \
+  "$(BINDER_V=2 QUERY_FAIL_AFTER=0 $SH -c ". '$MOD/common/aidl_common.sh'; . '$STUB'; rv4a_factory_responsive && echo yes || echo no")" no
+expect "missing nsenter never falls back to mounting in a private namespace" \
+  "$(RV4A_PROPS= run 'readlink() { echo "$1"; }; action() { echo unsafe; }; PATH=/nonexistent; rv4a_in_init action 2>/dev/null && echo unsafe || echo safe')" safe
 
 # ---------------------------------------------------------------- config choice
 echo; echo "[2] which configs the factory may read"
@@ -290,8 +299,8 @@ refused "no version from anywhere is refused" noversion "$R" "$T/d1.props" "Coul
 NO_FACTORY=1 HIDL=1 refused "an HIDL phone is sent to the normal module" hidl "$T/d1" "$T/d1.props" "older (HIDL)"
 NO_FACTORY=1 refused "no effect HAL at all is refused" nohal "$T/d1" "$T/d1.props" "No audio effect HAL"
 KSU=true KSU_LATE_LOAD=1 BINDER_V=2 install_case late "$T/d1" "$T/d1.props"; rc=$?
-[ $rc = 0 ] && [ -f "$MP/.late_load" ] && grep -q "Root loads after boot" "$T/install-late.log"
-ok "late-load root installs, marked for a restart once mounted" $?
+  [ $rc = 0 ] && [ ! -f "$MP/.late_load" ] && grep -q "Audio is already running" "$T/install-late.log"
+ok "late-load root installs without relying on a persistent marker" $?
 BINDER_V=2 install_case notlate "$T/d1" "$T/d1.props"; [ ! -f "$MP/.late_load" ]; ok "root at boot leaves no late-load marker" $?
 KSU=true KSU_VER=v3.0.1 BINDER_V=2 refused "KernelSU 3 without a metamodule is refused" ksu3 "$T/d1" "$T/d1.props" "metamodule"
 mkdir -p "$T/d1/data/adb/metamodule"
@@ -402,7 +411,9 @@ ok "created config quarantine uses its recorded module path" $?
 echo; echo "[5] boot watchdog, drift checks and mounting"
 R="$T/d1"; props "$T/b.props" nothing/metroid:15/AP3A/1:user/release-keys tuna
 fresh() { mkfactory "$R" /vendor/bin/hw/audiohalservice.qti 2; BINDER_V=2 install_case boot "$R" "$T/b.props" >/dev/null; B="$MP"; CF="$B/configs"; }
-boot() { ( export RV4A_ROOT="$R" RV4A_PROPS="$T/b.props" RV4A_PROC="$R/proc" KSU="${KSU:-}" MOUNTS="$T/mounts"
+boot() { mkdir -p "$R/proc/sys/kernel/random"
+         n="$(cat "$R/proc/sys/kernel/random/boot_id" 2>/dev/null)"; echo $(( ${n:-0} + 1 )) > "$R/proc/sys/kernel/random/boot_id"
+         ( export RV4A_ROOT="$R" RV4A_PROPS="$T/b.props" RV4A_PROC="$R/proc" KSU="${KSU:-}" MOUNTS="$T/mounts" NO_FACTORY=1
            $SH -c ". '$MOD/common/aidl_common.sh'; . '$STUB'; rv4a_boot_check '$B'; rv4a_mount_stage '$B' post-fs-data" ); }
 postmount() { ( export RV4A_ROOT="$R" RV4A_PROPS="$T/b.props" RV4A_PROC="$R/proc" KSU="${KSU:-}" MOUNTS="$T/mounts"
            $SH -c ". '$MOD/common/aidl_common.sh'; . '$STUB'; rv4a_mount_stage '$B' post-mount" ); }
@@ -438,6 +449,19 @@ fresh; cp "$R/vendor/etc/audio/sku_tuna/audio_effects_config.xml" "$T/keep.xml"
 sed -i "s|bassboost\"|bassboost2\"|" "$R/vendor/etc/audio/sku_tuna/audio_effects_config.xml"; boot
 [ -d "$B/configs.rejected" ] && grep -q "differs" "$B/boot.log"; ok "a stock config changed: configs set aside" $?
 cp "$T/keep.xml" "$R/vendor/etc/audio/sku_tuna/audio_effects_config.xml"
+fresh; boot
+RV4A_ROOT=$R RV4A_PROPS=$T/b.props RV4A_PROC=$R/proc NO_FACTORY=1 \
+  $SH -c ". '$MOD/common/aidl_common.sh'; . '$STUB'; rv4a_boot_check '$B'"
+[ ! -f "$B/.boot_strikes" ] && [ ! -f "$B/disable" ]; ok "repeated hooks in the same kernel boot do not add strikes" $?
+echo 1 > "$B/.boot_strikes"
+cp "$T/b.props" "$T/late.props"; echo sys.boot_completed=1 >> "$T/late.props"
+RV4A_ROOT=$R RV4A_PROPS=$T/late.props RV4A_PROC=$R/proc \
+  $SH -c ". '$MOD/common/aidl_common.sh'; . '$STUB'; rv4a_boot_check '$B'; rv4a_boot_check '$B'"
+[ ! -f "$B/.boot_incomplete" ] && [ ! -f "$B/.boot_strikes" ] && [ ! -f "$B/disable" ]
+ok "late root sessions clear stale boot strikes instead of disabling the module" $?
+MAGISK_VER_CODE= RV4A_ROOT=$R RV4A_PROPS=$T/b.props RV4A_PROC=$R/proc NO_FACTORY=1 \
+  $SH -c ". '$MOD/common/aidl_common.sh'; . '$STUB'; rv4a_boot_check '$B'"
+[ ! -f "$B/.boot_incomplete" ]; ok "unknown temporary root before boot completion does not arm the boot watchdog" $?
 fresh; printf '<!-- extra -->\n' >> "$CF/vendor/etc/audio_effects_config.xml"; boot
 [ -d "$B/configs.rejected" ] && grep -q "failed validation" "$B/boot.log"; ok "a damaged config copy: configs set aside" $?
 fresh; rm -f "$B/system/vendor/lib64/soundfx/librv4a_aidl_v2.so"; boot
@@ -464,7 +488,10 @@ rm -rf "$OLDM" "$PX/vendor/etc/audio_effects_config.xml"
 
 echo; echo "[6] the watch from late_start on (service.sh)"
 svc_case() {  # svc_case <factory pids> <audioserver pids>: service check on a fresh install
+  echo 1000 > "$CLOCK"
   fresh; boot >/dev/null
+  mkdir -p "$R/vendor/lib64/soundfx"
+  cp "$B/system/vendor/lib64/soundfx/librv4a_aidl_v2.so" "$R/vendor/lib64/soundfx/"
   PR="$R/proc"
   first="${FIRST_LOADED:-}"
   for h in $1; do
@@ -473,7 +500,8 @@ svc_case() {  # svc_case <factory pids> <audioserver pids>: service check on a f
       "${NDKV:-2}" "${first:-${LOADED:-librv4a_aidl_v2.so}}" > "$PR/$h/maps"
     first=""
   done
-  if [ -n "${LATE:-}" ]; then touch "$B/.late_load"; else rm -f "$B/.late_load"; fi
+  # No installer marker: model activation in a root session without early hooks.
+  [ -z "${LATE:-}" ] || rm -f "$B/.early_boot"
   rm -f "$T/kills"
   : > "$PR/1/mountinfo"
   for c in /vendor/etc/audio/sku_tuna/audio_effects_config.xml /vendor/etc/audio_effects_config.xml; do
@@ -481,13 +509,19 @@ svc_case() {  # svc_case <factory pids> <audioserver pids>: service check on a f
     cp "$R$c" "$T/stock.$(basename "$(dirname "$c")")"
     [ -n "${HIDDEN:-}" ] || cp "$CF$c" "$R$c"   # what the factory sees through our mount
   done
+  if [ -n "${SERVICE_ONLY:-}" ]; then
+    rm -f "$B/.early_boot" "$T/mounts"
+    : > "$PR/1/mountinfo"
+  fi
   printf '%s\n' $1 > "$T/seq_host"; printf '%s\n' $2 > "$T/seq_as"
   rm -f "$T/notify" "$T/umount"
   grep -v boot_completed "$T/b.props" > "$T/s.props"
   [ -n "${NOBOOT:-}" ] || printf 'sys.boot_completed=1\n' >> "$T/s.props"
   ( export RV4A_ROOT="$R" RV4A_PROPS="$T/s.props" RV4A_PROC="$PR" RV4A_MONITOR_LIMIT=40 \
            SEQ_HOST="$T/seq_host" SEQ_AS="$T/seq_as" NOTIFY="$T/notify" UMOUNT="$T/umount" KILLS="$T/kills" \
-           NO_FACTORY="${SVC_NO_FACTORY:-}" BINDER_V="${BINDER_V:-}"
+            NO_FACTORY="${SVC_NO_FACTORY:-}" BINDER_V="${BINDER_V-${NDKV:-2}}" NO_INIT_OWNER="${NO_INIT_OWNER:-}" RESTART_FAIL="${RESTART_FAIL:-}" \
+            BINDER_FAIL_AFTER="${BINDER_FAIL_AFTER:-}" UNMOUNT_FAIL="${UNMOUNT_FAIL:-}" \
+            MOUNTS="$T/mounts" ROOT_END_AFTER="${ROOT_END_AFTER:-}" QUERY_FAIL_AFTER="${QUERY_FAIL_AFTER:-}"
     $SH -c ". '$MOD/common/aidl_common.sh'; . '$STUB'; rv4a_service_check '$B'" ) >/dev/null 2>&1
   for c in /vendor/etc/audio/sku_tuna/audio_effects_config.xml /vendor/etc/audio_effects_config.xml; do
     cp "$T/stock.$(basename "$(dirname "$c")")" "$R$c"
@@ -497,8 +531,8 @@ BINDER_V=2 svc_case "100" "200"
 [ ! -f "$B/.boot_incomplete" ] && [ -d "$CF" ] && grep -q "running" "$B/status"; ok "healthy: marker cleared, status says running" $?
 grep -q "loaded: yes" "$B/boot.log" && grep -q "binder V2" "$B/boot.log"; ok "it sees our library and the factory's version" $?
 [ -s "$B/logcat.boot.txt" ]; ok "a filtered logcat is kept after boot" $?
-LOADED=libother.so svc_case "100" "200"
-grep -q "did not load" "$B/status" && [ -d "$CF" ]; ok "library not loaded: reported, nothing switched off" $?
+LATE=1 NO_INIT_OWNER=1 LOADED=libother.so svc_case "100" "200"
+grep -q "init service ownership" "$B/status" && [ -d "$CF" ]; ok "no init owner: no unsafe PID restart" $?
 HIDDEN=1 LOADED=libother.so svc_case "100" "200"
 grep -q "none of our config copies is visible" "$B/status"; ok "our copies hidden: reported as such" $?
 NOBOOT=1 svc_case "100 101 102 103" "200"
@@ -521,7 +555,7 @@ NOBOOT=1 svc_case "100" "200"
 [ -d "$CF" ] && [ -f "$B/.boot_incomplete" ]; ok "boot not complete yet: nothing judged, marker kept" $?
 [ ! -s "$T/kills" ]; ok "root at boot: the factory is never restarted" $?
 LATE=1 FIRST_LOADED=libother.so BINDER_V=2 svc_case "100 101" "200 201"
-expect "late-load: the factory's process is restarted once" "$(cat "$T/kills" 2>/dev/null)" "kill -9 100"
+expect "late-load: init is asked to restart the owning service once" "$(cat "$T/kills" 2>/dev/null)" "setprop ctl.restart vendor.audio-hal"
 grep -q "back as pid 101, audioserver pid 201" "$B/boot.log" && grep -q "running" "$B/status" && [ -d "$CF" ] &&
   ! grep -q "^.*restart: factory" "$B/boot.log"
 ok "late-load: our library is loaded after it, and that restart is not counted as a crash" $?
@@ -530,7 +564,58 @@ LATE=1 BINDER_V=2 svc_case "100" "200"
 LATE=1 HIDDEN=1 FIRST_LOADED=libother.so svc_case "100" "200"
 [ ! -s "$T/kills" ] && grep -q "left alone" "$B/boot.log"; ok "late-load with our copies not visible: nothing restarted" $?
 LATE=1 FIRST_LOADED=libother.so svc_case "100" "200"
-grep -q "did not come back" "$B/boot.log"; ok "late-load: a factory that does not come back is reported" $?
+grep -q "live audio activation failed" "$B/status" && [ -d "$B/configs.rejected" ]; ok "late-load: failed activation rolls back instead of leaving the HAL broken" $?
+BINDER_V= svc_case "100" "200"
+[ -d "$B/configs.rejected" ] && grep -q "stopped responding" "$B/status"; ok "registered factory with a hung binder is quarantined" $?
+BINDER_FAIL_AFTER=1025 svc_case "100" "200"
+[ -d "$B/configs.rejected" ] && grep -q "loaded: yes" "$B/boot.log"; ok "binder failure after the first healthy check is still caught" $?
+QUERY_FAIL_AFTER=1025 svc_case "100" "200"
+[ -d "$B/configs.rejected" ] && grep -q "loaded: yes" "$B/boot.log" && grep -q "stopped responding" "$B/status"
+ok "a descriptor-query hang after boot is caught even when version replies still work" $?
+NOBOOT=1 SVC_NO_FACTORY=1 svc_case "100 101 102 103" "200"
+[ -d "$B/configs.rejected" ] && grep -q 'three times before registration' "$B/boot.log"
+ok "crash loops before registration are caught without waiting the full startup timeout" $?
+svc_case "100 101 102 103" "200 missing"
+[ -d "$B/configs.rejected" ]; ok "factory-only crash loop does not need audioserver to restart" $?
+svc_case "100 missing" "200"
+[ -d "$B/configs.rejected" ] && grep -q "stopped responding" "$B/status"; ok "factory disappearing without a replacement is detected" $?
+LATE=1 FIRST_LOADED=libother.so UNMOUNT_FAIL=1 svc_case "100" "200"
+expect "failed config unmount prevents a second restart with suspect entries" "$(grep -c ctl.restart "$T/kills")" 1
+SERVICE_ONLY=1 FIRST_LOADED=libother.so BINDER_V=2 svc_case "100 101" "200 201"
+[ "$(grep -c 'mount -o bind' "$T/mounts")" = 2 ] && grep -q running "$B/status" && [ ! -f "$B/.boot_incomplete" ]
+ok "service-only root validates, mounts and activates without installer flags or early hooks" $?
+NOBOOT=1 ROOT_END_AFTER=1010 svc_case "100" "200"
+[ -d "$CF" ] && [ ! -d "$B/configs.rejected" ] && [ ! -f "$B/.boot_incomplete" ] && grep -q 'root session ended' "$B/boot.log"
+ok "losing temporary root stops the watch without quarantine or boot strikes" $?
+LATE=1 FIRST_LOADED=libother.so RESTART_FAIL=1 svc_case "100" "200"
+[ -d "$B/configs.rejected" ] && [ "$(grep -c ctl.restart "$T/kills")" = 2 ]
+ok "init rejecting activation causes rollback and at most one stock recovery attempt" $?
+LATE=1 FIRST_LOADED=libother.so QUERY_FAIL_AFTER=0 BINDER_V=2 svc_case "100 101 102 103" "200"
+[ -d "$B/configs.rejected" ] && grep -q 'live audio activation failed' "$B/status" && [ "$(cat "$CLOCK")" -lt 1040 ]
+ok "crashing replacements during live activation cause early rollback, not a thirty-second crash loop" $?
+
+echo; echo "[6b] init ownership on production builds"
+I="$T/init-owner"; mkdir -p "$I/vendor/etc/init" "$I/proc/100"
+ln -s /vendor/bin/audio-service "$I/proc/100/exe"
+printf 'service vendor.audio-service /vendor/bin/audio-service\n    class hal\n' > "$I/vendor/etc/init/audio.rc"
+printf 'init.svc.vendor.audio-service=running\n' > "$T/init.props"
+expect "unique exact init executable is accepted without debug PID properties" \
+  "$(NO_INIT_OWNER=1 RV4A_ROOT=$I RV4A_PROC=$I/proc RV4A_PROPS=$T/init.props $SH -c ". '$MOD/common/aidl_common.sh'; . '$STUB'; rv4a_init_service 100")" vendor.audio-service
+echo 'service vendor.other /vendor/bin/audio-service different-args' >> "$I/vendor/etc/init/audio.rc"
+expect "ambiguous executable ownership is rejected" \
+  "$(NO_INIT_OWNER=1 RV4A_ROOT=$I RV4A_PROC=$I/proc RV4A_PROPS=$T/init.props $SH -c ". '$MOD/common/aidl_common.sh'; . '$STUB'; rv4a_init_service 100")" ''
+
+echo; echo "[6c] created-config rollback"
+I="$T/created-rollback"; C="$I/module"; mkdir -p "$C/vendor/etc" "$I/vendor/etc" "$I/proc/1"
+printf 'create=1\ncreated_module_path=vendor/etc/audio_effects_config.xml\nconfigs=1\nconfig_1=/vendor/etc/audio_effects_config.xml\nprimary=/vendor/etc/audio_effects_config.xml\n' > "$C/install.prop"
+run 'rv4a_minimal_config librv4a_aidl_v2.so' > "$C/vendor/etc/audio_effects_config.xml"
+cp "$C/vendor/etc/audio_effects_config.xml" "$I/vendor/etc/"
+: > "$I/proc/1/mountinfo"; rm -f "$T/mounts"
+RV4A_ROOT=$I RV4A_PROC=$I/proc MOUNTS=$T/mounts NOTIFY=$T/notify \
+  $SH -c ". '$MOD/common/aidl_common.sh'; . '$STUB'; MODDIR='$C'; P='$C/install.prop'; FACTORY_SERVICE=; rv4a_give_up test test"
+[ -f "$C/created_config.rejected" ] && [ -f "$C/skip_mount" ] && [ -s "$C/stock_config.xml" ] &&
+  ! grep -q rv4a_aidl "$C/stock_config.xml" && grep -q 'stock_config.xml' "$T/mounts"
+ok "created config is covered with a plugin-free copy when its manager overlay cannot be removed" $?
 
 echo; echo "[7] action.sh switches it off by hand"
 fresh; boot >/dev/null
