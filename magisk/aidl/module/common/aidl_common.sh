@@ -244,11 +244,13 @@ rv4a_choose_version() {
 # file the factory ignores is harmless, a missed one means no effect.
 # ---------------------------------------------------------------------------
 
-# Config file names this factory may read.
+# Config file names this factory may read. Include both standard names even
+# without binary strings: OEMs can keep a legacy copy alongside the AIDL one.
 rv4a_config_names() {
   {
+    echo audio_effects.xml
     echo audio_effects_config.xml
-    rv4a_factory_config_strings "$1" | sed 's|.*/||' | grep -E '^audio_effects_config[A-Za-z0-9_]*\.xml$'
+    rv4a_factory_config_strings "$1" | sed 's|.*/||' | grep -E '^audio_effects[A-Za-z0-9_]*\.xml$'
   } | sort -u | while read -r n; do
     case "$n" in
       *stub*) [ "$(rv4a_getprop vendor.audio.hal.stubmode)" = true ] && echo "$n" ;;

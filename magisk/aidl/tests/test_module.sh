@@ -156,12 +156,20 @@ R="$T/c3"; mkfactory "$R" /apex/com.android.hardware.audio.exynos/bin/hw/android
   "audio_effects_config_sec.xml /vendor/etc/audio/"
 mkcfg "$R/vendor/etc/audio_effects_config.xml"; mkcfg "$R/vendor/etc/audio_effects_config_sec.xml" mixed
 expect "Samsung: the _sec name written in the factory is read too" \
-  "$(RV4A_ROOT=$R RV4A_PROC=$R/proc RV4A_PROPS=$T/c1b.props run 'rv4a_config_names 100' | tr '\n' ' ')" "audio_effects_config.xml audio_effects_config_sec.xml "
+   "$(RV4A_ROOT=$R RV4A_PROC=$R/proc RV4A_PROPS=$T/c1b.props run 'rv4a_config_names 100' | tr '\n' ' ')" "audio_effects.xml audio_effects_config.xml audio_effects_config_sec.xml "
 expect "the factory's APEX name" "$(RV4A_ROOT=$R RV4A_PROC=$R/proc run 'rv4a_factory_apex 100')" com.android.hardware.audio.exynos
 R="$T/c4"; mkfactory "$R" /vendor/bin/hw/audiohalservice.qti 2 "audio_effects_config_stub.xml"
-expect "the stub config is ignored outside stub mode" "$(RV4A_ROOT=$R RV4A_PROC=$R/proc RV4A_PROPS=$T/c1b.props run 'rv4a_config_names 100' | tr '\n' ' ')" "audio_effects_config.xml "
+expect "the stub config is ignored outside stub mode" "$(RV4A_ROOT=$R RV4A_PROC=$R/proc RV4A_PROPS=$T/c1b.props run 'rv4a_config_names 100' | tr '\n' ' ')" "audio_effects.xml audio_effects_config.xml "
 props "$T/c4.props" fp "" "vendor.audio.hal.stubmode=true"
-expect "and read in stub mode" "$(RV4A_ROOT=$R RV4A_PROC=$R/proc RV4A_PROPS=$T/c4.props run 'rv4a_config_names 100' | tr '\n' ' ')" "audio_effects_config.xml audio_effects_config_stub.xml "
+expect "and read in stub mode" "$(RV4A_ROOT=$R RV4A_PROC=$R/proc RV4A_PROPS=$T/c4.props run 'rv4a_config_names 100' | tr '\n' ' ')" "audio_effects.xml audio_effects_config.xml audio_effects_config_stub.xml "
+R="$T/c6"; mkfactory "$R" /vendor/bin/hw/audiohalservice.qti 2 \
+  "/vendor/etc/audio_effects.xml audio_effects_sec.xml audio_effects_stub.xml"
+expect "legacy paths and OEM names survive discovery, with duplicates removed" \
+  "$(RV4A_ROOT=$R RV4A_PROC=$R/proc RV4A_PROPS=$T/c1b.props run 'rv4a_config_names 100' | tr '\n' ' ')" \
+  "audio_effects.xml audio_effects_config.xml audio_effects_sec.xml "
+expect "legacy OEM stub names still require stub mode" \
+  "$(RV4A_ROOT=$R RV4A_PROC=$R/proc RV4A_PROPS=$T/c4.props run 'rv4a_config_names 100' | tr '\n' ' ')" \
+  "audio_effects.xml audio_effects_config.xml audio_effects_sec.xml audio_effects_stub.xml "
 R="$T/c5"; mkfactory "$R" /vendor/bin/hw/android.hardware.audio.service-aidl.aoc 3 "/vendor/etc/audio_effects_config.xml external_library.cc"
 expect "Pixel: the path built into the factory" "$(RV4A_ROOT=$R RV4A_PROC=$R/proc run 'rv4a_builtin_config_path 100')" /vendor/etc/audio_effects_config.xml
 mkdir -p "$R/proc/200"; ln -sfn /system/bin/audioserver "$R/proc/200/exe"
@@ -318,6 +326,27 @@ install_case samsung "$R" "$T/d1.props"; rc=$?
 ok "Samsung: the plain and the _sec config are both patched" $?
 run "rv4a_validate '$R/vendor/etc/audio_effects_config_sec.xml' '$MP/configs/vendor/etc/audio_effects_config_sec.xml' librv4a_aidl_v2.so" >/dev/null
 ok "  the mixed line ending _sec copy validates" $?
+
+# Legacy-only devices must work even when binary strings are unavailable.
+R="$T/d11"; mkvintf "$R/vendor/etc/vintf/manifest.xml" 2
+mkfactory "$R" /vendor/bin/hw/audiohalservice.qti 2
+mkcfg "$R/vendor/etc/audio_effects.xml"
+install_case legacy "$R" "$T/d1.props"; rc=$?
+ok "a device with only audio_effects.xml installs without binary strings" $rc
+expect "legacy-only config is recorded as primary" "$(sed -n 's/^primary=//p' "$MP/install.prop")" /vendor/etc/audio_effects.xml
+run "rv4a_validate '$R/vendor/etc/audio_effects.xml' '$MP/configs/vendor/etc/audio_effects.xml' librv4a_aidl_v2.so" >/dev/null
+ok "legacy-only patched copy validates" $?
+
+# Keep every standard copy, including legacy files alongside an AIDL config.
+mkfactory "$R" /vendor/bin/hw/audiohalservice.qti 2 "/vendor/etc/audio_effects.xml"
+mkcfg "$R/vendor/etc/audio_effects_config.xml"; mkcfg "$R/system/etc/audio_effects.xml"
+install_case legacyalongside "$R" "$T/d1.props"; rc=$?
+ok "a device with both standard filenames installs" $rc
+expect "all three standard copies are recorded" "$(sed -n 's/^configs=//p' "$MP/install.prop")" 3
+for c in /vendor/etc/audio_effects.xml /vendor/etc/audio_effects_config.xml /system/etc/audio_effects.xml; do
+  run "rv4a_validate '$R$c' '$MP/configs$c' librv4a_aidl_v2.so" >/dev/null
+  ok "mixed layout: patched copy of $c validates" $?
+done
 
 # Pixel: no config anywhere, the factory has the path built in.
 R="$T/d6"; mkvintf "$R/apex/com.google.pixel.audio.hal/etc/vintf/audio.xml" 3
