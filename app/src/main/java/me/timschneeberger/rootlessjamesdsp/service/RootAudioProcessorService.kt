@@ -49,9 +49,31 @@ class RootAudioProcessorService : BaseAudioProcessorService(), KoinComponent,
 
     private val audioPlaybackCallback = object : AudioManager.AudioPlaybackCallback() {
         override fun onPlaybackConfigChanged(configs: MutableList<AudioPlaybackConfiguration>?) {
-            app.rootSessionDatabase.sessionList.values.forEach { session ->
-                (session as? RemoteEffectSession)?.effect?.reloadConvolverIfSampleRateChanged()
-            }
+            checkEngines()
+            // A player that keeps going through an audio server restart is
+            // restored by Android without any playback change, so while
+            // something plays the engines are also checked on a timer.
+            playersPresent = !configs.isNullOrEmpty()
+            mainHandler.removeCallbacks(engineWatchdog)
+            if (playersPresent && !isServiceDisposing)
+                mainHandler.postDelayed(engineWatchdog, ENGINE_WATCHDOG_MS)
+        }
+    }
+
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private var playersPresent = false
+    private val engineWatchdog = object : Runnable {
+        override fun run() {
+            if (isServiceDisposing || !playersPresent) return
+            checkEngines()
+            mainHandler.postDelayed(this, ENGINE_WATCHDOG_MS)
+        }
+    }
+
+    /** Rate check, plus remaking an effect that lost its engine (see the engine). */
+    private fun checkEngines() {
+        app.rootSessionDatabase.sessionList.values.forEach { session ->
+            (session as? RemoteEffectSession)?.effect?.reloadConvolverIfSampleRateChanged()
         }
     }
 
@@ -203,6 +225,7 @@ class RootAudioProcessorService : BaseAudioProcessorService(), KoinComponent,
         // Unregister database observer
         blockedApps.removeObserver(blockedAppObserver)
         audioManager.unregisterAudioPlaybackCallback(audioPlaybackCallback)
+        mainHandler.removeCallbacks(engineWatchdog)
 
         // Its playback, media session and dump callbacks would otherwise outlive the service and
         // keep polling and attaching effects with nobody left to process them.
@@ -272,6 +295,8 @@ class RootAudioProcessorService : BaseAudioProcessorService(), KoinComponent,
     companion object {
         const val ACTION_START_ENHANCED_PROCESSING = BuildConfig.APPLICATION_ID + ".root.service.START_ENHANCED"
         const val ACTION_STOP = BuildConfig.APPLICATION_ID + ".root.service.STOP"
+        /** How often the engines are checked while players exist: one binder call each. */
+        private const val ENGINE_WATCHDOG_MS = 10_000L
 
         fun startService(context: Context, intent: Intent) {
             Timber.d("startService: intent=$intent")

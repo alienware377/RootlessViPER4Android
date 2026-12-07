@@ -558,6 +558,7 @@ class JamesDspRemoteEngine(
      * Called on every playback change, from the main thread. Reading the rate
      * is a call into the audio server, so it is done on the sync thread, and a
      * check that is already waiting covers the ones that arrive meanwhile.
+     * It also notices an effect lost to an audio server restart.
      */
     fun reloadConvolverIfSampleRateChanged() {
         if (!rateCheckQueued.compareAndSet(false, true)) return
@@ -572,6 +573,16 @@ class JamesDspRemoteEngine(
     }
 
     private fun reloadForSampleRate() {
+        // No engine process behind the effect: the audio server restarted and
+        // took the effect with it. Until now nothing noticed before the next
+        // settings change, so audio played unprocessed. A sync checks the
+        // engine first, makes the effect again and resends every setting.
+        if (!isPidValid) {
+            if (slot.closed) return
+            Timber.w("Effect for session $sessionId lost its engine, recreating it")
+            syncWithPreferences()
+            return
+        }
         val currentSampleRate = sampleRate.toInt()
         // The head set of the Binaural upmix is made for one rate too; the
         // effect plays nothing with a set for another rate until it is resent.
