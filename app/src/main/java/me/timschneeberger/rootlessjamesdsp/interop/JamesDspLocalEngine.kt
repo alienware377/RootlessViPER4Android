@@ -17,14 +17,28 @@ import me.timschneeberger.rootlessjamesdsp.voiceisolation.VoiceStatsLog
 import timber.log.Timber
 import kotlin.concurrent.thread
 
-class JamesDspLocalEngine(context: Context, callbacks: JamesDspWrapper.JamesDspCallbacks? = null) : JamesDspBaseEngine(context, callbacks) {
+/**
+ * The engine the rootless service runs the audio through.
+ *
+ * [feedsFileOnly] is for the copy that the rooted app runs next to the audio
+ * server's own: it re-creates what the effect does to a recording and plays
+ * nothing. It must leave everything the real engine owns alone, so it does not
+ * announce its sample rate, does not take part in smooth volume and does not
+ * run voice isolation (which the rooted engine cannot do either).
+ */
+class JamesDspLocalEngine(
+    context: Context,
+    callbacks: JamesDspWrapper.JamesDspCallbacks? = null,
+    private val feedsFileOnly: Boolean = false,
+) : JamesDspBaseEngine(context, callbacks, followSmoothVolume = !feedsFileOnly) {
     var handle: JamesDspHandle = JamesDspWrapper.alloc(callbacks ?: DummyCallbacks())
 
     override var sampleRate: Float
         set(value) {
             super.sampleRate = value
             JamesDspWrapper.setSamplingRate(handle, value, false)
-            context.sendLocalBroadcast(Intent(Constants.ACTION_SAMPLE_RATE_UPDATED))
+            if (!feedsFileOnly)
+                context.sendLocalBroadcast(Intent(Constants.ACTION_SAMPLE_RATE_UPDATED))
         }
         get() = super.sampleRate
     override var enabled: Boolean = true
@@ -48,7 +62,8 @@ class JamesDspLocalEngine(context: Context, callbacks: JamesDspWrapper.JamesDspC
         handle = 0
         voiceAddonWatcher?.stop()
         stopVoiceIsolation()
-        VoiceIsolationStatus.update(context, VoiceIsolationStatus.State.Off)
+        if (!feedsFileOnly)
+            VoiceIsolationStatus.update(context, VoiceIsolationStatus.State.Off)
         aliveMark.close()
         super.close()
 
@@ -190,6 +205,7 @@ class JamesDspLocalEngine(context: Context, callbacks: JamesDspWrapper.JamesDspC
     override fun setVoiceIsolation(
         enable: Boolean, reductionPct: Float, voiceReductionPct: Float, boostDb: Float, autoMode: Boolean,
     ): Boolean {
+        if (feedsFileOnly) return true
         if (!enable) {
             voiceIsolationFailedRate = 0
             stopVoiceIsolation()
@@ -287,6 +303,11 @@ class JamesDspLocalEngine(context: Context, callbacks: JamesDspWrapper.JamesDspC
         // The numbers are taken here; the text and the write happen on the log thread.
         val stats = stage.snapshot()
         VoiceStatsLog.post { Timber.d(stats.format()) }
+    }
+
+    /** Left to the real engine: the card shows its state, and this copy must not change it. */
+    override fun reportSampleRate(value: Float) {
+        if (!feedsFileOnly) super.reportSampleRate(value)
     }
 
     // Effect config

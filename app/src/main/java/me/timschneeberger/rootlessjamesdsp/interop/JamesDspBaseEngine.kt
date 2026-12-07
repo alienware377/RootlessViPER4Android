@@ -31,7 +31,12 @@ import java.io.File
 import java.io.FileNotFoundException
 import java.io.FileReader
 
-abstract class JamesDspBaseEngine(val context: Context, val callbacks: JamesDspWrapper.JamesDspCallbacks? = null) : AutoCloseable {
+abstract class JamesDspBaseEngine(
+    val context: Context,
+    val callbacks: JamesDspWrapper.JamesDspCallbacks? = null,
+    /** False for an engine that only feeds a file and must not take part in smooth volume. */
+    followSmoothVolume: Boolean = true,
+) : AutoCloseable {
     abstract var enabled: Boolean
     open var sampleRate: Float = 0.0f
         set(value) {
@@ -84,7 +89,7 @@ abstract class JamesDspBaseEngine(val context: Context, val callbacks: JamesDspW
      * is sent on the sync thread. Pushes can overtake each other on the way
      * there; each sends whatever is latest, so the last one is always right.
      */
-    private val smoothVolume: SmoothVolumeController? =
+    private val smoothVolume: SmoothVolumeController? = if (!followSmoothVolume) null else
         try { org.koin.core.context.GlobalContext.getOrNull()?.getOrNull<SmoothVolumeController>() } catch (_: Exception) { null }
     private val smoothVolumeListener = SmoothVolumeController.Listener {
         syncScope.launch { syncMutex.withLock { sendSmoothVolume(false) } }
