@@ -68,9 +68,24 @@ fmq/, compat/            libfmq and the platform headers the NDK lacks
   exported; libc++, the interface code and the legacy effect are private.
   Runtime dependencies: libbinder_ndk, liblog, libc, libm, libdl. 16 KB
   aligned. Strict linking. `check-elf.sh` enforces all of this.
-- **Never abort.** Configurations the engine cannot take (anything but
-  32-bit float stereo) are refused with `EX_ILLEGAL_ARGUMENT` before they reach
-  AOSP code that would abort, and the logging shim does not abort on fatal.
+- **Never abort.** Unsupported configurations are refused with
+  `EX_ILLEGAL_ARGUMENT` before they reach AOSP code that would abort, and the
+  logging shim does not abort on fatal. Float layouts with a front left/right
+  pair are supported, including 5.1 and 7.1: the stereo DSP processes that
+  pair and all other channels pass through unchanged. Index layouts use
+  channels 0 and 1. Input and output layouts and rates must match; the DSP's
+  internal resampler handles unusual stream rates, not conversion between two
+  different rates in the effect interface.
+
+### USB and direct playback
+
+The engine is a software insert, not a hardware-offload effect. A direct,
+offloaded, mmap, exclusive USB, or otherwise bypassing playback path may never
+send audio through it, regardless of the USB DAC's channel layout or sample
+rate. Advertising offload support would not make that audio available to the
+engine. Depending on the device, fast tracks can bypass a global software
+effect too. The module does not automatically modify audio policy or vendor
+properties, since a device-specific policy change can break other audio routes.
 
 Known limit: the plugin carries its own copy of the IEffect binder class. When
 audioserver hands an effect back to the factory's `destroyEffect`, the factory
@@ -86,12 +101,20 @@ holds the logic, shared with the boot scripts and the host tests.
 
 1. **Root at boot, or not.** Late-load root (KernelSU's late-load mode,
    temporary root) mounts the module after the audio HAL read its config, so
-   the install leaves a `.late_load` marker and `service.sh` restarts the
-   factory's process once, only when our lines are visible and our library
-   is not loaded yet. That restart is not counted by the crash-loop watch.
+   `service.sh` checks the current boot and mounts, not an installer marker.
+   When live activation is necessary, it resolves the owning init service
+   from `init.svc_debug_pid.*` (or an exact, unique executable match in init
+   declarations on production builds) and requests `ctl.restart`, only when our lines
+   and library are visible and the library is not loaded yet. There is no
+   raw PID kill or vendor-specific service-name list. This interrupts **all
+   audio**, including calls and alarms, when the factory shares the core HAL.
+   A bounded PID/registration/binder check must succeed; failure removes our
+   config entries before one stock-audio recovery attempt. An unidentifiable
+   init owner leaves activation inactive rather than killing an arbitrary PID.
    KernelSU 3 and later mount module files only through a metamodule, so
    without one it is refused (or, when the version is unknown, installed with
    a note; the boot script then reports that the library was not mounted).
+   Unknown root is reported as unknown, never assumed to be Magisk.
 2. **Which HAL.** AIDL when `IFactory/default` is registered. An HIDL phone is
    sent to the normal module.
 3. **Which version.** The factory's own answer over binder
@@ -125,29 +148,65 @@ holds the logic, shared with the boot scripts and the host tests.
    original's label.
 
 Mounting: the root manager mounts only the library (a new file in
-`/vendor/lib64/soundfx` needs its overlay). The config copies are bind
+`/vendor/lib64/soundfx` needs its overlay). The installer resolves partition,
+`lib64` and `soundfx` symlinks before choosing a module destination: Magisk
+uses `system/vendor/...` for a separate vendor partition; KernelSU and APatch
+use top-level `vendor/...`. Integrated partitions and links into other
+supported partitions follow their resolved destination instead. Unmountable
+destinations are rejected rather than silently staged in the wrong tree.
+The chosen module path is recorded in `install.prop`, including for opt-in
+created configs. After mounting on KernelSU/APatch, visibility is checked in
+init's namespace against the factory's `/odm`, `/vendor`, `/system`
+`lib64/soundfx` search order; a different copy earlier in that order is not
+accepted. The config copies are bind
 mounted over the device's files by the module itself, in init's mount
 namespace: in `post-fs-data.sh` on Magisk, in `post-mount.sh` on KernelSU and
-APatch (after their overlay, which would otherwise cover them), and only when
+APatch (after their overlay, which would otherwise cover them), with a
+`service.sh` fallback for managers without those hooks, and only when
 the library is really visible there. So a copy can be taken away at any time
 on every manager, which an overlay of the whole partition does not allow.
+Temporary root still needs a mechanism to mount the new library file; this
+module does not write into vendor or invent a partition overlay for an unknown
+root implementation. Without that mount it reports inactive and leaves audio
+alone. If a root session does not run module hooks, after activating the module
+and mounting its library, run `sh /data/adb/modules/rv4a_engine_aidl/service.sh`
+as root (it remains running as the watchdog). Do not run it from a staged
+`modules_update` directory. No reboot is needed for this live activation.
 
 Boot safety (`post-fs-data.sh`, `service.sh`, `action.sh`):
 
-- Two boots that do not complete switch the module off (as the legacy one).
+- Two distinct early, known-manager boots that do not complete switch the
+  module off. Markers contain the kernel boot ID: repeated hooks in the same
+  boot do not add strikes. Late/unknown-root sessions clear stale markers;
+  ending a temporary-root session is not counted as a failed Android boot.
+  The watch stops without quarantine if root credentials or access to init's
+  mount namespace disappear. A root implementation still needs to keep the
+  watchdog alive for runtime recovery to be possible.
 - Before mounting: if the vendor build, the declared effect HAL version or a
   stock config changed since install, or a copy or the library fail a check,
-  the copies are set aside for good. The device is stock whenever they are
-  not mounted.
+   the copies are set aside for good. After unmounting, the factory's next
+   start reads stock files; an already-loaded library stays until restart.
 - From the late_start stage on, before boot completes: the factory must
-  register within 120 s, and three restarts of its process or of
+   register within 120 s. Its PID is watched during registration and live
+   activation too, so a plugin crash loop does not get the whole timeout to
+   keep crashing. Three restarts of its process or of
   audioserver within three minutes count as a crash loop, for the whole
-  boot. Either way the copies are set aside, our mounts are taken away (so
+   boot, even when only one process restarts or the other is missing. Missing
+   processes or a nonresponsive binder for 30 s also trigger recovery. Probes
+   require both the interface version and a read-only `queryEffects` call, so
+   a cached version reply alone does not count as a working factory. Every
+   binder probe has a five-second timeout. The copies are set aside and our
+   mounts are taken away (so
   the HAL's next start reads the stock files and sound comes back without a
-  reboot) and a notification is posted.
+   reboot), one init-managed recovery is attempted, and a notification is
+   posted. If unmounting fails, no restart with the suspect config is attempted.
+   For an opt-in created config, a bind-mounted copy without our entries hides
+   the metamodule's still-mounted file until reboot. This removes the plugin;
+   restoring the original absence of that file still requires a reboot.
 - Once boot completed and things are quiet for 15 s: our library must be in
   the factory's memory with the matching version (binder answer or loaded
-  library); otherwise the status says what is missing.
+   library); otherwise the status says what is missing. This check repeats
+   every minute and after process changes, rather than stopping after boot.
 - A filtered logcat is kept in the module folder after boot, after each
   restart and when the module gives up, since the factory's start-up lines
   rotate out quickly.
@@ -190,7 +249,9 @@ Effect HAL V4 on a real phone; the engine v8 build on any real phone; whether
 post-mount runs before the audio HAL on every KernelSU version; whether
 Pixel's factory adds a created config to its built-in effects or replaces
 them; offload and Bluetooth paths; CPU use in the HAL process; and the
-watchdog on a real broken install.
+init-managed live activation, rollback and the watchdog on a real broken
+install. The shell fixtures exercise these failure paths; they do not prove
+that every vendor HAL recovers correctly on hardware.
 
 ## History
 

@@ -4,8 +4,9 @@
 # On phones whose audio effects run behind the AIDL effect HAL, the vendor's
 # effect factory reads audio_effects_config.xml and loads every library
 # listed in it. This module adds one library, and two lines to copies of the
-# config files the factory may read. It does not replace or restart any
-# service, add SELinux policy or patch any system library.
+# config files the factory may read. Live activation asks init to restart the
+# owning audio service, with rollback on failure. No SELinux policy or system
+# library is patched.
 #
 # It refuses to install whenever anything does not match what it was built
 # and tested for, because the library is loaded inside the audio HAL itself:
@@ -17,7 +18,8 @@ SKIPUNZIP=0
 . "$MODPATH/common/aidl_common.sh"
 
 refuse() {
-  rm -rf "$MODPATH/system" "$MODPATH/configs" "$MODPATH/install.prop"
+  rm -rf "$MODPATH/system" "$MODPATH/vendor" "$MODPATH/odm" "$MODPATH/product" \
+    "$MODPATH/system_ext" "$MODPATH/oem" "$MODPATH/configs" "$MODPATH/install.prop"
   ui_print " "
   for l in "$@"; do ui_print "! $l"; done
   ui_print " "
@@ -46,14 +48,12 @@ case "$ARCH" in
 esac
 
 # --- 0. root that loads after boot ------------------------------------------
-LATE=0
 if rv4a_late_load; then
-  LATE=1
-  ui_print "- Root loads after boot here (late-load or a temporary root)."
-  ui_print "  The audio system read its effect list before that, so once"
-  ui_print "  the module is mounted it restarts the audio system once to"
-  ui_print "  read it again. Sound stops for a moment when that happens,"
-  ui_print "  and it happens again each time root is loaded."
+  ui_print "- Audio is already running. Activation is checked again when"
+  ui_print "  the module is mounted, rather than decided by the installer."
+  ui_print "  Live activation asks init to restart audio once if needed."
+  ui_print "  This briefly interrupts all sound, including calls and alarms."
+  ui_print "  Failed activation removes our config entries before recovery."
 fi
 if [ "$ROOT_IMPL" = KernelSU ] && ! rv4a_metamodule; then
   if [ "$(rv4a_ksu_major)" -ge 3 ]; then
@@ -153,7 +153,7 @@ if [ -f "$OLD_PROP" ] && [ "$(rv4a_prop create "$OLD_PROP")" = 1 ]; then
 fi
 if [ -z "$CANDIDATES" ]; then
   BUILTIN="$(rv4a_builtin_config_path "$FPID")"
-  if [ -n "$BUILTIN" ] && [ ! -e "$BUILTIN" ]; then
+  if [ -n "$BUILTIN" ] && [ ! -e "$RV4A_ROOT$BUILTIN" ]; then
     if [ -f "$RV4A_ROOT$RV4A_CREATE_FLAG" ]; then
       CREATE=1; CANDIDATES="$BUILTIN"; PRIMARY="$BUILTIN"
       ui_print "- This phone ships no effects config; its factory looks"
@@ -197,7 +197,8 @@ PROPS="$TMPDIR/configs.prop"
 N=0
 for c in $CANDIDATES; do
   if [ "$CREATE" = 1 ]; then
-    OUT="$MODPATH/system$c"
+    CREATED_MODULE_PATH="$(rv4a_module_path "$c")" || refuse "Cannot stage the resolved config path $c."
+    OUT="$MODPATH/$CREATED_MODULE_PATH"
     mkdir -p "$(dirname "$OUT")"
     rv4a_minimal_config "$LIB" > "$OUT"
     N=$((N + 1))
@@ -238,17 +239,38 @@ done
 [ "$N" -ge 1 ] || refuse "No config could be patched."
 
 # --- 6. files and labels ----------------------------------------------------
-LIBDIR="$MODPATH/system/vendor/lib64/soundfx"
+LIB_MODULE_PATH="$(rv4a_module_path "/vendor/lib64/soundfx/$LIB")" ||
+  refuse "The resolved vendor library path is outside the partitions this root manager can mount."
+LIBDIR="$MODPATH/${LIB_MODULE_PATH%/*}"
 mkdir -p "$LIBDIR"
-cp "$MODPATH/libs/$ABI/$LIB" "$LIBDIR/$LIB"
+cp "$MODPATH/libs/$ABI/$LIB" "$LIBDIR/$LIB" || refuse "Could not stage $LIB."
 rm -rf "$MODPATH/libs"
-set_perm_recursive "$MODPATH/system" 0 0 0755 0644
+# A metamodule (meta-overlayfs and the ones modelled on it) only relocates a
+# module whose files sit under a system/ tree: metainstall.sh checks for
+# $MODPATH/system and otherwise leaves the module where it is, while the
+# manager mounts nothing but the metamodule's image. A library staged only in
+# top-level vendor/ is then never mounted, and this module would install
+# cleanly and report "the root manager did not mount the library". Mirror the
+# staged partition tree into system/ with the same symlink the device uses
+# (/system/vendor -> ../vendor), so the metamodule carries it into the image.
+if rv4a_metamodule; then
+  case "$LIB_MODULE_PATH" in
+    vendor/*)
+      mkdir -p "$MODPATH/system"
+      [ -e "$MODPATH/system/vendor" ] || [ -L "$MODPATH/system/vendor" ] ||
+        ln -s ../vendor "$MODPATH/system/vendor"
+      ;;
+  esac
+fi
+for PART in system vendor odm product system_ext oem; do
+  [ ! -d "$MODPATH/$PART" ] || set_perm_recursive "$MODPATH/$PART" 0 0 0755 0644
+done
 # The factory runs in a vendor domain. The library carries the label the
 # soundfx folder's own libraries have; each config copy carries its
 # original's (recorded in install.prop and set again at every boot).
 set_perm "$LIBDIR/$LIB" 0 0 0644 u:object_r:vendor_file:s0
 if [ "$CREATE" = 1 ]; then
-  set_perm "$MODPATH/system$PRIMARY" 0 0 0644 u:object_r:vendor_configs_file:s0
+  set_perm "$MODPATH/$CREATED_MODULE_PATH" 0 0 0644 u:object_r:vendor_configs_file:s0
 else
   i=1
   for c in $CANDIDATES; do
@@ -264,6 +286,8 @@ ui_print "- Installed $LIB"
   echo "version_source=$VSRC"
   echo "vintf_version=$VV"
   echo "lib=$LIB"
+  echo "lib_module_path=$LIB_MODULE_PATH"
+  [ "$CREATE" != 1 ] || echo "created_module_path=$CREATED_MODULE_PATH"
   echo "primary=$PRIMARY"
   echo "configs=$N"
   echo "create=$CREATE"
@@ -274,19 +298,21 @@ ui_print "- Installed $LIB"
   echo "root=$ROOT_IMPL $ROOT_VER"
   echo "installed=$(date 2>/dev/null)"
 } > "$MODPATH/install.prop"
-if [ "$LATE" = 1 ]; then touch "$MODPATH/.late_load"; else rm -f "$MODPATH/.late_load"; fi
+# Old builds used an install-time marker. Activation is decided at runtime.
+rm -f "$MODPATH/.late_load" "$MODPATH/.early_boot" "$MODPATH/.boot_incomplete" "$MODPATH/.boot_strikes"
 
 # A self-disable from an earlier test build would otherwise survive the
 # upgrade and leave this one switched off.
 rm -f "$RV4A_ROOT/data/adb/modules/$RV4A_MODID/disable"
 
 ui_print " "
-if [ "$LATE" = 1 ]; then
-  ui_print "- Done. Reboot and load root again as usual, then open"
-  ui_print "  RootfulViPER4Android."
-else
-  ui_print "- Done. Reboot, then open RootfulViPER4Android."
-fi
+ui_print "- Done. With root available at boot, reboot, then open the app."
+ui_print "  With late/temporary root, activate the module and mount its"
+ui_print "  library through your manager; no reboot is needed for audio"
+ui_print "  activation. If root does not run module hooks, run as root:"
+ui_print "    sh /data/adb/modules/$RV4A_MODID/service.sh"
+ui_print "  Do not run it from modules_update. A root without library"
+ui_print "  mounting support leaves the module inactive."
 ui_print " "
 ui_print "  The module switches itself off if the audio system"
 ui_print "  restarts three times within three minutes, or after two"

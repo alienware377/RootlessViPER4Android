@@ -1,12 +1,13 @@
 #!/system/bin/sh
 # Boot watchdog and safety checks. Runs before the root manager mounts the
-# module's files and before the audio HAL starts, so anything set aside here
-# keeps the effect factory from ever seeing our configs on this boot.
+# module's files and normally before the audio HAL starts. Late/temporary
+# root can invoke this after audio is running; the shared checks do not count
+# that as an early boot, and service.sh handles checked live activation.
 #
-# The device is back to stock whenever our config copies are not mounted:
-# the factory then reads its own files, which do not mention our library,
-# and never loads it. So every safety action here is a rename of the folder
-# that holds them.
+# Without our config mounts, the factory's next start reads files without
+# our library. An already-loaded library stays until that process restarts;
+# service.sh handles runtime rollback. Early safety actions set the copies
+# aside before they can be mounted.
 #
 #  1. Put back copies the watchdog set aside after a bad boot.
 #  2. Two boots in a row that did not complete: switch the module off.

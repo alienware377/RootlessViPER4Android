@@ -473,7 +473,6 @@ int main(int argc, char** argv) {
         IEffect::OpenEffectReturn r;
         struct { const char* what; Parameter::Common c; } bad[] = {
             {"mono", makeCommon(48000, 960, AudioChannelLayout::LAYOUT_MONO)},
-            {"5.1", makeCommon(48000, 960, AudioChannelLayout::LAYOUT_5POINT1)},
             {"16-bit", makeCommon(48000, 960, AudioChannelLayout::LAYOUT_STEREO, PcmType::INT_16_BIT)},
             {"zero frames", makeCommon(48000, 0)},
             {"a million frames", makeCommon(48000, 1 << 20)},
@@ -489,6 +488,54 @@ int main(int argc, char** argv) {
               aidl.remote->open(mismatch, std::nullopt, &r).getExceptionCode() == EX_ILLEGAL_ARGUMENT);
         aidl.remote->getState(&state);
         check("still in INIT after every refusal", state == State::INIT);
+    }
+
+    // The stereo DSP affects only the front pair; the other channels must
+    // survive unchanged, both across chunk boundaries and through the FMQs.
+    {
+        AidlSide surround;
+        IEffect::OpenEffectReturn r;
+        const int frames = 5000, channels = 6;
+        bool ok = createRemote(surround) &&
+                  surround.open(makeCommon(48000, frames, AudioChannelLayout::LAYOUT_5POINT1), &r);
+        check("5.1 opens and allocates multichannel queues", ok &&
+              surround.inMQ->getQuantumCount() == (size_t)frames * channels, surround.lastError);
+        if (ok) {
+            LegacySide reference(48000);
+            ok = applySettings(surround) && applySettings(reference) &&
+                 surround.remote->command(CommandId::START).isOk();
+            std::vector<float> input(frames * channels), output(input.size()),
+                               stereo(frames * 2), expected(stereo.size());
+            for (int i = 0; i < frames; ++i) {
+                for (int ch = 0; ch < channels; ++ch)
+                    input[i * channels + ch] = (float)((i + 17 * ch) % 97 - 48) / 100.0f;
+                stereo[2 * i] = input[i * channels];
+                stereo[2 * i + 1] = input[i * channels + 1];
+            }
+            // Match the adapter's 4096-frame chunking in the reference.
+            ok = ok && reference.process(stereo.data(), expected.data(), 4096) &&
+                 reference.process(stereo.data() + 8192, expected.data() + 8192, frames - 4096);
+            ok = ok && surround.inMQ->write(input.data(), input.size());
+            if (ok) surround.ef->wake(surround.notEmptyBit);
+            IEffect::Status status{};
+            ok = ok && surround.statusMQ->readBlocking(&status, 1, 2000000000LL) &&
+                 status.status == STATUS_OK && status.fmqConsumed == (int)input.size() &&
+                 status.fmqProduced == (int)input.size() &&
+                 surround.outMQ->read(output.data(), output.size());
+            bool fronts = ok, rest = ok, changed = false;
+            for (int i = 0; i < frames && ok; ++i) {
+                for (int ch = 0; ch < 2; ++ch) {
+                    fronts &= output[i * channels + ch] == expected[2 * i + ch];
+                    changed |= output[i * channels + ch] != input[i * channels + ch];
+                }
+                for (int ch = 2; ch < channels; ++ch)
+                    rest &= output[i * channels + ch] == input[i * channels + ch];
+            }
+            check("5.1 front pair matches the stereo engine and is processed", fronts && changed);
+            check("5.1 remaining channels pass through unchanged", rest);
+            surround.remote->command(CommandId::STOP);
+            surround.remote->close();
+        }
     }
 
     // ---- 5: open, queues, GET_PARAM -------------------------------------------

@@ -42,8 +42,7 @@ inline size_t getChannelCount(
             return __builtin_popcount(layout.get<Layout::Tag::voiceMask>() & mask);
         default:
             // none, invalid, and any layout kind added after this was written.
-            // The effect refuses anything that is not plain stereo before it
-            // gets here, so zero only ever reaches a queue that is not used.
+            // The effect validates supported layout kinds before it gets here.
             return 0;
     }
 }

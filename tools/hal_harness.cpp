@@ -125,6 +125,10 @@ static void config(uint32_t rate)
 }
 static effect_uuid_t U() { return rv4a_descriptor.uuid; }
 static void create() { effect_uuid_t u = U(); EffectCreate(&u, 0, 0, &h); }
+static void testStereoProcess(JamesDSPLib *, float *in, float *out, size_t frames)
+{
+	for (size_t i = 0; i < frames * 2; ++i) out[i] = in[i] * 0.5f;
+}
 
 int main()
 {
@@ -425,6 +429,47 @@ int main()
 		EffectRelease(h);
 	}
 
+	printf("\n[multichannel] 5.1 preserves non-front channels\n");
+	create();
+	{
+		effect_config_t cfg{};
+		cfg.inputCfg.samplingRate = cfg.outputCfg.samplingRate = 48000;
+		cfg.inputCfg.format = cfg.outputCfg.format = AUDIO_FORMAT_PCM_FLOAT;
+		cfg.inputCfg.channels = cfg.outputCfg.channels = AUDIO_CHANNEL_OUT_5POINT1;
+		cfg.outputCfg.accessMode = EFFECT_BUFFER_ACCESS_WRITE;
+		check("5.1 SET_CONFIG accepted", cmd(EFFECT_CMD_SET_CONFIG, &cfg, sizeof cfg) == 0);
+		effect_config_t got{}; uint32_t size = sizeof got;
+		check("GET_CONFIG returns 5.1", (*h)->command(h, EFFECT_CMD_GET_CONFIG, 0, nullptr,
+				&size, &got) == 0 && got.outputCfg.channels == AUDIO_CHANNEL_OUT_5POINT1);
+		cmd(EFFECT_CMD_ENABLE, nullptr, 0);
+		auto original = C()->dsp.processFloatMultiplexd;
+		C()->dsp.processFloatMultiplexd = testStereoProcess;
+		const size_t frames = RV4A_BLOCK + 3, channels = 6;
+		std::vector<float> input(frames * channels), output(input.size(), 0);
+		for (size_t i = 0; i < input.size(); ++i) input[i] = (float)(i % 71 + 1);
+		audio_buffer_t ib{}, ob{}; ib.frameCount = ob.frameCount = frames;
+		ib.f32 = input.data(); ob.f32 = output.data();
+		bool ok = rv4a_process(h, &ib, &ob) == 0;
+		for (size_t i = 0; i < input.size(); ++i)
+			ok &= output[i] == input[i] * (i % channels < 2 ? 0.5f : 1.0f);
+		check("write processes front pair and preserves others across chunks", ok);
+		output = input; ib.f32 = ob.f32 = output.data();
+		ok = rv4a_process(h, &ib, &ob) == 0;
+		for (size_t i = 0; i < input.size(); ++i)
+			ok &= output[i] == input[i] * (i % channels < 2 ? 0.5f : 1.0f);
+		check("in-place write preserves the other channels", ok);
+		cfg.outputCfg.accessMode = EFFECT_BUFFER_ACCESS_ACCUMULATE;
+		check("accumulate SET_CONFIG accepted", cmd(EFFECT_CMD_SET_CONFIG, &cfg, sizeof cfg) == 0);
+		output.assign(input.size(), 1.0f); ib.f32 = input.data(); ob.f32 = output.data();
+		ok = rv4a_process(h, &ib, &ob) == 0;
+		for (size_t i = 0; i < input.size(); ++i)
+			ok &= output[i] == 1.0f + input[i] * (i % channels < 2 ? 0.5f : 1.0f);
+		check("accumulate adds every channel once", ok);
+		cfg.outputCfg.samplingRate = 44100;
+		check("mismatched rates refused", cmd(EFFECT_CMD_SET_CONFIG, &cfg, sizeof cfg) != 0);
+		C()->dsp.processFloatMultiplexd = original;
+		EffectRelease(h);
+	}
 	printf("\n%d failure(s)\n", failures);
 	return failures ? 1 : 0;
 }

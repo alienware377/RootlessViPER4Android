@@ -133,21 +133,23 @@ const Descriptor& rv4aDescriptor() {
     return d;
 }
 
-/* The engine processes interleaved float stereo and nothing else. Anything
-   else is refused when the effect is opened or reconfigured, before AOSP's
-   base classes see it: their constructor treats a bad configuration as fatal,
-   and fatal inside the audio HAL means every sound on the phone stops. */
-bool isStereo(const AudioChannelLayout& layout) {
+/* Only layouts whose first two samples are left and right can be adapted
+   without guessing their meaning. Reject haptics and unknown channel bits. */
+int channelCount(const AudioChannelLayout& layout) {
+    uint32_t bits;
     switch (layout.getTag()) {
         case AudioChannelLayout::Tag::layoutMask:
-            return layout.get<AudioChannelLayout::Tag::layoutMask>() ==
-                   AudioChannelLayout::LAYOUT_STEREO;
+            bits = static_cast<uint32_t>(layout.get<AudioChannelLayout::Tag::layoutMask>());
+            if (bits & ~((1u << 26) - 1)) return 0;
+            break;
         case AudioChannelLayout::Tag::indexMask:
-            return layout.get<AudioChannelLayout::Tag::indexMask>() ==
-                   AudioChannelLayout::INDEX_MASK_2;
+            bits = static_cast<uint32_t>(layout.get<AudioChannelLayout::Tag::indexMask>());
+            if (bits & ~((1u << 24) - 1)) return 0;
+            break;
         default:
-            return false;
+            return 0;
     }
+    return (bits & 3u) == 3u ? __builtin_popcount(bits) : 0;
 }
 
 /* Same bound as RV4A_MAX_FRAMES in the legacy effect: beyond this a frame
@@ -162,9 +164,10 @@ const char* checkConfig(const Parameter::Common& common) {
         in.base.format.pcm != PcmType::FLOAT_32_BIT ||
         out.base.format.pcm != PcmType::FLOAT_32_BIT)
         return "only 32-bit float audio is supported";
-    if (!isStereo(in.base.channelMask) || !isStereo(out.base.channelMask))
-        return "only stereo is supported";
-    if (in.base.sampleRate <= 0 || in.base.sampleRate != out.base.sampleRate)
+    if (!channelCount(in.base.channelMask) || in.base.channelMask != out.base.channelMask)
+        return "matching channel layouts with a front left/right pair are required";
+    if (in.base.sampleRate < 8000 || in.base.sampleRate > 768000 ||
+        in.base.sampleRate != out.base.sampleRate)
         return "input and output rates must match";
     if (in.frameCount <= 0 || out.frameCount <= 0 || in.frameCount > kMaxFrames ||
         out.frameCount > kMaxFrames)
@@ -186,6 +189,8 @@ class Rv4aContext final : public EffectContext {
 
     bool valid() const { return mLegacy != nullptr; }
     void* legacy() const { return mLegacy; }
+    int channels() { return channelCount(getCommon().input.base.channelMask); }
+    float* stereoBuffer() { return mStereo; }
 
     /* Arrives on every route change. The legacy effect keeps its settings and
        loaded payloads across SET_CONFIG and only follows the rate. */
@@ -204,6 +209,7 @@ class Rv4aContext final : public EffectContext {
 
   private:
     void* mLegacy;
+    float mStereo[4096 * 2];
 };
 
 class Rv4aAidlEffect final : public EffectImpl {
@@ -321,10 +327,32 @@ class Rv4aAidlEffect final : public EffectImpl {
        never races a parameter change. in and out are the same buffer. */
     IEffect::Status effectProcessImpl(float* in, float* out, int samples) override {
         if (samples <= 0) return {STATUS_OK, 0, 0};
-        const size_t frames = static_cast<size_t>(samples) / 2;
-        const int32_t rc = mContext && frames
-                                   ? rv4a_legacy_process(mContext->legacy(), in, out, frames)
-                                   : -ENODATA;
+        const int channels = mContext ? mContext->channels() : 0;
+        if (!channels || samples % channels != 0) return {EX_ILLEGAL_ARGUMENT, 0, 0};
+        const size_t frames = static_cast<size_t>(samples) / channels;
+        int32_t rc = -ENODATA;
+        if (channels == 2) {
+            rc = rv4a_legacy_process(mContext->legacy(), in, out, frames);
+        } else {
+            float* stereo = mContext->stereoBuffer();
+            rc = 0;
+            for (size_t offset = 0; offset < frames; offset += 4096) {
+                const size_t count = std::min<size_t>(4096, frames - offset);
+                for (size_t i = 0; i < count; ++i) {
+                    stereo[2 * i] = in[(offset + i) * channels];
+                    stereo[2 * i + 1] = in[(offset + i) * channels + 1];
+                }
+                rc = rv4a_legacy_process(mContext->legacy(), stereo, stereo, count);
+                if (rc != 0) break;
+                for (size_t i = 0; i < count; ++i) {
+                    const float* src = in + (offset + i) * channels;
+                    float* dst = out + (offset + i) * channels;
+                    if (src != dst) memcpy(dst + 2, src + 2, (channels - 2) * sizeof(float));
+                    dst[0] = stereo[2 * i];
+                    dst[1] = stereo[2 * i + 1];
+                }
+            }
+        }
         if (rc != 0) {
             /* Not enabled yet, or a buffer the engine refused. Pass the audio
                through untouched rather than report an error: an effect that
