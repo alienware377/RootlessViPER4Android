@@ -95,6 +95,12 @@ void *__wrap_realloc(void *q, size_t n)
 
 #include IR_SRC
 
+// A JDK's jni.h (the host runs) names the function table with a trailing
+// underscore; the NDK's does not.
+#ifdef _JAVASOFT_JNI_H_
+#define JNINativeInterface JNINativeInterface_
+#endif
+
 // ---- stand-in JNIEnv -------------------------------------------------------
 typedef struct { int len; void *data; } Arr;
 static int strOut = 0, intOut = 0, dblOut = 0, fltOut = 0;
