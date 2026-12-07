@@ -236,7 +236,8 @@ expect "only the V2 library is installed" "$(ls "$MP/system/vendor/lib64/soundfx
 [ ! -d "$MP/libs" ]; ok "the other builds are removed" $?
 expect "install.prop: V2 from the factory's answer" "$(sed -n 's/^hal_version=//p;s/^version_source=//p' "$MP/install.prop" | tr '\n' ' ')" "2 binder "
 expect "install.prop: two configs, the sku one primary" "$(sed -n 's/^configs=//p;s/^primary=//p' "$MP/install.prop" | tr '\n' ' ')" "/vendor/etc/audio/sku_tuna/audio_effects_config.xml 2 "
-grep -q "vendor_file:s0" "$MP/.perms" && grep -q "vendor_configs_file:s0" "$MP/.perms"; ok "library and configs get vendor labels" $?
+CONFIG_LABEL="$(RV4A_ROOT=$R run 'rv4a_label_of /vendor/etc/audio_effects_config.xml')"
+grep -q "vendor_file:s0" "$MP/.perms" && grep -q "$CONFIG_LABEL" "$MP/.perms"; ok "library gets the vendor label, configs keep the original label" $?
 grep -q "with CRLF" "$T/install-ok.log"; ok "it says which copy uses CRLF" $?
 
 R="$T/d1"
@@ -319,6 +320,83 @@ install_case pixelok "$R" "$T/d1.props"; rc=$?
 [ $rc = 0 ] && [ -f "$MP/system/vendor/etc/audio_effects_config.xml" ] && [ ! -d "$MP/configs" ] &&
   grep -q '^create=1' "$MP/install.prop" && grep -q 'path="librv4a_aidl_v3.so"' "$MP/system/vendor/etc/audio_effects_config.xml"
 ok "Pixel with the opt-in: a V3 config is created for the manager to mount" $?
+
+# Partition layouts are independent of phone model and config location.
+echo; echo "[4b] manager layout and runtime symlinks"
+L="$T/layout"; mkdir -p "$L/vendor" "$L/system"
+ln -s ../vendor "$L/system/vendor"
+for manager in Magisk KernelSU APatch; do
+  case "$manager" in
+    Magisk) k=false; a=false; prefix=system/ ;;
+    KernelSU) k=true; a=false; prefix= ;;
+    APatch) k=false; a=true; prefix= ;;
+  esac
+  expect "$manager: separate vendor, missing lib64/soundfx" \
+    "$(KSU=$k APATCH=$a RV4A_ROOT=$L run 'rv4a_module_path /vendor/lib64/soundfx/engine.so')" \
+    "${prefix}vendor/lib64/soundfx/engine.so"
+done
+mkdir -p "$L/vendor/lib64" "$L/odm/effects"
+ln -s ../../odm/effects "$L/vendor/lib64/soundfx"
+expect "KernelSU: soundfx linked into odm" \
+  "$(KSU=true RV4A_ROOT=$L run 'rv4a_module_path /vendor/lib64/soundfx/engine.so')" odm/effects/engine.so
+expect "Magisk: same resolved odm destination in its system tree" \
+  "$(KSU=false APATCH=false RV4A_ROOT=$L run 'rv4a_module_path /vendor/lib64/soundfx/engine.so')" system/odm/effects/engine.so
+L="$T/integrated"; mkdir -p "$L/system/vendor/lib64"; ln -s system/vendor "$L/vendor"
+expect "KernelSU: vendor integrated into system" \
+  "$(KSU=true RV4A_ROOT=$L run 'rv4a_module_path /vendor/lib64/soundfx/engine.so')" system/vendor/lib64/soundfx/engine.so
+L="$T/liblink"; mkdir -p "$L/vendor/lib/custom"; ln -s lib/custom "$L/vendor/lib64"
+expect "APatch: nonstandard lib64 symlink" \
+  "$(APATCH=true RV4A_ROOT=$L run 'rv4a_module_path /vendor/lib64/soundfx/engine.so')" vendor/lib/custom/soundfx/engine.so
+L="$T/unsupported"; mkdir -p "$L/mnt/private"; ln -s mnt/private "$L/vendor"
+KSU=true RV4A_ROOT=$L run 'rv4a_module_path /vendor/lib64/soundfx/engine.so' >/dev/null
+[ $? != 0 ]; ok "unsupported resolved partition is rejected, not silently staged" $?
+L="$T/loop"; mkdir -p "$L"; ln -s vendor "$L/vendor"
+KSU=true RV4A_ROOT=$L run 'rv4a_module_path /vendor/lib64/soundfx/engine.so' >/dev/null
+[ $? != 0 ]; ok "unresolvable partition link is rejected" $?
+L="$T/relocated"; mkdir -p "$L/odm/effects"
+printf 'lib=engine.so\nlib_module_path=system/odm/effects/engine.so\n' > "$L/install.prop"
+echo engine > "$L/odm/effects/engine.so"
+expect "source lookup survives manager relocation of a nonstandard path" \
+  "$(run "rv4a_library_source '$L'")" "$L/odm/effects/engine.so"
+L="$T/oldmodule"; mkdir -p "$L/system/vendor/lib64/soundfx"
+printf 'lib=engine.so\n' > "$L/install.prop"
+echo engine > "$L/system/vendor/lib64/soundfx/engine.so"
+expect "old installs without path metadata remain readable" \
+  "$(run "rv4a_library_source '$L'")" "$L/system/vendor/lib64/soundfx/engine.so"
+
+# Model a metamodule that consumes only the top-level vendor tree.
+R="$T/d1"; mkdir -p "$R/data/adb/metamodule" "$R/system"
+ln -s ../vendor "$R/system/vendor"
+KSU=true KSU_VER=v3.0.1 BINDER_V=2 install_case overlay "$R" "$T/d1.props"; rc=$?
+B="$MP"
+[ $rc = 0 ] && [ -f "$B/vendor/lib64/soundfx/librv4a_aidl_v2.so" ] && [ ! -e "$B/system/vendor" ]
+ok "KernelSU 3: installer stages the library in top-level vendor" $?
+mkdir -p "$R/vendor/lib64/soundfx"
+cp "$B/vendor/lib64/soundfx/librv4a_aidl_v2.so" "$R/vendor/lib64/soundfx/"
+rm -f "$T/mounts"
+( export KSU=true RV4A_ROOT="$R" RV4A_PROC="$R/proc" RV4A_PROPS="$T/d1.props" MOUNTS="$T/mounts"
+  $SH -c ". '$MOD/common/aidl_common.sh'; . '$STUB'; rv4a_boot_check '$B'; rv4a_mount_stage '$B' post-mount" )
+grep -q '^ok: V2' "$B/boot.log" && [ "$(grep -c 'mount -o bind' "$T/mounts")" = 2 ]
+ok "top-level-only vendor overlay passes boot checks and mounts both configs" $?
+mkdir -p "$R/odm/lib64/soundfx"
+echo other > "$R/odm/lib64/soundfx/librv4a_aidl_v2.so"
+RV4A_ROOT=$R RV4A_PROPS=$T/d1.props run "rv4a_lib_visible '$B'"
+[ $? != 0 ]; ok "a different library earlier in the factory search order is not accepted" $?
+rm -f "$R/odm/lib64/soundfx/librv4a_aidl_v2.so"
+mkdir -p "$R/system/lib64/soundfx"
+mv "$R/vendor/lib64/soundfx/librv4a_aidl_v2.so" "$R/system/lib64/soundfx/"
+RV4A_ROOT=$R RV4A_PROPS=$T/d1.props run "rv4a_lib_visible '$B'"
+ok "library mounted at the AOSP system fallback is visible too" $?
+rm -f "$R/system/lib64/soundfx/librv4a_aidl_v2.so"
+rm -rf "$R/data/adb/metamodule"
+
+# Created configs must use the same partition layout, including watchdog paths.
+KSU=true BINDER_V=3 install_case pixelksu "$T/d6" "$T/d1.props"; rc=$?
+[ $rc = 0 ] && [ -f "$MP/vendor/etc/audio_effects_config.xml" ] && [ ! -d "$MP/system" ]
+ok "KernelSU: opt-in created config also lives in top-level vendor" $?
+RV4A_ROOT=$T/d6 run "rv4a_quarantine '$MP' test" >/dev/null
+[ -f "$MP/created_config.rejected" ] && [ -f "$MP/skip_mount" ]
+ok "created config quarantine uses its recorded module path" $?
 
 # ---------------------------------------------------------------- boot checks
 echo; echo "[5] boot watchdog, drift checks and mounting"

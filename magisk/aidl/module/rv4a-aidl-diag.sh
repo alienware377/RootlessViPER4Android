@@ -218,7 +218,8 @@ if [ -d "$MOD" ]; then
   run "cat $MOD/boot.log.1"
   run "cat $MOD/boot.log"
   run "ls -R $MOD | head -n 80"
-  run "ls -lZ $MOD/system/vendor/lib64/soundfx"
+  LIB_MODULE_PATH="$(sed -n 's/^lib_module_path=//p' "$MOD/install.prop" | head -n 1)"
+  run "ls -lZ $MOD/${LIB_MODULE_PATH:-system/vendor/lib64/soundfx}"
   for l in "$MOD"/logcat.*.txt; do
     [ -f "$l" ] && { say "--- saved $(basename "$l") (last 200 lines)"; tail -n 200 "$l" >> "$BODY"; }
   done

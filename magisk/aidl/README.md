@@ -125,7 +125,17 @@ holds the logic, shared with the boot scripts and the host tests.
    original's label.
 
 Mounting: the root manager mounts only the library (a new file in
-`/vendor/lib64/soundfx` needs its overlay). The config copies are bind
+`/vendor/lib64/soundfx` needs its overlay). The installer resolves partition,
+`lib64` and `soundfx` symlinks before choosing a module destination: Magisk
+uses `system/vendor/...` for a separate vendor partition; KernelSU and APatch
+use top-level `vendor/...`. Integrated partitions and links into other
+supported partitions follow their resolved destination instead. Unmountable
+destinations are rejected rather than silently staged in the wrong tree.
+The chosen module path is recorded in `install.prop`, including for opt-in
+created configs. After mounting on KernelSU/APatch, visibility is checked in
+init's namespace against the factory's `/odm`, `/vendor`, `/system`
+`lib64/soundfx` search order; a different copy earlier in that order is not
+accepted. The config copies are bind
 mounted over the device's files by the module itself, in init's mount
 namespace: in `post-fs-data.sh` on Magisk, in `post-mount.sh` on KernelSU and
 APatch (after their overlay, which would otherwise cover them), and only when

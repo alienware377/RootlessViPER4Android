@@ -582,11 +582,63 @@ rv4a_unmount_configs() {
   done
 }
 
-# Is our library where the factory looks for it? Only the root manager can
-# put a new file into /vendor/lib64/soundfx.
+# Resolve existing ancestors, including partition/lib64/soundfx symlinks.
+# The destination itself need not exist. Never write to the device tree.
+rv4a_module_path() (
+  path="$1"; tail=""
+  while [ ! -e "$RV4A_ROOT$path" ] && [ ! -L "$RV4A_ROOT$path" ] && [ "$path" != / ]; do
+    tail="/${path##*/}$tail"; path="${path%/*}"; path="${path:-/}"
+  done
+  resolved="$(readlink -f "$RV4A_ROOT$path" 2>/dev/null)" || exit 1
+  [ -n "$resolved" ] || exit 1
+  path="${resolved#$RV4A_ROOT}$tail"
+  case "$path" in
+    /system/*) echo "${path#/}" ;;
+    /vendor/*|/odm/*|/product/*|/system_ext/*|/oem/*)
+      case "$(rv4a_root_impl)" in
+        Magisk) echo "system$path" ;;
+        *) echo "${path#/}" ;;
+      esac ;;
+    *) return 1 ;;
+  esac
+)
+
+# Also accept old installs and managers that relocate system/vendor.
+rv4a_library_source() (
+  lib="$(rv4a_prop lib "$1/install.prop")"
+  rel="$(rv4a_prop lib_module_path "$1/install.prop")"
+  case "$rel" in
+    ''|/*|*../*) ;;
+    *)
+      [ ! -f "$1/$rel" ] || { echo "$1/$rel"; exit 0; }
+      case "$rel" in
+        system/vendor/*|system/odm/*|system/product/*|system/system_ext/*|system/oem/*)
+          [ ! -f "$1/${rel#system/}" ] || { echo "$1/${rel#system/}"; exit 0; } ;;
+      esac ;;
+  esac
+  for rel in "vendor/lib64/soundfx/$lib" "system/vendor/lib64/soundfx/$lib"; do
+    [ ! -f "$1/$rel" ] || { echo "$1/$rel"; exit 0; }
+  done
+  exit 1
+)
+
+rv4a_created_config() {
+  rel="$(rv4a_prop created_module_path "$1/install.prop")"
+  echo "$1/${rel:-system/vendor/etc/audio_effects_config.xml}"
+}
+
+# Check the AOSP search roots in init's mount namespace, not system/vendor.
 rv4a_lib_visible() {
   lib="$(rv4a_prop lib "$1/install.prop")"
-  [ -n "$lib" ] && cmp -s "$RV4A_ROOT/vendor/lib64/soundfx/$lib" "$1/system/vendor/lib64/soundfx/$lib"
+  source="$(rv4a_library_source "$1")" || return 1
+  [ -n "$lib" ] || return 1
+  for dir in /odm/lib64/soundfx /vendor/lib64/soundfx /system/lib64/soundfx; do
+    if rv4a_in_init test -e "$RV4A_ROOT$dir/$lib"; then
+      rv4a_in_init cmp -s "$RV4A_ROOT$dir/$lib" "$source"
+      return $?
+    fi
+  done
+  return 1
 }
 
 # ---------------------------------------------------------------------------
@@ -605,7 +657,7 @@ rv4a_set_status() {
 
 # Is there a config copy that would be used on this boot?
 rv4a_active() {
-  [ -d "$1/configs" ] || [ -f "$1/system/vendor/etc/audio_effects_config.xml" ]
+  [ -d "$1/configs" ] || [ -f "$(rv4a_created_config "$1")" ]
 }
 
 # Sets our config copies aside for good. Without them the factory reads only
@@ -616,8 +668,8 @@ rv4a_quarantine() {
     rm -rf "$1/configs.rejected"
     mv -f "$1/configs" "$1/configs.rejected" && echo "set our config copies aside: $2"
   fi
-  if [ -f "$1/system/vendor/etc/audio_effects_config.xml" ]; then
-    mv -f "$1/system/vendor/etc/audio_effects_config.xml" "$1/created_config.rejected" &&
+  if [ -f "$(rv4a_created_config "$1")" ]; then
+    mv -f "$(rv4a_created_config "$1")" "$1/created_config.rejected" &&
       echo "set the created config aside: $2"
     # A metamodule mounts its own copy of this file, so the rename above does
     # not reach it. skip_mount does, from the next boot; a reinstall clears it.
@@ -665,8 +717,8 @@ rv4a_boot_check_body() {
     mv "$MODDIR/configs.disabled" "$MODDIR/configs" && echo "restored our configs after a watchdog stop"
   fi
   if [ -f "$MODDIR/created_config.disabled" ]; then
-    mkdir -p "$MODDIR/system/vendor/etc"
-    mv "$MODDIR/created_config.disabled" "$MODDIR/system/vendor/etc/audio_effects_config.xml" &&
+    mkdir -p "$(dirname "$(rv4a_created_config "$MODDIR")")"
+    mv "$MODDIR/created_config.disabled" "$(rv4a_created_config "$MODDIR")" &&
       echo "restored the created config after a watchdog stop"
   fi
 
@@ -681,8 +733,8 @@ rv4a_boot_check_body() {
     if [ "$n" -ge 2 ]; then
       touch "$MODDIR/disable" || echo "WARNING: could not create the disable flag"
       [ -d "$MODDIR/configs" ] && mv "$MODDIR/configs" "$MODDIR/configs.disabled" && echo "set our configs aside (watchdog)"
-      [ -f "$MODDIR/system/vendor/etc/audio_effects_config.xml" ] &&
-        mv "$MODDIR/system/vendor/etc/audio_effects_config.xml" "$MODDIR/created_config.disabled" &&
+      [ -f "$(rv4a_created_config "$MODDIR")" ] &&
+        mv -f "$(rv4a_created_config "$MODDIR")" "$MODDIR/created_config.disabled" &&
         echo "set the created config aside (watchdog)"
       rm -f "$MARK" "$STRIKES"
       rv4a_set_status "$MODDIR" "switched off after $n boots that did not complete. Re-enable it to try again"
@@ -742,12 +794,12 @@ rv4a_boot_check_body() {
   # 4. Our copies: the stock file plus our two lines, nothing else, and the
   #    library they name is the one for this version.
   if [ "$LIB" != "librv4a_aidl_v$VER.so" ] ||
-     [ ! -f "$MODDIR/system/vendor/lib64/soundfx/$LIB" ]; then
+     ! LIB_SOURCE="$(rv4a_library_source "$MODDIR")"; then
     echo "library $LIB missing or not for V$VER"
     rv4a_quarantine "$MODDIR" "the library is missing"
     return 0
   fi
-  chcon u:object_r:vendor_file:s0 "$MODDIR/system/vendor/lib64/soundfx/$LIB" 2>/dev/null
+  chcon u:object_r:vendor_file:s0 "$LIB_SOURCE" 2>/dev/null
   for c in $(rv4a_installed_configs "$P"); do
     [ "$(rv4a_prop create "$P")" = 1 ] && continue
     if ! why="$(rv4a_validate "$RV4A_ROOT$c" "$MODDIR/configs$c" "$LIB")"; then
@@ -781,7 +833,7 @@ rv4a_mount_stage() {
   esac
   {
     if [ "$2" = post-mount ] && ! rv4a_lib_visible "$MODDIR"; then
-      echo "$(rv4a_prop lib "$P") is not in /vendor/lib64/soundfx: the root manager did not mount this module's files. Our configs stay unmounted, the phone runs stock."
+      echo "$(rv4a_prop lib "$P") is not in the factory's /odm, /vendor or /system lib64/soundfx search paths: the root manager did not mount this module's files. Our configs stay unmounted, the phone runs stock."
       rv4a_set_status "$MODDIR" "inactive: the root manager did not mount the library (KernelSU 3 and later need a metamodule such as meta-overlayfs)"
       return 0
     fi

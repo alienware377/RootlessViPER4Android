@@ -17,7 +17,8 @@ SKIPUNZIP=0
 . "$MODPATH/common/aidl_common.sh"
 
 refuse() {
-  rm -rf "$MODPATH/system" "$MODPATH/configs" "$MODPATH/install.prop"
+  rm -rf "$MODPATH/system" "$MODPATH/vendor" "$MODPATH/odm" "$MODPATH/product" \
+    "$MODPATH/system_ext" "$MODPATH/oem" "$MODPATH/configs" "$MODPATH/install.prop"
   ui_print " "
   for l in "$@"; do ui_print "! $l"; done
   ui_print " "
@@ -153,7 +154,7 @@ if [ -f "$OLD_PROP" ] && [ "$(rv4a_prop create "$OLD_PROP")" = 1 ]; then
 fi
 if [ -z "$CANDIDATES" ]; then
   BUILTIN="$(rv4a_builtin_config_path "$FPID")"
-  if [ -n "$BUILTIN" ] && [ ! -e "$BUILTIN" ]; then
+  if [ -n "$BUILTIN" ] && [ ! -e "$RV4A_ROOT$BUILTIN" ]; then
     if [ -f "$RV4A_ROOT$RV4A_CREATE_FLAG" ]; then
       CREATE=1; CANDIDATES="$BUILTIN"; PRIMARY="$BUILTIN"
       ui_print "- This phone ships no effects config; its factory looks"
@@ -197,7 +198,8 @@ PROPS="$TMPDIR/configs.prop"
 N=0
 for c in $CANDIDATES; do
   if [ "$CREATE" = 1 ]; then
-    OUT="$MODPATH/system$c"
+    CREATED_MODULE_PATH="$(rv4a_module_path "$c")" || refuse "Cannot stage the resolved config path $c."
+    OUT="$MODPATH/$CREATED_MODULE_PATH"
     mkdir -p "$(dirname "$OUT")"
     rv4a_minimal_config "$LIB" > "$OUT"
     N=$((N + 1))
@@ -238,17 +240,21 @@ done
 [ "$N" -ge 1 ] || refuse "No config could be patched."
 
 # --- 6. files and labels ----------------------------------------------------
-LIBDIR="$MODPATH/system/vendor/lib64/soundfx"
+LIB_MODULE_PATH="$(rv4a_module_path "/vendor/lib64/soundfx/$LIB")" ||
+  refuse "The resolved vendor library path is outside the partitions this root manager can mount."
+LIBDIR="$MODPATH/${LIB_MODULE_PATH%/*}"
 mkdir -p "$LIBDIR"
-cp "$MODPATH/libs/$ABI/$LIB" "$LIBDIR/$LIB"
+cp "$MODPATH/libs/$ABI/$LIB" "$LIBDIR/$LIB" || refuse "Could not stage $LIB."
 rm -rf "$MODPATH/libs"
-set_perm_recursive "$MODPATH/system" 0 0 0755 0644
+for PART in system vendor odm product system_ext oem; do
+  [ ! -d "$MODPATH/$PART" ] || set_perm_recursive "$MODPATH/$PART" 0 0 0755 0644
+done
 # The factory runs in a vendor domain. The library carries the label the
 # soundfx folder's own libraries have; each config copy carries its
 # original's (recorded in install.prop and set again at every boot).
 set_perm "$LIBDIR/$LIB" 0 0 0644 u:object_r:vendor_file:s0
 if [ "$CREATE" = 1 ]; then
-  set_perm "$MODPATH/system$PRIMARY" 0 0 0644 u:object_r:vendor_configs_file:s0
+  set_perm "$MODPATH/$CREATED_MODULE_PATH" 0 0 0644 u:object_r:vendor_configs_file:s0
 else
   i=1
   for c in $CANDIDATES; do
@@ -264,6 +270,8 @@ ui_print "- Installed $LIB"
   echo "version_source=$VSRC"
   echo "vintf_version=$VV"
   echo "lib=$LIB"
+  echo "lib_module_path=$LIB_MODULE_PATH"
+  [ "$CREATE" != 1 ] || echo "created_module_path=$CREATED_MODULE_PATH"
   echo "primary=$PRIMARY"
   echo "configs=$N"
   echo "create=$CREATE"
