@@ -44,5 +44,5 @@ pidof() { case "$1" in audioserver) pop "$SEQ_AS" ;; *) pop "$SEQ_HOST" ;; esac;
 cmd() { echo "notification: $*" >> "$NOTIFY"; }
 # Never a real kill: the pids here are made up and may exist on the host.
 kill() { echo "kill $*" >> "${KILLS:-/dev/null}"; }
-mount() { echo "mount $*" >> "$MOUNTS"; }
+mount() { echo "mount $*" >> "$MOUNTS"; [ -z "$MOUNT_FAIL" ] || [ "$4" != "$RV4A_ROOT$MOUNT_FAIL" ]; }
 umount() { echo "umount $*" >> "$UMOUNT"; [ -z "$UNMOUNT_FAIL" ]; }

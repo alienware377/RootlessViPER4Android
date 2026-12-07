@@ -515,6 +515,50 @@ install_case pxupdate "$PX" "$T/d1.props"; rc=$?
 ok "Pixel: an update over our own created config stays a created config" $?
 rm -rf "$OLDM" "$PX/vendor/etc/audio_effects_config.xml"
 
+echo; echo "[5b] transactional config mounts"
+TX="$T/transaction"; mkdir -p "$TX/configs" "$TX/proc/1"
+cat > "$TX/install.prop" <<'EOF'
+primary=/vendor/etc/audio_effects_config.xml
+configs=3
+config_1=/vendor/etc/audio_effects.xml
+config_2=/vendor/etc/audio_effects_config.xml
+config_3=/system/etc/audio_effects.xml
+EOF
+for c in /vendor/etc/audio_effects.xml /vendor/etc/audio_effects_config.xml /system/etc/audio_effects.xml; do
+  mkcfg "$TX/configs$c"
+done
+tx_mount() {
+  : > "$TX/mounts"; : > "$TX/umounts"
+  RV4A_ROOT="$TX" RV4A_PROC="$TX/proc" MOUNTS="$TX/mounts" UMOUNT="$TX/umounts" \
+    MOUNT_FAIL="${1:-}" UNMOUNT_FAIL="${2:-}" $SH -c ". '$MOD/common/aidl_common.sh'; . '$STUB'; rv4a_mount_configs '$TX'" > "$TX/log" 2>&1
+}
+: > "$TX/proc/1/mountinfo"
+tx_mount; ok "all three selected configs mount successfully" $?
+tx_mount /vendor/etc/audio_effects_config.xml; rc=$?
+[ "$rc" = 1 ] && [ "$(wc -l < "$TX/mounts")" = 2 ] && [ "$(wc -l < "$TX/umounts")" = 1 ] &&
+  grep -q 'audio_effects_config.xml' "$TX/status"
+ok "legacy copy mounts first, primary fails: rollback and report primary path" $?
+tx_mount /system/etc/audio_effects.xml; rc=$?
+[ "$rc" = 1 ] && [ "$(wc -l < "$TX/umounts")" = 2 ]
+ok "secondary failure rolls back both earlier mounts too" $?
+printf '1 2 0:1 /adb/modules/rv4a_engine_aidl/configs/vendor/etc/audio_effects.xml /vendor/etc/audio_effects.xml rw - ext4 /dev/x rw\n' > "$TX/proc/1/mountinfo"
+tx_mount /vendor/etc/audio_effects_config.xml; rc=$?
+[ "$rc" = 1 ] && grep -q '/vendor/etc/audio_effects.xml' "$TX/umounts"
+ok "failure also removes a partial mount left by an earlier stage" $?
+tx_mount /vendor/etc/audio_effects_config.xml 1; rc=$?
+[ "$rc" = 1 ] && grep -q 'rollback incomplete, reboot required' "$TX/status"
+ok "rollback failure is reported without hiding the original failed mount" $?
+: > "$TX/proc/1/mountinfo"
+mv "$TX/configs/vendor/etc/audio_effects_config.xml" "$TX/primary.saved"
+tx_mount; rc=$?
+[ "$rc" = 1 ] && grep -q 'config copy missing: /vendor/etc/audio_effects_config.xml' "$TX/status" && [ -s "$TX/umounts" ]
+ok "a missing selected copy is a failure, not silently skipped" $?
+mv "$TX/primary.saved" "$TX/configs/vendor/etc/audio_effects_config.xml"
+sed -i 's|^primary=.*|primary=/odm/etc/missing.xml|' "$TX/install.prop"
+tx_mount; rc=$?
+[ "$rc" = 1 ] && [ ! -s "$TX/mounts" ] && grep -q 'primary config /odm/etc/missing.xml is not selected' "$TX/status"
+ok "primary must belong to the selected set before mounting anything" $?
+
 echo; echo "[6] the watch from late_start on (service.sh)"
 svc_case() {  # svc_case <factory pids> <audioserver pids>: service check on a fresh install
   echo 1000 > "$CLOCK"
@@ -549,7 +593,7 @@ svc_case() {  # svc_case <factory pids> <audioserver pids>: service check on a f
   ( export RV4A_ROOT="$R" RV4A_PROPS="$T/s.props" RV4A_PROC="$PR" RV4A_MONITOR_LIMIT=40 \
            SEQ_HOST="$T/seq_host" SEQ_AS="$T/seq_as" NOTIFY="$T/notify" UMOUNT="$T/umount" KILLS="$T/kills" \
             NO_FACTORY="${SVC_NO_FACTORY:-}" BINDER_V="${BINDER_V-${NDKV:-2}}" NO_INIT_OWNER="${NO_INIT_OWNER:-}" RESTART_FAIL="${RESTART_FAIL:-}" \
-            BINDER_FAIL_AFTER="${BINDER_FAIL_AFTER:-}" UNMOUNT_FAIL="${UNMOUNT_FAIL:-}" \
+             BINDER_FAIL_AFTER="${BINDER_FAIL_AFTER:-}" UNMOUNT_FAIL="${UNMOUNT_FAIL:-}" MOUNT_FAIL="${MOUNT_FAIL:-}" \
             MOUNTS="$T/mounts" ROOT_END_AFTER="${ROOT_END_AFTER:-}" QUERY_FAIL_AFTER="${QUERY_FAIL_AFTER:-}"
     $SH -c ". '$MOD/common/aidl_common.sh'; . '$STUB'; rv4a_service_check '$B'" ) >/dev/null 2>&1
   for c in /vendor/etc/audio/sku_tuna/audio_effects_config.xml /vendor/etc/audio_effects_config.xml; do
@@ -613,6 +657,11 @@ expect "failed config unmount prevents a second restart with suspect entries" "$
 SERVICE_ONLY=1 FIRST_LOADED=libother.so BINDER_V=2 svc_case "100 101" "200 201"
 [ "$(grep -c 'mount -o bind' "$T/mounts")" = 2 ] && grep -q running "$B/status" && [ ! -f "$B/.boot_incomplete" ]
 ok "service-only root validates, mounts and activates without installer flags or early hooks" $?
+SERVICE_ONLY=1 FIRST_LOADED=libother.so MOUNT_FAIL=/vendor/etc/audio_effects_config.xml svc_case "100 101" "200 201"
+[ ! -s "$T/kills" ] && grep -q "inactive: could not mount our copy over /vendor/etc/audio_effects_config.xml" "$B/status" &&
+  grep -q 'umount -l.*/vendor/etc/audio/sku_tuna/audio_effects_config.xml' "$T/umount" &&
+  [ ! -f "$B/.boot_incomplete" ] && [ -d "$CF" ]
+ok "partial service-stage mount rolls back and never restarts audio or quarantines configs" $?
 NOBOOT=1 ROOT_END_AFTER=1010 svc_case "100" "200"
 [ -d "$CF" ] && [ ! -d "$B/configs.rejected" ] && [ ! -f "$B/.boot_incomplete" ] && grep -q 'root session ended' "$B/boot.log"
 ok "losing temporary root stops the watch without quarantine or boot strikes" $?

@@ -564,24 +564,51 @@ rv4a_label_of() {
 }
 
 # rv4a_mount_configs <moddir>: mounts every config copy this install has.
-# Prints what it did. Returns 1 when one could not be mounted.
-rv4a_mount_configs() {
-  rc=0
-  for c in $(rv4a_installed_configs "$1/install.prop"); do
+# Prints what it did. On failure, roll back the whole selected set, including
+# copies mounted by an earlier stage. A partial set must never activate audio.
+rv4a_mount_configs() (
+  configs="$(rv4a_installed_configs "$1/install.prop")"
+  primary="$(rv4a_prop primary "$1/install.prop")"
+  primary_found=no; mounted=""; failure=""
+  for c in $configs; do
+    [ "$c" != "$primary" ] || primary_found=yes
+    rv4a_our_mount "$c" && mounted="$c $mounted"
+  done
+  if [ "$primary_found" != yes ]; then
+    failure="primary config ${primary:-missing} is not selected"
+  fi
+  for c in $configs; do
+    [ -z "$failure" ] || break
     src="$1/configs$c"
-    [ -f "$src" ] || continue
+    if [ ! -f "$src" ]; then
+      failure="config copy missing: $c"; break
+    fi
     if rv4a_our_mount "$c"; then echo "already mounted: $c"; continue; fi
     lbl="$(rv4a_prop "label_$(rv4a_config_index "$1" "$c")" "$1/install.prop")"
     chcon "${lbl:-u:object_r:vendor_configs_file:s0}" "$src" 2>/dev/null
     chmod 0644 "$src" 2>/dev/null
     if rv4a_in_init mount -o bind "$src" "$RV4A_ROOT$c" 2>/dev/null; then
       echo "mounted our copy over $c"
+      mounted="$c $mounted"
     else
-      echo "could not mount our copy over $c"; rc=1
+      failure="could not mount our copy over $c"; break
     fi
   done
-  return $rc
-}
+  [ -n "$failure" ] || return 0
+  echo "$failure; rolling back config mounts, leaving audio alone"
+  rollback_failed=no
+  for c in $mounted; do
+    if rv4a_in_init umount -l "$RV4A_ROOT$c" 2>/dev/null; then
+      echo "unmounted our copy of $c"
+    else
+      echo "could not unmount our copy of $c; reboot is required"
+      rollback_failed=yes
+    fi
+  done
+  [ "$rollback_failed" = no ] || failure="$failure; rollback incomplete, reboot required"
+  rv4a_set_status "$1" "inactive: $failure"
+  return 1
+)
 
 rv4a_config_index() {
   n="$(rv4a_prop configs "$1/install.prop")"
@@ -877,7 +904,7 @@ rv4a_mount_stage() {
     if { [ "$2" != post-fs-data ] || rv4a_late_load; } && ! rv4a_lib_visible "$MODDIR"; then
       echo "$(rv4a_prop lib "$P") is not in the factory's /odm, /vendor or /system lib64/soundfx search paths: the root manager did not mount this module's files. Our configs stay unmounted, the phone runs stock."
       rv4a_set_status "$MODDIR" "inactive: the root manager did not mount the library (KernelSU 3 and later need a metamodule such as meta-overlayfs)"
-      return 0
+      return 1
     fi
     # Another module's copy mounted since post-fs-data would be what we read
     # here; our copy was made from the stock file, so do not cover theirs.
@@ -886,7 +913,7 @@ rv4a_mount_stage() {
       if ! rv4a_our_mount "$c" && [ "$(rv4a_config_sig "$RV4A_ROOT$c")" != "$(rv4a_prop "sig_$i" "$P")" ]; then
         echo "$c is no longer the stock file at mount time (another module?); not mounting"
         rv4a_set_status "$MODDIR" "inactive: $c was replaced by something else at boot"
-        return 0
+        return 1
       fi
       i=$((i + 1))
     done
@@ -987,7 +1014,11 @@ rv4a_service_check() {
   for c in $(rv4a_installed_configs "$P"); do
     rv4a_our_mount "$c" || NEEDS_ACTIVATION=yes
   done
-  rv4a_mount_stage "$MODDIR" service
+  if ! rv4a_mount_stage "$MODDIR" service; then
+    rm -f "$MODDIR/.boot_incomplete" "$MODDIR/.boot_strikes"
+    rv4a_log "config mounting failed; the audio HAL is left alone (see status)"
+    return 0
+  fi
 
   if rv4a_active "$MODDIR"; then
     exposed=no
