@@ -14,6 +14,24 @@ jobs:
           java-version: 17
           distribution: adopt
 
+      # Without this the runner has no keystore/debug.keystore, so the build
+      # falls back to Android's own debug key and the APKs cannot install over
+      # a release. Writing it here means CI output matches what ships.
+      - name: Restore signing key
+        env:
+          RELEASE_KEYSTORE_B64: ${{ secrets.RELEASE_KEYSTORE_B64 }}
+        run: |
+          if [ -z "$RELEASE_KEYSTORE_B64" ]; then
+            echo "No signing key available, this build cannot install over a release."
+            exit 0
+          fi
+          mkdir -p keystore
+          printf '%s' "$RELEASE_KEYSTORE_B64" | base64 -d > keystore/debug.keystore
+          # Print the fingerprint so a run can be checked against the shipped cert
+          # rather than trusted because the step was green.
+          keytool -list -v -keystore keystore/debug.keystore -storepass android \
+            | grep 'SHA256:'
+
       - name: Build rootless release APK (FOSS, optimized)
         run: ./gradlew assembleRootlessFdroidRelease --no-daemon
 
