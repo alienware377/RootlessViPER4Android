@@ -1,0 +1,56 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Global mode: settings -->
+    <string name="global_mode_header">全局模式 (实验性)</string>
+    <string name="global_mode_header_summary">使用 Android 内置特效而不是录制声音</string>
+    <string name="global_mode_switch">全局模式</string>
+    <string name="global_mode_switch_summary">无需录制权限，且适用于阻止录制的应用。只有均衡器、低音、压缩器和限制器生效。可能无法在所有手机上运行。</string>
+    <string name="global_mode_unavailable">此手机缺少全局模式所需的内置音效</string>
+    <string name="global_mode_info">这款应用会录制手机播放的内容，对其进行修改，然后再回放。这需要屏幕录制权限，某些应用程序（如 Spotify）拒绝录制。\n\n全局模式不会记录任何内容。它会调用 Android 自带的音效，也就是音乐播放器均衡器所使用的音效，并根据你的设置进行配置。因此，它适用于所有应用，且不会弹出录音提示。\n\n限制在于：Android 的效果仅支持均衡器、压缩器和限制器。多段均衡、图形均衡（包括 AutoEq 和 Match EQ）、参数均衡、低音增强、FET 压缩器、最大化器、输出控制和声道平衡都会保留。开启全局模式时，其他所有卡片都会变灰，并在切换回来时保留原有设置。\n\n它会带来少许延迟（约 40 毫秒），不同手机的处理效果不一。检查页面会显示 Android 对其的处理结果。</string>
+    <string name="global_target">要改变的内容</string>
+    <string name="global_target_all">所有声音</string>
+    <string name="global_target_apps">分别处理每个应用</string>
+    <string name="global_target_info">“所有声音”会覆盖手机主音频输出端的所有声音，包括那些未声明自己正在播放的应用。“分别处理每个应用”仅能作用于向均衡器声明自身状态的应用（如 Poweramp、Neutron、Musicolet、VLC 等），或在播放时被本应用检测到的应用。如果您的手机使用“所有声音”模式无效，请选此项。</string>
+    <string name="global_precision">精度</string>
+    <string name="global_precision_20">低延迟（约 20 毫秒）</string>
+    <string name="global_precision_40">正常（约 40 毫秒延迟）</string>
+    <string name="global_precision_80">精细低音（约 85 毫秒延迟，视频可能出现音画不同步）</string>
+    <string-array name="global_target_entries">
+        <item>@string/global_target_all</item>
+        <item>@string/global_target_apps</item>
+    </string-array>
+    <string-array name="global_precision_entries">
+        <item>@string/global_precision_20</item>
+        <item>@string/global_precision_40</item>
+        <item>@string/global_precision_80</item>
+    </string-array>
+    <string name="global_auto_preamp">防止削波</string>
+    <string name="global_auto_preamp_summary">根据 EQ 上的最大增益量来衰减整体音量，防止强化的声音出现失真</string>
+    <string name="global_check">检查全局模式</string>
+    <string name="global_check_summary">查看安卓系统是否接受了此效果，并复制诊断报告</string>
+    <string name="global_mode_capture_running">录制模式正在运行，因此先将其停止</string>
+    <!-- Global mode: cards -->
+    <string name="global_card_needs_capture">需要录制模式。在全局模式开启时关闭，您的设置将被保留。</string>
+    <string name="global_card_partial">此处全局模式使用的是 Android 系统均衡器，因此部分选项不会生效</string>
+    <string name="global_card_bass_note">全局模式改用固定的低音搁架滤波</string>
+    <string name="global_notice_title">全局模式已开启</string>
+    <string name="global_notice_body">只有均衡器、低音、压缩器和限制器生效。点击以检查它正在运行。</string>
+    <string name="global_chain_order_note">在全局模式下，安卓系统的处理顺序固定为：增益、均衡器、压缩器、最大化器、限制器。关闭全局模式后，将恢复您保存的自定义顺序。</string>
+    <!-- Global mode: service and notifications -->
+    <string name="global_notification_title">全局模式已开启</string>
+    <string name="global_notification_text">您的均衡器设置已通过安卓系统应用</string>
+    <string name="global_start_failed_title">无法启动全局模式</string>
+    <string name="global_start_failed_text">安卓系统拒绝了这个效果：%1$s。打开检查屏幕了解详情。</string>
+    <string name="global_taken_over_title">另一个应用接管了声音效果</string>
+    <string name="global_taken_over_text">全局模式已停止改变声音。点击“夺回”重试。</string>
+    <string name="global_take_back">夺回</string>
+    <string name="global_resume_title">全局模式已停止</string>
+    <string name="global_resume_text">点击以重新开启</string>
+    <!-- Global mode: check screen -->
+    <string name="global_check_title">全局模式检查</string>
+    <string name="global_check_copy">复制报告</string>
+    <string name="global_check_refresh">刷新</string>
+    <string name="global_check_battery">电池设置</string>
+    <string name="global_check_copied">报告已复制</string>
+    <string name="global_check_loading">正在读取系统状态…</string>
+</resources>

@@ -1,0 +1,68 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources xmlns:xliff="urn:oasis:names:tc:xliff:document:1.2">
+    <string-array name="vdynbass_modes">
+        <item>发烧头戴式 (v1)</item>
+        <item>高端头戴式 (v2)</item>
+        <item>普通头戴式 (v2)</item>
+        <item>入门头戴式 (v2)</item>
+        <item>普通入耳式 (v2)</item>
+        <item>发烧头戴式 (v1)</item>
+        <item>高端头戴式 (v1)</item>
+        <item>普通头戴式 (v1)</item>
+        <item>普通入耳式 (v1)</item>
+        <item>Apple 耳塞</item>
+        <item>Monster 耳塞</item>
+        <item>Moto 耳塞</item>
+        <item>Philips 耳塞</item>
+        <item>SHP2000</item>
+        <item>SHP9000</item>
+        <item>未知类型 I</item>
+        <item>未知类型 II</item>
+        <item>未知类型 III</item>
+        <item>未知类型 IV</item>
+        <item>自定义（使用手动滑块）</item>
+    </string-array>
+    <string-array name="dyneq_modes">
+        <item>高于阈值的部分</item>
+        <item>低于阈值的部分</item>
+    </string-array>
+    <string-array name="maxr_clip_shapes">
+        <item>平滑（最高密度）</item>
+        <item>经典</item>
+        <item>坚硬（仅削峰值）</item>
+    </string-array>
+    <string-array name="ms_modes">
+        <item>整个立体声声场</item>
+        <item>仅中心（中置）</item>
+        <item>仅边缘（侧置）</item>
+    </string-array>
+    <string-array name="loudness_modes">
+        <item>经典（双搁架滤波）</item>
+        <item>ISO 226:2023 等响曲线</item>
+    </string-array>
+    <string-array name="binaural_sources">
+        <item>内置：MIT KEMAR 仿真头</item>
+        <item>我自己的 SOFA 文件</item>
+    </string-array>
+    <string-array name="shaper_focus_modes">
+        <item>狭窄峰值</item>
+        <item>平衡</item>
+        <item>宽频刺耳感</item>
+    </string-array>
+    <string-array name="exciter_characters">
+        <item>温暖</item>
+        <item>复古</item>
+        <item>磁带</item>
+        <item>电子管</item>
+        <item>三极管</item>
+    </string-array>
+    <string-array name="pitchshift_modes">
+        <item>颗粒（即时）</item>
+        <item>平滑（更干净，略有延迟）</item>
+        <item>Rubber Band（最佳，需插件）</item>
+        <item>Rubber Band，保持人声特性</item>
+        <item>Signalsmith（非常干净，内置，0.15 秒延迟）</item>
+        <item>Signalsmith，保持人声特性</item>
+    </string-array>
+    <!-- Match EQ -->
+</resources>
