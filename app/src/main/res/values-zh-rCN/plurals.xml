@@ -3,10 +3,19 @@
     <plurals name="nodes">
         <item quantity="other">%d 个节点</item>
     </plurals>
+    <plurals name="peq_bands_count">
+        <item quantity="other">%d 个频段</item>
+    </plurals>
     <plurals name="custom_parameters">
         <item quantity="other">%d 个自定义参数</item>
     </plurals>
     <plurals name="unsupported_apps">
         <item quantity="other">%d 个不支持的应用已被自动排除，点击查看详情。</item>
+    </plurals>
+    <plurals name="squig_hit_variants">
+        <item quantity="other">%1$s, %2$s, %3$d 版本</item>
+    </plurals>
+    <plurals name="squig_some_unreachable">
+        <item quantity="other">无法访问 %d 个站点，其图表已被排除。</item>
     </plurals>
 </resources>
