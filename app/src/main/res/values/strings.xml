@@ -186,6 +186,7 @@
     <string name="peq_edit_hint">EqualizerAPO format</string>
     <string name="peq_preamp">Preamp</string>
     <string name="peq_preamp_range">Value between -30dB and 30dB</string>
+    <string name="knob_value_range">Value between %1$s and %2$s</string>
 
     <string name="geq_enable">Arbitrary response equalizer</string>
     <string name="geq_nodes">Magnitude response</string>

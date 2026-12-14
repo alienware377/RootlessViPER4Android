@@ -6,11 +6,19 @@ import android.graphics.Paint
 import android.graphics.RectF
 import android.graphics.Typeface
 import android.util.AttributeSet
+import android.text.InputType
+import android.text.method.DigitsKeyListener
 import android.util.TypedValue
+import android.view.LayoutInflater
 import android.view.MotionEvent
 import android.view.View
+import android.view.ViewConfiguration
+import android.view.WindowManager
 import androidx.core.content.withStyledAttributes
+import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import me.timschneeberger.rootlessjamesdsp.R
+import me.timschneeberger.rootlessjamesdsp.databinding.DialogTextinputBinding
+import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.exp
@@ -22,8 +30,9 @@ import kotlin.math.sin
 /**
  * A rotary control, like the knobs on a hardware EQ.
  *
- * Drag up/down to change the value. Frequency-style knobs can use a
- * logarithmic scale so the low end isn't crammed into a few degrees.
+ * Drag up/down to change the value, or tap to type it in. Frequency-style
+ * knobs can use a logarithmic scale so the low end isn't crammed into a few
+ * degrees.
  */
 class KnobView(context: Context, attrs: AttributeSet?) : View(context, attrs) {
 
@@ -93,7 +102,12 @@ class KnobView(context: Context, attrs: AttributeSet?) : View(context, attrs) {
 
     private var listener: (() -> Unit)? = null
     private var lastY = 0f
+    private var downX = 0f
+    private var downY = 0f
     private var dragging = false
+    // Until the finger has moved past the touch slop, the touch is still a tap
+    private var turning = false
+    private val touchSlop = ViewConfiguration.get(context).scaledTouchSlop
 
     var value: Float = 0f
         set(newValue) {
@@ -264,12 +278,21 @@ class KnobView(context: Context, attrs: AttributeSet?) : View(context, attrs) {
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
                 lastY = event.y
+                downX = event.x
+                downY = event.y
                 dragging = true
+                turning = false
                 parent?.requestDisallowInterceptTouchEvent(true)
                 return true
             }
             MotionEvent.ACTION_MOVE -> {
                 if (!dragging) return false
+                if (!turning) {
+                    if (abs(event.x - downX) < touchSlop && abs(event.y - downY) < touchSlop) return true
+                    turning = true
+                    lastY = event.y
+                    return true
+                }
                 val delta = lastY - event.y
                 if (abs(delta) < 0.5f) return true
                 lastY = event.y
@@ -280,9 +303,11 @@ class KnobView(context: Context, attrs: AttributeSet?) : View(context, attrs) {
                 return true
             }
             MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                val tapped = event.actionMasked == MotionEvent.ACTION_UP && dragging && !turning
                 dragging = false
+                turning = false
                 parent?.requestDisallowInterceptTouchEvent(false)
-                performClick()
+                if (tapped) performClick()
                 return true
             }
         }
@@ -291,6 +316,48 @@ class KnobView(context: Context, attrs: AttributeSet?) : View(context, attrs) {
 
     override fun performClick(): Boolean {
         super.performClick()
+        if (isEnabled) showValueInput()
         return true
+    }
+
+    private fun plainNumber(v: Float): String {
+        return if (precision <= 0) v.roundToInt().toString()
+               else String.format(Locale.ROOT, "%.${precision}f", v)
+    }
+
+    /** Asks for an exact value; anything outside the range is brought inside it. */
+    private fun showValueInput() {
+        val content = DialogTextinputBinding.inflate(LayoutInflater.from(context))
+        content.textInputLayout.hint = context.getString(
+            R.string.knob_value_range,
+            plainNumber(minValue) + unit, plainNumber(maxValue) + unit
+        )
+        content.textInputLayout.suffixText = unit.ifEmpty { null }
+        // The number pad's own filter drops a comma, which is the decimal mark
+        // in much of the world, so the allowed characters are set by hand.
+        val signed = minValue < 0f
+        content.text1.keyListener = DigitsKeyListener.getInstance(if (signed) "0123456789.,-" else "0123456789.,")
+        content.text1.setRawInputType(
+            InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL or
+                    (if (signed) InputType.TYPE_NUMBER_FLAG_SIGNED else 0)
+        )
+        content.text1.setText(plainNumber(value))
+        content.text1.setSelectAllOnFocus(true)
+
+        val dialog = MaterialAlertDialogBuilder(context)
+            .setTitle(label.ifEmpty { null })
+            .setView(content.root)
+            .setPositiveButton(android.R.string.ok) { _, _ ->
+                val typed = content.text1.text?.toString()?.trim()?.replace(',', '.')?.toFloatOrNull()
+                if (typed != null && typed.isFinite()) {
+                    value = typed
+                    listener?.invoke()
+                }
+            }
+            .setNegativeButton(android.R.string.cancel, null)
+            .create()
+        dialog.window?.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_VISIBLE)
+        dialog.show()
+        content.text1.requestFocus()
     }
 }
