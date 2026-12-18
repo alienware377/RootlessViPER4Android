@@ -580,7 +580,6 @@
     <string name="backup_restore">คืนค่าการสำรองข้อมูล</string>
     <string name="backup_restore_summary">คืนค่าการตั้งค่าจากไฟล์สำรอง</string>
     <string name="backup_automatic_backup">สำรองข้อมูลอัตโนมัติ</string>
-    <string name="backup_compat_info">การสำรองข้อมูลประกอบด้วยการตอบสนองแบบอิมพัลส์ สคริปต์ ไฟล์ VDC ค่าที่ตั้งไว้ล่วงหน้า และการกำหนดค่าเสียงปัจจุบันเพื่อความเข้ากันได้สูงสุดกับเวอร์ชันอื่นๆ</string>
     <string name="backup_restore_mode_title">โหมดการคืนค่า</string>
     <string name="backup_restore_mode_clean">ล้างการคืนค่า (ลบไฟล์ที่มีอยู่ทั้งหมด)</string>
     <string name="backup_restore_mode_dirty">การคืนค่าสกปรก (เขียนทับเท่านั้น)</string>

@@ -579,7 +579,6 @@
     <string name="backup_restore">Ripristina backup</string>
     <string name="backup_restore_summary">Ripristina le impostazioni da un file di backup</string>
     <string name="backup_automatic_backup">Backup automatico</string>
-    <string name="backup_compat_info">I backup includono esclusivamente le risposte impulsive, gli script, i file VDC, le preimpostazioni e la configurazione audio corrente per la massima compatibilità con le altre versioni.</string>
     <string name="backup_restore_mode_title">Modalità ripristino</string>
     <string name="backup_restore_mode_clean">Ripristino completo (cancella tutti i file esistenti)</string>
     <string name="backup_restore_mode_dirty">Ripristino parziale (sovrascrivi soltanto)</string>

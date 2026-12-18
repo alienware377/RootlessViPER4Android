@@ -579,7 +579,6 @@
     <string name="backup_restore">백업 복원</string>
     <string name="backup_restore_summary">백업 파일에서 설정 복원</string>
     <string name="backup_automatic_backup">자동 백업</string>
-    <string name="backup_compat_info">백업은 다른 버전과 최대의 호환성을 위해 임펄스 응답, 스크립트, VDC 파일, 프리셋 및 현재 오디오 구성만 포함되어 있습니다.</string>
     <string name="backup_restore_mode_title">복원 모드</string>
     <string name="backup_restore_mode_clean">클린 복원 (모든 파일 삭제)</string>
     <string name="backup_restore_mode_dirty">더티 복원 (덮어쓰기만)</string>

@@ -4,9 +4,14 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import com.hippo.unifile.UniFile
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.runBlocking
 import me.timschneeberger.rootlessjamesdsp.BuildConfig
 import me.timschneeberger.rootlessjamesdsp.R
+import me.timschneeberger.rootlessjamesdsp.model.room.AppBlocklistDatabase
 import me.timschneeberger.rootlessjamesdsp.preference.FileLibraryPreference
 import me.timschneeberger.rootlessjamesdsp.utils.Constants
 import me.timschneeberger.rootlessjamesdsp.utils.extensions.AssetManagerExtensions.setAssetsInstalledVersion
@@ -83,7 +88,8 @@ class BackupManager(private val context: Context): KoinComponent {
                     META_MIN_VERSION_CODE to BuildConfig.VERSION_CODE.toString(),
                     META_FLAVOR to BuildConfig.FLAVOR,
                     META_IS_BACKUP to true.toString(),
-                    META_HAS_DEVICE_PROFILES to deviceProfiles.toString()
+                    META_HAS_DEVICE_PROFILES to deviceProfiles.toString(),
+                    META_HAS_APP_STATE to true.toString()
                 )
 
                 sources.forEach { c.add(it.file, it.entryPath) }
@@ -99,7 +105,40 @@ class BackupManager(private val context: Context): KoinComponent {
             Timber.e(e)
             file?.delete()
             throw e
+        } finally {
+            appStateDir.deleteRecursively()
         }
+    }
+
+    private val appStateDir get() = File(context.cacheDir, "backup-app-state")
+
+    private val blocklistDao get() =
+        AppBlocklistDatabase.getDatabase(context, CoroutineScope(Dispatchers.IO)).appBlocklistDao()
+
+    /**
+     * The app settings and the excluded apps, written as files so they go into
+     * the archive (and the unchanged check) like everything else.
+     */
+    private fun appStateSources(): List<BackupFingerprint.Source> {
+        val dir = appStateDir.apply { deleteRecursively(); mkdirs() }
+        val out = mutableListOf<BackupFingerprint.Source>()
+
+        val settings = File(dir, "settings.json")
+        settings.writeText(AppStateBackup.encodeSettings(
+            context.getSharedPreferences(Constants.PREF_APP, Context.MODE_PRIVATE).all,
+            AppStateBackup.localKeyNames(context)
+        ))
+        out.add(BackupFingerprint.Source(AppStateBackup.FILE_SETTINGS, settings))
+
+        runCatching { runBlocking { blocklistDao.getAll().first() } }
+            .onFailure { Timber.w(it, "Could not read the excluded apps") }
+            .getOrNull()
+            ?.let { apps ->
+                val excluded = File(dir, "excluded_apps.json")
+                excluded.writeText(AppStateBackup.encodeExcludedApps(apps))
+                out.add(BackupFingerprint.Source(AppStateBackup.FILE_EXCLUDED_APPS, excluded))
+            }
+        return out
     }
 
     /** Every file a backup holds, with the name it has inside the archive. */
@@ -127,6 +166,8 @@ class BackupManager(private val context: Context): KoinComponent {
                 ?.filter { FileLibraryPreference.matchesType(entry.key, it.name) }
                 ?.forEach { out.add(BackupFingerprint.Source("${entry.key}/${it.name}", it)) }
         }
+
+        out.addAll(appStateSources())
         return out
     }
 
@@ -163,6 +204,8 @@ class BackupManager(private val context: Context): KoinComponent {
     private fun trimBackups(dir: UniFile, justWritten: String?) {
         try {
             val keep = preferences.get<String>(R.string.key_backup_maximum).toIntOrNull() ?: 2
+            // 0 keeps every backup
+            if (keep <= 0) return
             val backups = dir.listFiles { _, filename -> backupRegex.matches(filename) }.orEmpty()
             val remove = BackupFingerprint.expired(backups.mapNotNull { it.name }, keep, justWritten).toSet()
             backups.filter { it.name in remove }.forEach { it.delete() }
@@ -231,6 +274,8 @@ class BackupManager(private val context: Context): KoinComponent {
             }
         }
 
+        restoreAppState(targetFolder, dirty)
+
         val loudnessLoaded = File(targetFolder, "shared_prefs/${Constants.PREF_LOUDNESS}.xml").isFile
 
         context.broadcastPresetLoadEvent(loudnessLoaded)
@@ -238,6 +283,41 @@ class BackupManager(private val context: Context): KoinComponent {
 
         if(enableDeviceProfiles)
             preferences.set(R.string.key_device_profiles_enable, true)
+    }
+
+    /**
+     * Puts back the app settings and the excluded apps, when the backup holds
+     * them (backups from before they were included do not). A clean restore
+     * replaces the excluded apps; a dirty one adds to them.
+     */
+    private fun restoreAppState(targetFolder: File, dirty: Boolean) {
+        File(targetFolder, AppStateBackup.FILE_SETTINGS).takeIf { it.isFile }?.let { file ->
+            runCatching {
+                val values = AppStateBackup.decodeSettings(file.readText())
+                val editor = context.getSharedPreferences(Constants.PREF_APP, Context.MODE_PRIVATE).edit()
+                AppStateBackup.applySettings(editor, values, AppStateBackup.localKeyNames(context))
+                editor.commit()
+                // The schedule follows the restored frequency
+                BackupCreatorJob.setupTask(context)
+            }.onFailure { Timber.e(it, "Could not restore the app settings") }
+        }
+
+        File(targetFolder, AppStateBackup.FILE_EXCLUDED_APPS).takeIf { it.isFile }?.let { file ->
+            runCatching {
+                // A uid differs between phones; look each app up again and
+                // leave out the ones that are not installed here.
+                val apps = AppStateBackup.decodeExcludedApps(file.readText()).mapNotNull { app ->
+                    val uid = runCatching {
+                        context.packageManager.getApplicationInfo(app.packageName!!, 0).uid
+                    }.getOrNull() ?: return@mapNotNull null
+                    app.copy(uid = uid)
+                }
+                runBlocking {
+                    if (!dirty) blocklistDao.deleteAll()
+                    if (apps.isNotEmpty()) blocklistDao.insertAll(*apps.toTypedArray())
+                }
+            }.onFailure { Timber.e(it, "Could not restore the excluded apps") }
+        }
     }
 
     companion object {
@@ -251,6 +331,7 @@ class BackupManager(private val context: Context): KoinComponent {
         private const val META_MIN_VERSION_CODE = "min_version_code"
         private const val META_FLAVOR = "flavor"
         private const val META_HAS_DEVICE_PROFILES = "has_device_profiles"
+        private const val META_HAS_APP_STATE = "has_app_state"
         const val META_IS_BACKUP = "is_backup"
 
         // The card layout belongs in a backup even though a preset no longer
@@ -264,6 +345,8 @@ class BackupManager(private val context: Context): KoinComponent {
                     name.endsWith(FILE_EFFECT_LAYOUT) ||
                     name.endsWith(FILE_LIBRARY_SOURCES) ||
                     name.startsWith("profiles/") ||
+                    name == AppStateBackup.FILE_SETTINGS ||
+                    name == AppStateBackup.FILE_EXCLUDED_APPS ||
                     FileLibraryPreference.types.keys.any { name.contains(it) && FileLibraryPreference.matchesType(it, name) }
         }
 

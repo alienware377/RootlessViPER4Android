@@ -562,7 +562,6 @@
     <string name="backup_restore">Yedeği geri yükle</string>
     <string name="backup_restore_summary">Ayarları yedekleme dosyasından geri yükle</string>
     <string name="backup_automatic_backup">Otomatik yedekleme</string>
-    <string name="backup_compat_info">Yedeklemeler, diğer sürümlerle maksimum uyumluluk için yalnızca dürtü yanıtlarını, komut dosyalarını, VDC dosyalarını, ön ayarları ve geçerli ses yapılandırmasını içerir.</string>
     <string name="backup_restore_mode_title">Geri yükleme modu</string>
     <string name="backup_restore_mode_clean">Temiz geri yükleme (mevcut tüm dosyaları silin)</string>
     <string name="backup_restore_mode_dirty">Kirli geri yükleme (yalnızca üzerine yaz)</string>

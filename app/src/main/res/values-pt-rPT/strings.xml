@@ -579,7 +579,6 @@
     <string name="backup_restore">Restaurar cópia de segurança</string>
     <string name="backup_restore_summary">Restaurar configurações do arquivo de cópia de segurança</string>
     <string name="backup_automatic_backup">Cópia de segurança automática</string>
-    <string name="backup_compat_info">Cópias de segurança incluem apenas as respostas de impulso, scripts, arquivos VDC, pré definições e a atual configuração de áudio para máxima compatibilidade com outras versões.</string>
     <string name="backup_restore_mode_title">Modo de restauro</string>
     <string name="backup_restore_mode_clean">Retroceder para definições padrão (apagar todos os arquivos existentes)</string>
     <string name="backup_restore_mode_dirty">Restauro parcial (apenas substituir)</string>

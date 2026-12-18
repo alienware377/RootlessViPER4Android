@@ -579,7 +579,6 @@
     <string name="backup_restore">恢复备份</string>
     <string name="backup_restore_summary">从备份文件还原设置</string>
     <string name="backup_automatic_backup">自动备份</string>
-    <string name="backup_compat_info">备份仅包括脉冲响应、脚本、VDC 文件、预设和当前音频配置，以最大程度地兼容其它版本。</string>
     <string name="backup_restore_mode_title">还原模式</string>
     <string name="backup_restore_mode_clean">清理恢复 (删除所有现有文件)</string>
     <string name="backup_restore_mode_dirty">Dirty 恢复 (仅覆盖)</string>
