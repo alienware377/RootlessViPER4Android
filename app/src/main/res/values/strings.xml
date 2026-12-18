@@ -916,6 +916,13 @@
     <string name="backup_location">Backup location</string>
     <string name="backup_maximum">Maximum backups</string>
     <string name="backup_never">Never</string>
+    <string name="backup_1hour">Every hour</string>
+    <string name="backup_3hour">Every 3 hours</string>
+    <string name="backup_6hour">Every 6 hours</string>
+    <string name="backup_72hour">Every 3 days</string>
+    <string name="backup_2weeks">Every 2 weeks</string>
+    <string name="backup_monthly">Every 30 days</string>
+    <string name="backup_maximum_input_hint">Any whole number, 0 for unlimited</string>
     <string name="backup_12hour">Every 12 hours</string>
     <string name="backup_24hour">Daily</string>
     <string name="backup_48hour">Every 2 days</string>
@@ -1188,7 +1195,7 @@
     <string name="backup_restore">Restore backup</string>
     <string name="backup_restore_summary">Restore settings from backup file</string>
     <string name="backup_automatic_backup">Automatic backup</string>
-    <string name="backup_compat_info">Backups only include impulse responses, scripts, VDC files, presets, and the current audio configuration for maximum compatibility with other versions.</string>
+    <string name="backup_compat_info">Backups hold everything: every effect setting, the app settings, excluded apps, the card layout, presets, impulse responses, scripts, DDC and SOFA files. Older versions can still restore them and simply skip the parts they do not know. Automatic backups are only made when something changed.</string>
     <string name="backup_restore_mode_title">Restore mode</string>
     <string name="backup_restore_mode_clean">Clean restore (delete all existing files)</string>
     <string name="backup_restore_mode_dirty">Dirty restore (overwrite only)</string>

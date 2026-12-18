@@ -2,6 +2,7 @@ package me.timschneeberger.rootlessjamesdsp.fragment.settings
 
 import android.content.ActivityNotFoundException
 import android.content.Intent
+import android.content.SharedPreferences
 import android.net.Uri
 import android.os.Bundle
 import androidx.core.net.toUri
@@ -14,6 +15,7 @@ import me.timschneeberger.rootlessjamesdsp.activity.SettingsActivity
 import me.timschneeberger.rootlessjamesdsp.backup.BackupCreatorJob
 import me.timschneeberger.rootlessjamesdsp.backup.BackupManager
 import me.timschneeberger.rootlessjamesdsp.backup.BackupRestoreService
+import me.timschneeberger.rootlessjamesdsp.preference.BackupMaximumPreference
 import me.timschneeberger.rootlessjamesdsp.utils.Constants
 import me.timschneeberger.rootlessjamesdsp.utils.extensions.ContextExtensions.toast
 import me.timschneeberger.rootlessjamesdsp.utils.preferences.Preferences
@@ -25,6 +27,28 @@ class SettingsBackupFragment : SettingsBaseFragment() {
     private val restore by lazy { findPreference<Preference>(getString(R.string.key_backup_restore)) }
     private val frequency by lazy { findPreference<ListPreference>(getString(R.string.key_backup_frequency)) }
     private val location by lazy { findPreference<Preference>(getString(R.string.key_backup_location)) }
+    private val maximum by lazy { findPreference<BackupMaximumPreference>(getString(R.string.key_backup_maximum)) }
+
+    // A restore writes these settings behind the screen's back; show what it wrote
+    private val restoredListener = SharedPreferences.OnSharedPreferenceChangeListener { prefs, key ->
+        when (key) {
+            getString(R.string.key_backup_frequency) ->
+                prefs.getString(key, null)?.let { if (frequency?.value != it) frequency?.value = it }
+            getString(R.string.key_backup_maximum) -> maximum?.reload()
+        }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        preferenceManager.sharedPreferences?.registerOnSharedPreferenceChangeListener(restoredListener)
+        frequency?.value = preferences.get<String>(R.string.key_backup_frequency)
+        maximum?.reload()
+    }
+
+    override fun onPause() {
+        preferenceManager.sharedPreferences?.unregisterOnSharedPreferenceChangeListener(restoredListener)
+        super.onPause()
+    }
 
     private val preferences: Preferences.App by inject()
 
