@@ -128,3 +128,4 @@ jobs:
         with:
           name: RootfulViPER4Android-engine-module
           path: build/rv4a-engine-module.zip
+          retention-days: 2

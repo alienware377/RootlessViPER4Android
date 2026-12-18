@@ -53,6 +53,7 @@ jobs:
         with:
           name: rv4a-aidl-plugin-libs
           path: build/aidl/libs
+          retention-days: 2
 
       # The installer and boot scripts against sample device trees: VINTF
       # manifests and the factory's own version answer, Qualcomm sku folders,
@@ -82,3 +83,4 @@ jobs:
         with:
           name: RootfulViPER4Android-engine-module-AIDL-EXPERIMENTAL
           path: build/rv4a-engine-aidl-experimental.zip
+          retention-days: 2
