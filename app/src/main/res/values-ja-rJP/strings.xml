@@ -582,7 +582,6 @@
     <string name="backup_restore">バックアップから復元</string>
     <string name="backup_restore_summary">バックアップファイルから設定を復元します</string>
     <string name="backup_automatic_backup">自動バックアップ</string>
-    <string name="backup_compat_info">バックアップには、インパルス応答、スクリプト、VDCファイル、プリセット、および現在のオーディオ構成のみが含まれており、他のバージョンとの最大限の互換性があります。</string>
     <string name="backup_restore_mode_title">復元モード</string>
     <string name="backup_restore_mode_clean">クリーンリストア(既存のファイルをすべて削除)</string>
     <string name="backup_restore_mode_dirty">Dirty リストア(上書きのみ)</string>

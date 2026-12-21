@@ -579,7 +579,6 @@
     <string name="backup_restore">Backup wiederherstellen</string>
     <string name="backup_restore_summary">Einstellungen aus einer Backup-Datei wiederherstellen</string>
     <string name="backup_automatic_backup">Automatisches Backup</string>
-    <string name="backup_compat_info">Backups beinhalten nur Impulsantworten, Skripte, VDC-Dateien, Presets und die aktuelle Audio-Konfiguration, um eine maximale Kompatibilität mit anderen Versionen zu gewährleisten.</string>
     <string name="backup_restore_mode_title">Wiederherstellungsmodus</string>
     <string name="backup_restore_mode_clean">Saubere Wiederherstellung (alle vorhandenen Dateien löschen)</string>
     <string name="backup_restore_mode_dirty">Unsaubere Wiederherstellung (nur überschreiben)</string>

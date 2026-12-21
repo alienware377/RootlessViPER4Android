@@ -579,7 +579,6 @@
     <string name="backup_restore">Відновити з резервної копії</string>
     <string name="backup_restore_summary">Відновлення налаштувань з файлу резервної копії</string>
     <string name="backup_automatic_backup">Автоматичне резервне копіювання</string>
-    <string name="backup_compat_info">Резервні копії містять лише імпульсні відгуки, скрипти, файли VDC, пресети та поточну конфігурацію аудіо для забезпечення максимальної сумісності з іншими версіями.</string>
     <string name="backup_restore_mode_title">Режим відновлення</string>
     <string name="backup_restore_mode_clean">Видалити всі наявні файли (чисте відновлення)</string>
     <string name="backup_restore_mode_dirty">Тільки перезаписати (брудне відновлення)</string>

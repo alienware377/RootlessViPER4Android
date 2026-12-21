@@ -579,7 +579,6 @@
     <string name="backup_restore">Pulihkan cadangan</string>
     <string name="backup_restore_summary">Pulihkan pengaturan dari file cadangan</string>
     <string name="backup_automatic_backup">Pencadangan otomatis</string>
-    <string name="backup_compat_info">Pencadangan hanya termasuk Respon Impulse, skrip, File VDC, Preset dan konfigurasi audio saat ini untuk kompatibilitas dengan versi lainnya.</string>
     <string name="backup_restore_mode_title">Mode pemulihan</string>
     <string name="backup_restore_mode_clean">Bersihkan pemulihan (hapus semua file)</string>
     <string name="backup_restore_mode_dirty">Pemulihan dirty (hanya timpa)</string>

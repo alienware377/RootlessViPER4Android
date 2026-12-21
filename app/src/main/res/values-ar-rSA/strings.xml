@@ -579,7 +579,6 @@
     <string name="backup_restore">استرجاع النسخة الاحتياطية</string>
     <string name="backup_restore_summary">استعادة الإعدادات من ملف النسخ الاحتياطي</string>
     <string name="backup_automatic_backup">النسخ الاحتياطي التلقائي</string>
-    <string name="backup_compat_info">وتشمل النسخ الاحتياطي فقط الردود على الدفع، والنصوص البرمجية، وملفات VDC والإعدادات المسبقة، والتكوين الصوتي الحالي لتحقيق أقصى قدر من التوافق مع الإصدارات الأخرى.</string>
     <string name="backup_restore_mode_title">وضع الإستعادة</string>
     <string name="backup_restore_mode_clean">مسح الاستعادة (حذف جميع الملفات الموجودة)</string>
     <string name="backup_restore_mode_dirty">الاستعادة الناقصة (الكتابة فوق فقط)</string>

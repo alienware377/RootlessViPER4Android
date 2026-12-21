@@ -40,3 +40,4 @@ jobs:
         with:
           name: RV4A-VST3-Windows-${{ matrix.arch }}
           path: build/vst/VST3/Release/*.vst3
+          retention-days: 2

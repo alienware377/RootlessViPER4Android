@@ -579,7 +579,6 @@
     <string name="backup_restore">Back-up herstellen</string>
     <string name="backup_restore_summary">Instellingen herstellen vanuit back-up bestand</string>
     <string name="backup_automatic_backup">Automatische back-up</string>
-    <string name="backup_compat_info">Back-ups bevatten alleen impuls reacties, scripts, VDC-bestanden, presets en de huidige audio-configuratie voor maximale compatibiliteit met andere versies.</string>
     <string name="backup_restore_mode_title">Herstel modus</string>
     <string name="backup_restore_mode_clean">Schoon herstellen (verwijder alle bestaande bestanden)</string>
     <string name="backup_restore_mode_dirty">Vuil herstellen (alleen overschrijven)</string>

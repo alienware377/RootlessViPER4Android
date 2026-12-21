@@ -579,7 +579,6 @@
     <string name="backup_restore">Khôi phục sao lưu</string>
     <string name="backup_restore_summary">Khôi phục cài đặt trong tập tin sao lưu</string>
     <string name="backup_automatic_backup">Tự sao lưu</string>
-    <string name="backup_compat_info">Các bản sao lưu chỉ bao gồm impulse responses, scripts, tập tin VDC, preset và cấu hình âm thanh hiện tại để có khả năng tương thích tối đa với các phiên bản khác.</string>
     <string name="backup_restore_mode_title">Chế độ khôi phục</string>
     <string name="backup_restore_mode_clean">Khôi phục sạch (xóa tất cả các tệp hiện có)</string>
     <string name="backup_restore_mode_dirty">Khôi phục ẩu (chỉ ghi đè)</string>

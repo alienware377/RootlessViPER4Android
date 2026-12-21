@@ -40,6 +40,7 @@ jobs:
         with:
           name: RootlessViPER4Android-release
           path: app/build/outputs/apk/rootlessFdroid/release/*.apk
+          retention-days: 2
 
       # Root testers need the rootful APK, which is a different package
       # (com.alienware377.viper4android.rootful) and installs alongside the
@@ -52,6 +53,7 @@ jobs:
         with:
           name: RootfulViPER4Android-release
           path: app/build/outputs/apk/rootfulFdroid/release/*.apk
+          retention-days: 2
 
       # Voice isolation's speech model and ONNX Runtime ship as a separate
       # add-on APK, published next to the app, so the app itself stays small.
@@ -65,6 +67,7 @@ jobs:
         with:
           name: RootlessViPER4Android-voice-isolation-addon
           path: voiceaddon/build/outputs/apk/release/*.apk
+          retention-days: 2
 
       # The Magisk module carries this fork's engine as a system-wide effect,
       # so root mode runs our effects rather than the stock JamesDSP set.
@@ -79,3 +82,4 @@ jobs:
         with:
           name: RootfulViPER4Android-engine-module
           path: build/rv4a-engine-module.zip
+          retention-days: 2

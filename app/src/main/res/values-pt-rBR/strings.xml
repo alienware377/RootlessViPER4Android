@@ -539,7 +539,6 @@
     <string name="backup_restore">Restaurar backup</string>
     <string name="backup_restore_summary">Restaurar configurações de um arquivo de backup</string>
     <string name="backup_automatic_backup">Backup automático</string>
-    <string name="backup_compat_info">Backups incluem somente respostas de impulso, scripts, arquivos VDC, presets e a atual configuração de áudio para máxima compatibilidade com outras versões.</string>
     <string name="backup_restore_mode_title">Modo de restauração</string>
     <string name="backup_restore_mode_clean">Limpar restauração (apagar todos os arquivos existentes)</string>
     <string name="backup_restore_mode_dirty">Restauração suja (apenas sobrescrever)</string>

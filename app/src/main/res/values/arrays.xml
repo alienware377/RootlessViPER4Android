@@ -6,26 +6,32 @@
         <item>@string/profile_power_outputs_menu</item>
     </string-array>
 
-    <string-array name="backup_maximum" translatable="false">
-        <item>2</item>
-        <item>3</item>
-        <item>4</item>
-    </string-array>
-
     <string-array name="backup_frequency" translatable="false">
         <item>@string/backup_never</item>
+        <item>@string/backup_1hour</item>
+        <item>@string/backup_3hour</item>
+        <item>@string/backup_6hour</item>
         <item>@string/backup_12hour</item>
         <item>@string/backup_24hour</item>
         <item>@string/backup_48hour</item>
+        <item>@string/backup_72hour</item>
         <item>@string/backup_weekly</item>
+        <item>@string/backup_2weeks</item>
+        <item>@string/backup_monthly</item>
     </string-array>
 
     <string-array name="backup_frequency_values" translatable="false">
         <item>0</item>
+        <item>1</item>
+        <item>3</item>
+        <item>6</item>
         <item>12</item>
         <item>24</item>
         <item>48</item>
+        <item>72</item>
         <item>168</item>
+        <item>336</item>
+        <item>720</item>
     </string-array>
 
     <string-array name="update_dismiss_dialog" translatable="false">

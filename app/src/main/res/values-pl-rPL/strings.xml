@@ -580,7 +580,6 @@ Graphic eq</string>
     <string name="backup_restore">Przywróć kopię zapasową</string>
     <string name="backup_restore_summary">Przywróć ustawienia z pliku kopii zapasowej</string>
     <string name="backup_automatic_backup">Automatyczna kopia zapasowa</string>
-    <string name="backup_compat_info">Kopie zapasowe zawierają tylko odpowiedzi impulsów, skrypty, pliki VDC, ustawienia preset i bieżącą konfigurację dźwięku dla maksymalnej kompatybilności z innymi wersjami.</string>
     <string name="backup_restore_mode_title">Tryb przywracania</string>
     <string name="backup_restore_mode_clean">Wyczyść przywracanie (usuń wszystkie istniejące pliki)</string>
     <string name="backup_restore_mode_dirty">Przywracanie brudne (tylko nadpisanie)</string>

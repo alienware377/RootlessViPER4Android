@@ -30,13 +30,10 @@ c
             android:title="@string/backup_location"
             android:summary="@string/value_not_set"
             app:iconSpaceReserved="false" />
-        <ListPreference
+        <me.timschneeberger.rootlessjamesdsp.preference.BackupMaximumPreference
             android:key="@string/key_backup_maximum"
             android:defaultValue="@string/default_backup_maximum"
             android:title="@string/backup_maximum"
-            android:entries="@array/backup_maximum"
-            android:entryValues="@array/backup_maximum"
-            app:useSimpleSummaryProvider="true"
             app:iconSpaceReserved="false" />
         <Preference
             android:icon="@drawable/ic_twotone_info_24dp"

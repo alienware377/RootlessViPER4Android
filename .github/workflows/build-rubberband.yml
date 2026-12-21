@@ -43,3 +43,4 @@ jobs:
         with:
           name: rubberband-android
           path: build/rubberband/
+          retention-days: 2

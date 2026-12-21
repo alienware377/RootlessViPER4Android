@@ -41,6 +41,7 @@ jobs:
         with:
           name: harness-logs
           path: tools/host_build/*.log
+          retention-days: 1
 
   # The same harnesses under AddressSanitizer and UBSan: a pass also needs a
   # clean sanitizer report. Three checks time the code (share of a core, how
@@ -73,3 +74,4 @@ jobs:
         with:
           name: harness-logs-sanitized
           path: tools/host_build_san/*.log
+          retention-days: 1
