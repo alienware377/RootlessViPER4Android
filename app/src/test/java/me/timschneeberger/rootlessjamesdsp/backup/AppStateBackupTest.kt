@@ -58,11 +58,11 @@ class AppStateBackupTest {
     }
 
     @Test
-    fun `the list of carried over profiles goes into a backup with the profiles`() {
+    fun `the carry over state goes into a backup with the profiles`() {
         // Kept next to the profile folders, so a restore puts back or replaces both together
-        assertTrue(BackupManager.isKnownFile("profiles/${ProfileCarryOver.FILE_DONE}"))
-        assertFalse(ProfileCarryOver.FILE_DONE.contains('/'))
-        assertNotEquals(ProfileManager.FILE_PROFILE, ProfileCarryOver.FILE_DONE)
+        assertTrue(BackupManager.isKnownFile("profiles/${ProfileCarryOver.FILE_STATE}"))
+        assertFalse(ProfileCarryOver.FILE_STATE.contains('/'))
+        assertNotEquals(ProfileManager.FILE_PROFILE, ProfileCarryOver.FILE_STATE)
     }
 
     @Test

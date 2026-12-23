@@ -45,8 +45,9 @@ class RoutingObserver(val context: Context) : MediaRouter.Callback(), KoinCompon
     private fun MediaRouter.RouteInfo.findOutputDevice(): Device {
         val sinks = connectedSinks()
         val media by lazy { findMediaSink(sinks) }
-        val legacyId = legacyProfileId(routeGroup(::systemRouteNames), sinks) { media }
-        return chooseOutput(routeGroup(::builtInRouteNames), sinks) { media }
+        val group = routeGroup(::builtInRouteNames)
+        val legacyId = legacyProfileId(group, sinks) { media }
+        return chooseOutput(group, sinks) { media }
             ?.let { Device(it.productName, it.address, it.group, legacyId) }
             ?: Device("", "", DeviceGroup.OTHER, legacyId)
     }
@@ -88,16 +89,6 @@ class RoutingObserver(val context: Context) : MediaRouter.Callback(), KoinCompon
             runCatching { context.resources.getText(id) }.getOrNull(),
             runCatching { system.getText(id) }.getOrNull()
         )
-    }
-
-    /** Older versions only knew the system's text for the built-in routes */
-    @SuppressLint("DiscouragedApi")
-    private fun systemRouteNames(key: String): List<CharSequence> {
-        val system = Resources.getSystem()
-        val id = system.getIdentifier(key, "string", "android")
-        if (id == 0)
-            return emptyList()
-        return listOfNotNull(runCatching { system.getText(id) }.getOrNull())
     }
 
     override fun onSharedPreferenceChanged(sharedPreferences: SharedPreferences?, key: String?) {
@@ -262,8 +253,12 @@ class RoutingObserver(val context: Context) : MediaRouter.Callback(), KoinCompon
          * there can follow it (see [ProfileCarryOver]). They took the first
          * connected sink of the route's kind, a route of no known kind matched
          * the first "Unknown" sink (the earpiece, on phones), and only then the
-         * media target. [routeGroup] has to be worked out from the system's
-         * route names alone, as they did.
+         * media target.
+         *
+         * [routeGroup] is the kind the route is now. Older versions only knew
+         * the system's text for the built-in routes, but they had no language
+         * of their own either, so route names always came in that text and the
+         * kind came out the same.
          */
         fun legacyProfileId(routeGroup: DeviceGroup?, sinks: List<Sink>, mediaTarget: () -> Sink?): String {
             val wanted = routeGroup ?: DeviceGroup.OTHER

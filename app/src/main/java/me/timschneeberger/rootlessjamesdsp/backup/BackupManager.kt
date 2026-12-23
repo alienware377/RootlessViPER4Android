@@ -14,6 +14,7 @@ import me.timschneeberger.rootlessjamesdsp.R
 import me.timschneeberger.rootlessjamesdsp.model.room.AppBlocklistDatabase
 import me.timschneeberger.rootlessjamesdsp.preference.FileLibraryPreference
 import me.timschneeberger.rootlessjamesdsp.utils.Constants
+import me.timschneeberger.rootlessjamesdsp.utils.ProfileCarryOver
 import me.timschneeberger.rootlessjamesdsp.utils.extensions.AssetManagerExtensions.setAssetsInstalledVersion
 import me.timschneeberger.rootlessjamesdsp.utils.extensions.ContextExtensions.broadcastPresetLoadEvent
 import me.timschneeberger.rootlessjamesdsp.utils.extensions.ContextExtensions.sendLocalBroadcast
@@ -264,10 +265,10 @@ class BackupManager(private val context: Context): KoinComponent {
                 file.copyRecursively(File(context.applicationInfo.dataDir + "/shared_prefs"), true)
             else if(file.isDirectory && file.name == "profiles") {
                 enableDeviceProfiles = true
-                file.copyRecursively(
-                    File(context.applicationInfo.dataDir + "/files/profiles"),
-                    true
-                )
+                val profiles = File(context.applicationInfo.dataDir + "/files/profiles")
+                file.copyRecursively(profiles, true)
+                if (!File(file, ProfileCarryOver.FILE_STATE).isFile)
+                    markOldProfiles(profiles)
             }
             else if(file.isDirectory && FileLibraryPreference.types.any { file.name.startsWith(it.key) }) {
                 file.copyRecursively(File(context.getExternalFilesDir(null)!!.absolutePath + "/" + file.name), true)
@@ -283,6 +284,19 @@ class BackupManager(private val context: Context): KoinComponent {
 
         if(enableDeviceProfiles)
             preferences.set(R.string.key_device_profiles_enable, true)
+    }
+
+    /**
+     * The profiles came from a backup made before outputs carried over the
+     * "Unknown" settings, so that is looked at again once the restore is done.
+     */
+    private fun markOldProfiles(profiles: File) {
+        val file = File(profiles, ProfileCarryOver.FILE_STATE)
+        runCatching {
+            val state = ProfileCarryOver.afterOldBackup(ProfileCarryOver.decodeState(file.readText()))
+            if (state != null)
+                file.writeText(ProfileCarryOver.encodeState(state))
+        }
     }
 
     /**

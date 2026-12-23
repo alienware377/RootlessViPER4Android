@@ -27,6 +27,20 @@ class ProfileManager : BroadcastReceiver(), RoutingObserver.RoutingChangedCallba
     private val prefs: Preferences.App by inject()
     private val routingObserver: RoutingObserver by inject()
     private val lock = Any()
+    // Declared before init, which needs it
+    private val carryOverStore by lazy {
+        ProfileCarryOver.Files(
+            getProfileDirectory(null),
+            object : ProfileCarryOver.Power {
+                override fun isOn(id: String) = ProfilePower.isOn(id)
+                override fun copyChoice(from: String, to: String) = ProfilePower.copyChoice(from, to)
+            },
+            object : ProfileCarryOver.Links {
+                override fun isLinked(id: String) = ProfilePresets.resolve(id) != PresetLinks.Resolved.Own
+                override fun copyLink(from: String, to: String) = ProfilePresets.copyLink(from, listOf(to))
+            }
+        )
+    }
 
     private var activeProfile: Profile? = null
     /** Whether the settings playing came from the active output's linked preset; null when not known */
@@ -66,6 +80,9 @@ class ProfileManager : BroadcastReceiver(), RoutingObserver.RoutingChangedCallba
 
     private fun resetState() {
         Timber.d("activeProfile reset")
+        // Before any output comes on and saves anything under "Unknown"
+        runCatching { ProfileCarryOver.settle(carryOverStore) }
+            .onFailure { Timber.e(it, "Could not look at profiles to carry over") }
         loadedFromLink = null
         activeProfile = getProfileDirectory(null).ensureIsDirectory()?.let {
             File(it, FILE_PROFILE).ensureIsFile()?.let { file -> Profile.from(file) }
@@ -282,42 +299,10 @@ class ProfileManager : BroadcastReceiver(), RoutingObserver.RoutingChangedCallba
         ProfilePresets.resolve(profile.id)
     )
 
-    /** Anything saved for this output: settings, a processing choice or a linked preset */
-    private fun hasData(id: String): Boolean {
-        val dir = getProfileDirectory(id)
-        return File(dir, FILE_PROFILE).isFile || File(dir, FILE_PROFILE_PRESET).isFile ||
-            !ProfilePower.isOn(id) || ProfilePresets.resolve(id) != PresetLinks.Resolved.Own
-    }
-
-    /**
-     * Give an output what older versions saved for it under another id. See
-     * [ProfileCarryOver]; the old profile is copied, never moved.
-     */
+    /** Give an output what older versions saved for it under another id. See [ProfileCarryOver]. */
     private fun carryOver(profile: Profile, legacyId: String?) {
-        val doneFile = File(getProfileDirectory(null), ProfileCarryOver.FILE_DONE)
-        val done = ProfileCarryOver.decodeDone(runCatching { doneFile.readText() }.getOrNull())
-        val step = ProfileCarryOver.decide(
-            profile.id, legacyId, done,
-            newHasData = hasData(profile.id),
-            legacyHasData = legacyId != null && hasData(legacyId)
-        )
         try {
-            when (step) {
-                ProfileCarryOver.Step.None -> return
-                ProfileCarryOver.Step.MarkDone -> {}
-                is ProfileCarryOver.Step.Copy -> {
-                    Timber.i("Carrying '${step.from}' over to '${profile.id}'")
-                    val srcPreset = File(getProfileDirectory(step.from), FILE_PROFILE_PRESET)
-                    val destDir = getProfileDirectory(profile.id).apply { mkdirs() }
-                    if (srcPreset.isFile)
-                        srcPreset.copyTo(File(destDir, FILE_PROFILE_PRESET), true)
-                    profile.save(File(destDir, FILE_PROFILE))
-                    ProfilePower.copyChoice(step.from, profile.id)
-                    ProfilePresets.copyLink(step.from, listOf(profile.id))
-                }
-            }
-            doneFile.parentFile?.mkdirs()
-            doneFile.writeText(ProfileCarryOver.encodeDone(done + profile.id))
+            ProfileCarryOver.run(carryOverStore, profile, legacyId)
         } catch (ex: Exception) {
             // The output then starts blank, as it would have without this
             Timber.e(ex, "Could not carry '$legacyId' over to '${profile.id}'")

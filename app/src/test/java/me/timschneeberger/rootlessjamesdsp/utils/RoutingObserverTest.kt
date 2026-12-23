@@ -191,9 +191,6 @@ class RoutingObserverTest {
             listOf(speaker, earpiece, hearingAid)) { null })
     }
 
-    // The same phone as older versions saw it: only the system text
-    private val systemOnly = englishAppHungarianPhone.mapValues { (_, v) -> v.drop(1) }
-
     private fun newId(routeGroup: DeviceGroup?, sinks: List<Sink>, media: Sink?) =
         chooseOutput(routeGroup, sinks) { media }?.let { device(it.productName, it.address, it.group).id }
             ?: device("", "", DeviceGroup.OTHER).id
@@ -245,12 +242,15 @@ class RoutingObserverTest {
     }
 
     @Test
-    fun `a route named in the app language used to be of no known kind`() {
-        val legacyGroup = group("Headphones", names = systemOnly)
-        assertNull(legacyGroup)
+    fun `an app language of its own does not make a built-in output look new`() {
+        // Older versions had no language of their own, so their route names
+        // always matched; one picked now must not send wired headphones or a
+        // DAC to "Unknown" and have them start from its settings
         val wired = Sink(AudioDeviceInfo.TYPE_WIRED_HEADPHONES, "", "")
-        assertEquals("other", legacyProfileId(legacyGroup, listOf(speaker, earpiece, wired)) { wired })
-        assertEquals("analog", newId(group("Headphones"), listOf(speaker, earpiece, wired), wired))
+        val sinks = listOf(speaker, earpiece, wired)
+        assertEquals("analog", legacyProfileId(group("Headphones"), sinks) { wired })
+        assertEquals("analog", newId(group("Headphones"), sinks, wired))
+        assertEquals("usb_usb_dac", legacyProfileId(group("USB"), listOf(speaker, earpiece, usb)) { usb })
     }
 
     @Test

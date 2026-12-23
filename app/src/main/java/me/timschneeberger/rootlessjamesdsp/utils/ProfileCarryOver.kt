@@ -1,8 +1,10 @@
 package me.timschneeberger.rootlessjamesdsp.utils
 
+import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import timber.log.Timber
+import java.io.File
 
 /**
  * Settings saved under an output's old profile id, carried to its new one.
@@ -14,13 +16,23 @@ import timber.log.Timber
  * instead: its own settings, its processing choice and its linked preset.
  * "Unknown" itself stays, since several outputs may have shared it.
  *
- * This happens once per output. The ids already handled are kept in a file
- * next to the profiles, so backups carry it with them and a restore that
- * replaces the profiles replaces it too. Nothing here touches Android, so the
- * rules can be tested on their own.
+ * This only applies to settings an older version saved. On the first start
+ * of this version it is settled whether "Unknown" holds any; on a fresh
+ * install it does not, and nothing is ever carried. Each output is handled
+ * once. Both are kept in a file next to the profiles, so backups carry it
+ * with them and a restore that replaces the profiles replaces it too.
+ * Nothing here touches Android, so the rules can be tested on their own.
  */
 object ProfileCarryOver {
-    const val FILE_DONE = "carried_over.json"
+    const val FILE_STATE = "carried_over.json"
+
+    /**
+     * [open] says whether "Unknown" held settings from an older version when
+     * this one first started; null until that is looked at. [done] lists the
+     * outputs already handled.
+     */
+    @Serializable
+    data class State(val open: Boolean? = null, val done: Set<String> = emptySet())
 
     sealed interface Step {
         /** Nothing to do and nothing to remember */
@@ -30,12 +42,22 @@ object ProfileCarryOver {
         data class Copy(val from: String) : Step
     }
 
+    /** Where the profiles and their per-output choices are kept */
+    interface Store {
+        fun readState(): String?
+        fun writeState(json: String)
+        /** Anything saved for this output: settings, a processing choice or a linked preset */
+        fun hasData(id: String): Boolean
+        /** Give [to] the settings, processing choice and linked preset of [from] */
+        fun copy(from: String, to: ProfileManager.Profile)
+    }
+
     private val sharedId = RoutingObserver.DeviceGroup.OTHER.name.lowercase()
 
     /**
      * What to do for the output [newId] coming on. [legacyId] is the id older
-     * versions gave it, [done] the outputs already handled, and the two flags
-     * whether anything is saved under the new id and under the old one.
+     * versions gave it, and the two flags say whether anything is saved under
+     * the new id and under the old one.
      *
      * Only the shared "Unknown" profile is carried over. When an older version
      * picked another real output instead (two of a kind connected), that one's
@@ -44,33 +66,119 @@ object ProfileCarryOver {
     fun decide(
         newId: String,
         legacyId: String?,
-        done: Set<String>,
+        state: State,
         newHasData: Boolean,
         legacyHasData: Boolean,
     ): Step = when {
         legacyId == null || legacyId == newId || legacyId != sharedId -> Step.None
-        newId in done -> Step.None
+        state.open != true -> Step.None
+        newId in state.done -> Step.None
         // Never overwrite what the output already has
         newHasData -> Step.MarkDone
         !legacyHasData -> Step.MarkDone
         else -> Step.Copy(legacyId)
     }
 
+    /**
+     * Settle [state] before any output comes on: [sharedHasData] says whether
+     * "Unknown" holds anything at that point, which only an older version (or
+     * a backup made by one) can have put there.
+     */
+    fun settled(state: State?, sharedHasData: Boolean): State =
+        if (state?.open != null) state else State(sharedHasData, state?.done.orEmpty())
+
+    /**
+     * A backup without this file was made before it existed, so the "Unknown"
+     * it brings back is old again and has to be looked at anew. The outputs
+     * already handled stay handled.
+     */
+    fun afterOldBackup(state: State?): State? = state?.copy(open = null)
+
     /** The outputs processing is off for, once [to] has taken the choice of [from] */
     fun offAfterCopy(off: Set<String>, from: String, to: String): Set<String> =
         if (from in off) off + to else off
 
-    fun decodeDone(json: String?): Set<String> {
+    /** Null when nothing was saved; unreadable text never lets anything be copied */
+    fun decodeState(json: String?): State? {
         if (json.isNullOrBlank())
-            return emptySet()
+            return null
         return try {
-            Json.decodeFromString<List<String>>(json).filter { it.isNotBlank() }.toSet()
+            Json.decodeFromString<State>(json).let { it.copy(done = it.done.filter(String::isNotBlank).toSet()) }
         } catch (ex: Exception) {
             Timber.w(ex, "Unreadable list of carried over profiles")
-            emptySet()
+            State(open = false)
         }
     }
 
-    /** Sorted, so an unchanged list gives an unchanged backup */
-    fun encodeDone(done: Set<String>): String = Json.encodeToString(done.sorted())
+    /** Sorted, so an unchanged state gives an unchanged backup */
+    fun encodeState(state: State): String =
+        Json.encodeToString(state.copy(done = state.done.sorted().toCollection(LinkedHashSet())))
+
+    /** Run once at start and after a restore, before any output comes on */
+    fun settle(store: Store) {
+        val old = decodeState(store.readState())
+        if (old?.open != null)
+            return
+        val state = settled(old, store.hasData(sharedId))
+        Timber.d("Carry over from '$sharedId' is ${if (state.open == true) "open" else "closed"}")
+        store.writeState(encodeState(state))
+    }
+
+    /** Carry over to [profile] if it is due. The old profile is copied, never moved. */
+    fun run(store: Store, profile: ProfileManager.Profile, legacyId: String?): Step {
+        val state = decodeState(store.readState()) ?: State(open = false)
+        val step = decide(
+            profile.id, legacyId, state,
+            newHasData = store.hasData(profile.id),
+            legacyHasData = legacyId != null && store.hasData(legacyId)
+        )
+        if (step is Step.Copy) {
+            Timber.i("Carrying '${step.from}' over to '${profile.id}'")
+            store.copy(step.from, profile)
+        }
+        if (step != Step.None)
+            store.writeState(encodeState(state.copy(done = state.done + profile.id)))
+        return step
+    }
+
+    /** Per-output processing choices */
+    interface Power {
+        fun isOn(id: String): Boolean
+        fun copyChoice(from: String, to: String)
+    }
+
+    /** Per-output linked presets */
+    interface Links {
+        fun isLinked(id: String): Boolean
+        fun copyLink(from: String, to: String)
+    }
+
+    /** The profiles folder, with one folder per output */
+    class Files(private val root: File, private val power: Power, private val links: Links) : Store {
+        private val stateFile get() = File(root, FILE_STATE)
+
+        override fun readState(): String? = runCatching { stateFile.readText() }.getOrNull()
+
+        override fun writeState(json: String) {
+            root.mkdirs()
+            stateFile.writeText(json)
+        }
+
+        override fun hasData(id: String): Boolean {
+            val dir = File(root, id)
+            return File(dir, ProfileManager.FILE_PROFILE).isFile ||
+                File(dir, ProfileManager.FILE_PROFILE_PRESET).isFile ||
+                !power.isOn(id) || links.isLinked(id)
+        }
+
+        override fun copy(from: String, to: ProfileManager.Profile) {
+            val src = File(File(root, from), ProfileManager.FILE_PROFILE_PRESET)
+            val destDir = File(root, to.id).apply { mkdirs() }
+            if (src.isFile)
+                src.copyTo(File(destDir, ProfileManager.FILE_PROFILE_PRESET), true)
+            to.save(File(destDir, ProfileManager.FILE_PROFILE))
+            power.copyChoice(from, to.id)
+            links.copyLink(from, to.id)
+        }
+    }
 }
