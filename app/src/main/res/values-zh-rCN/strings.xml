@@ -39,9 +39,9 @@
     <string name="record_unavailable_global">全局模式下无法使用录制功能。</string>
     <string name="record_root_needs_microphone">录制需要录音权限。该权限仅用于获取正在播放的声音，绝不会调用麦克风。</string>
     <string name="record_root_silent_hint">尽管有内容正在播放，但已经几秒钟没有声音输入了。某些应用例如 Spotify，不允许以此方式录制其声音，因此文件可能会静音。</string>
-    <string name="record_root_capture_lost">录制已停止，因为无法再捕获声音。</string>
     <string name="record_stopped_capture_lost">录音已保存。已停止，因为无法再捕获声音。</string>
     <string name="record_stopped_capture_ended">录音已保存。已停止，因为屏幕捕获已结束，例如当另一个应用开始录制屏幕时。</string>
+    <string name="record_nothing_capture_lost">未录制任何内容。已无法继续捕获声音。</string>
     <string name="record_nothing_capture_ended">未录制任何内容。屏幕捕获已结束，例如当另一个应用开始录制屏幕时。</string>
     <string name="notification_recording_root_text">正在保存带有音效的声音。</string>
     <!-- Permission request notifications -->
@@ -740,8 +740,13 @@
     <string name="audio_format_low_latency_on">开启。声音在小块中处理以减少延迟。如果出现爆音，请关闭此选项或提高缓冲区大小</string>
     <string name="audio_format_delay_title">实测延迟</string>
     <string name="audio_format_delay_idle">尚未测量。开始处理并播放一些音频</string>
-    <string name="audio_format_delay_total">至少 %1$d ms（捕获 %2$d ms，输出 %3$d ms）。捕获前的时间未计算在内，因此请用此数据对比开启与关闭时的状态。输出缓冲区 %4$d 帧，%5$d 次丢失</string>
-    <string name="audio_format_delay_output_only">输出端至少 %1$d ms。此设备或捕获方法无法获取捕获时间。输出缓冲区 %2$d 帧，%3$d 次丢失</string>
+    <string name="audio_format_delay_total">至少 %1$d ms（捕获 %2$d ms，输出 %3$d ms）。捕获前的时间未计算在内，因此请用此数据对比开启与关闭时的状态。</string>
+    <string name="audio_format_delay_total_split">至少 %1$d ms（捕获 %2$d ms，安全缓冲 %3$d ms，输出路径 %4$d ms）。捕获前的时间未计算在内，因此请用此数据对比开启与关闭时的状态。</string>
+    <string name="audio_format_delay_output_only">输出端至少 %1$d ms。此设备或捕获方法无法获取捕获时间。</string>
+    <string name="audio_format_delay_output_only_split">输出端至少 %1$d ms（安全缓冲 %2$d ms，输出路径 %3$d ms）。此设备或捕获方法无法获取捕获时间。</string>
+    <string name="audio_format_delay_fast_path_yes">Android 为该输出启用了快速路径。</string>
+    <string name="audio_format_delay_fast_path_no">Android 没有将快速路径分配给该输出，所以它走普通路径播放。</string>
+    <string name="audio_format_delay_buffer">输出缓冲区 %1$d 帧，%2$d 次丢失</string>
     <string name="audio_format_optimization_header">卷积器模块优化</string>
     <string name="audio_format_optimization_refresh">刷新性能测试数据</string>
     <string name="audio_format_optimization_benchmark">使用性能测试优化性能</string>
