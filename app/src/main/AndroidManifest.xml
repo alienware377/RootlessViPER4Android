@@ -399,6 +399,7 @@
             tools:ignore="ExportedReceiver">
             <intent-filter>
                 <action android:name="me.timschneeberger.rootlessjamesdsp.SET_POWER_STATE" />
+                <action android:name="me.timschneeberger.rootlessjamesdsp.TOGGLE_POWER" />
             </intent-filter>
         </receiver>
 

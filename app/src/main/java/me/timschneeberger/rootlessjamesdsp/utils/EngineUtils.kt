@@ -6,6 +6,7 @@ import android.os.Build
 import me.timschneeberger.rootlessjamesdsp.R
 import me.timschneeberger.rootlessjamesdsp.activity.EngineLauncherActivity
 import me.timschneeberger.rootlessjamesdsp.globalfx.GlobalPower
+import me.timschneeberger.rootlessjamesdsp.receiver.PowerIntentPolicy
 import me.timschneeberger.rootlessjamesdsp.service.BaseAudioProcessorService
 import me.timschneeberger.rootlessjamesdsp.utils.preferences.Preferences
 import org.koin.core.component.KoinComponent
@@ -13,6 +14,22 @@ import org.koin.core.component.inject
 
 object EngineUtils : KoinComponent {
     private val preferences: Preferences.App by inject()
+
+    fun flavour(): PowerIntentPolicy.Flavour = when {
+        isPlugin() -> PowerIntentPolicy.Flavour.PLUGIN
+        isRootless() -> PowerIntentPolicy.Flavour.ROOTLESS
+        else -> PowerIntentPolicy.Flavour.ROOTFUL
+    }
+
+    /**
+     * Rootless: a processing service exists (capture or global mode).
+     * Rooted and plugin: the engine's power switch.
+     */
+    fun isEnginePowered(): Boolean = PowerIntentPolicy.isOn(
+        flavour(),
+        BaseAudioProcessorService.activeServices > 0,
+        preferences.get<Boolean>(R.string.key_powered_on),
+    )
 
     private fun Context.launchService(activityStarter: (Intent) -> Unit) {
         Intent(this, EngineLauncherActivity::class.java)

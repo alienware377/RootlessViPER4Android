@@ -13,6 +13,7 @@ import me.timschneeberger.rootlessjamesdsp.R
 import me.timschneeberger.rootlessjamesdsp.capture.ShizukuCapture
 import me.timschneeberger.rootlessjamesdsp.capture.ShizukuCapturePolicy
 import me.timschneeberger.rootlessjamesdsp.utils.Constants
+import me.timschneeberger.rootlessjamesdsp.utils.EngineUtils
 import me.timschneeberger.rootlessjamesdsp.utils.EngineUtils.toggleEnginePower
 import me.timschneeberger.rootlessjamesdsp.utils.SdkCheck
 import me.timschneeberger.rootlessjamesdsp.utils.extensions.ContextExtensions.registerLocalReceiver
@@ -66,10 +67,7 @@ class QuickTileService : TileService(),
         super.onStopListening()
     }
 
-    private fun isEffectEnabled(): Boolean {
-        return (isRootless() && BaseAudioProcessorService.activeServices > 0) ||
-                (!isRootless() && preferences.get<Boolean>(R.string.key_powered_on))
-    }
+    private fun isEffectEnabled(): Boolean = EngineUtils.isEnginePowered()
 
     private fun updateState() {
         qsTile?.let { tile ->
