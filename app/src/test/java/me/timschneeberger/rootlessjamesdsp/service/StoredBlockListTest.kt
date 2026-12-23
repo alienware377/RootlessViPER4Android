@@ -32,7 +32,29 @@ class StoredBlockListTest {
         assertNull(stored.await(50))
         assertNull(stored.now())
         gate.complete(listOf(1, 2))
-        assertEquals(listOf(1, 2), stored.await(2000))
+        assertEquals(listOf(1, 2), eventually { stored.await(2000) })
+    }
+
+    // Both recorders of one start (the small buffer refused, then the
+    // fallback size) ask for the list. Only the first may wait.
+    @Test
+    fun aWaitThatRanOutIsNotWaitedAgain() {
+        val gate = CompletableDeferred<List<Int>>()
+        val stored = StoredBlockList(scope) { gate.await() }
+        assertNull(stored.await(50))
+
+        val started = System.nanoTime()
+        assertNull(stored.await(5000))
+        val waitedMs = (System.nanoTime() - started) / 1_000_000
+        assertTrue("waited $waitedMs ms", waitedMs < 1000)
+        gate.complete(emptyList())
+    }
+
+    @Test
+    fun aReadThatFinishedInTimeIsStillReturnedLater() {
+        val stored = StoredBlockList(scope) { listOf(7) }
+        assertEquals(listOf(7), stored.await(2000))
+        assertEquals(listOf(7), stored.await(2000))
     }
 
     @Test
@@ -88,8 +110,8 @@ class StoredBlockListTest {
         assertTrue(tracker.needsRebuild(listOf(10123, 10200)))
     }
 
-    // A read that is too slow leaves things as they were: built without a
-    // list, rebuilt when the value arrives.
+    // A read that is too slow: the recorder is built without a list and
+    // rebuilt when the value arrives.
     @Test
     fun aReadTooSlowForTheFirstRecorderFallsBackToARebuild() {
         val tracker = BlockListTracker()
@@ -101,5 +123,16 @@ class StoredBlockListTest {
 
         assertEquals(emptyList<Int>(), built)
         assertTrue(tracker.needsRebuild(listOf(10123)))
+    }
+
+    /** The read finishes on another thread, so a result may take a moment to show. */
+    private fun <T> eventually(get: () -> T?): T? {
+        val until = System.currentTimeMillis() + 2000
+        var value = get()
+        while (value == null && System.currentTimeMillis() < until) {
+            Thread.sleep(10)
+            value = get()
+        }
+        return value
     }
 }

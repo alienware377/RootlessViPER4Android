@@ -320,7 +320,7 @@ class FileLibraryDialogFragment : ListPreferenceDialogFragmentCompat(), TargetFr
                     }
                     R.id.delete_selection -> {
                         if (selectedFile.delete() && fileLibPreference.isPreset())
-                            ProfilePresets.removed(selectedFile.name)
+                            ProfilePresets.removed(requireContext(), selectedFile.name)
                         requireContext().toast(getString(R.string.filelibrary_deleted, name))
                         refresh()
 

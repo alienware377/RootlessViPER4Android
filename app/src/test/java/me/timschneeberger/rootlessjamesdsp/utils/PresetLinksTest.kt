@@ -62,6 +62,14 @@ class PresetLinksTest {
     }
 
     @Test
+    fun `deleting the preset the playing output loads reloads that output`() {
+        assertTrue(PresetLinks.removalHitsPlaying(links, "analog", "Bass.tar"))
+        assertFalse(PresetLinks.removalHitsPlaying(links, "speaker", "Bass.tar"))
+        assertFalse(PresetLinks.removalHitsPlaying(links, "usb_dac", "Bass.tar"))
+        assertFalse(PresetLinks.removalHitsPlaying(links, null, "Bass.tar"))
+    }
+
+    @Test
     fun `deleting a profile drops its link`() {
         assertEquals(mapOf("speaker" to "Flat.tar"), PresetLinks.withoutProfiles(links, listOf("analog", "bluetooth_aa_bb")))
     }

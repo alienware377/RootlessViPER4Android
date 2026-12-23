@@ -232,10 +232,11 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
     /**
      * The app list for a recorder that is about to be built; remembered as what that recorder has.
      *
-     * Before the LiveData has a value this waits a little for the stored list.
-     * The wait is outside the tracker's lock, so a value arriving meanwhile is
-     * not held up by it. If the read takes longer than that, the recorder is
-     * built without a list and rebuilt when the value arrives, as before.
+     * Before the LiveData has a value this waits a little for the stored list,
+     * once per service start. The wait is outside the tracker's lock, so a
+     * value arriving meanwhile is not held up by it. If the read takes longer
+     * than that, the recorder is built without a list and rebuilt when the
+     * value arrives.
      */
     private fun blockedUids(): List<Int> {
         if (blockedApps.value == null)
