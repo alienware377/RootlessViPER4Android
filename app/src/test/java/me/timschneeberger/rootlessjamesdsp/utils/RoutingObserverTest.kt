@@ -209,13 +209,13 @@ class RoutingObserverTest {
     fun `Android Auto used to be filed under Unknown`() {
         val sinks = listOf(speaker, earpiece, telephony, car)
         // A route of no known kind found the earpiece first
-        assertEquals("other", legacyProfileId(null, sinks) { car })
+        assertEquals("other", legacyProfileId(null, 34, sinks) { car })
         assertEquals("bluetooth_cc_dd", newId(null, sinks, car))
         // Without an earpiece the media target was asked, as now
-        assertEquals("bluetooth_cc_dd", legacyProfileId(null, listOf(speaker, car)) { car })
-        assertEquals("usb_usb_dac", legacyProfileId(null, listOf(speaker, usb)) { usb })
+        assertEquals("bluetooth_cc_dd", legacyProfileId(null, 34, listOf(speaker, car)) { car })
+        assertEquals("usb_usb_dac", legacyProfileId(null, 34, listOf(speaker, usb)) { usb })
         // Nothing at all: Unknown, then and now
-        assertEquals("other", legacyProfileId(null, listOf(speaker)) { null })
+        assertEquals("other", legacyProfileId(null, 34, listOf(speaker)) { null })
     }
 
     @Test
@@ -224,21 +224,21 @@ class RoutingObserverTest {
         val broadcast = Sink(AudioDeviceInfo.TYPE_BLE_BROADCAST, "33:44", "Broadcast")
         val sinks = listOf(speaker, earpiece, hearingAid)
         // A Bluetooth route found no Bluetooth sink and fell to the media target, an "Unknown" one
-        assertEquals("other", legacyProfileId(DeviceGroup.BLUETOOTH, sinks) { hearingAid })
-        assertEquals("other", legacyProfileId(DeviceGroup.BLUETOOTH, sinks) { null })
+        assertEquals("other", legacyProfileId(DeviceGroup.BLUETOOTH, 34, sinks) { hearingAid })
+        assertEquals("other", legacyProfileId(DeviceGroup.BLUETOOTH, 34, sinks) { null })
         assertEquals("bluetooth_11_22", newId(DeviceGroup.BLUETOOTH, sinks, hearingAid))
-        assertEquals("other", legacyProfileId(DeviceGroup.BLUETOOTH, listOf(speaker, broadcast)) { broadcast })
+        assertEquals("other", legacyProfileId(DeviceGroup.BLUETOOTH, 34, listOf(speaker, broadcast)) { broadcast })
         // With A2DP buds connected too, the buds were taken
-        assertEquals("bluetooth_aa_bb", legacyProfileId(DeviceGroup.BLUETOOTH, listOf(hearingAid, buds)) { hearingAid })
+        assertEquals("bluetooth_aa_bb", legacyProfileId(DeviceGroup.BLUETOOTH, 34, listOf(hearingAid, buds)) { hearingAid })
     }
 
     @Test
     fun `outputs that kept their id are found under it`() {
-        assertEquals("speaker", legacyProfileId(DeviceGroup.SPEAKER, listOf(speaker, earpiece, buds)) { buds })
-        assertEquals("bluetooth_aa_bb", legacyProfileId(DeviceGroup.BLUETOOTH, listOf(speaker, buds)) { buds })
-        assertEquals("usb_usb_dac", legacyProfileId(DeviceGroup.USB, listOf(speaker, usb)) { usb })
+        assertEquals("speaker", legacyProfileId(DeviceGroup.SPEAKER, 34, listOf(speaker, earpiece, buds)) { buds })
+        assertEquals("bluetooth_aa_bb", legacyProfileId(DeviceGroup.BLUETOOTH, 34, listOf(speaker, buds)) { buds })
+        assertEquals("usb_usb_dac", legacyProfileId(DeviceGroup.USB, 34, listOf(speaker, usb)) { usb })
         // Two of a kind: older versions took the first one listed
-        assertEquals("bluetooth_aa_bb", legacyProfileId(DeviceGroup.BLUETOOTH, listOf(buds, car)) { car })
+        assertEquals("bluetooth_aa_bb", legacyProfileId(DeviceGroup.BLUETOOTH, 34, listOf(buds, car)) { car })
     }
 
     @Test
@@ -248,15 +248,37 @@ class RoutingObserverTest {
         // DAC to "Unknown" and have them start from its settings
         val wired = Sink(AudioDeviceInfo.TYPE_WIRED_HEADPHONES, "", "")
         val sinks = listOf(speaker, earpiece, wired)
-        assertEquals("analog", legacyProfileId(group("Headphones"), sinks) { wired })
+        assertEquals("analog", legacyProfileId(group("Headphones"), 34, sinks) { wired })
         assertEquals("analog", newId(group("Headphones"), sinks, wired))
-        assertEquals("usb_usb_dac", legacyProfileId(group("USB"), listOf(speaker, earpiece, usb)) { usb })
+        assertEquals("usb_usb_dac", legacyProfileId(group("USB"), 34, listOf(speaker, earpiece, usb)) { usb })
+    }
+
+    @Test
+    fun `a USB DAC below Android 10 used to be filed under Unknown`() {
+        val sinks = listOf(speaker, earpiece, usb)
+        // A USB route was a route of no known kind there, which found the earpiece
+        assertEquals("other", legacyProfileId(DeviceGroup.USB, 28, sinks) { null })
+        assertEquals("other", legacyProfileId(DeviceGroup.USB, 26, listOf(speaker, usb)) { null })
+        assertEquals("usb_usb_dac", newId(DeviceGroup.USB, sinks, null))
+        // From Android 10 on it was a USB route, as now
+        assertEquals("usb_usb_dac", legacyProfileId(DeviceGroup.USB, 29, sinks) { null })
+        // The other kinds were told apart the same way on every version
+        assertEquals("analog", legacyProfileId(DeviceGroup.ANALOG, 28,
+            listOf(speaker, earpiece, Sink(AudioDeviceInfo.TYPE_WIRED_HEADSET, "", ""))) { null })
+    }
+
+    @Test
+    fun `the media target was only asked from Android 13 on`() {
+        var asked = 0
+        assertEquals("other", legacyProfileId(null, 32, listOf(speaker, car)) { asked++; car })
+        assertEquals(0, asked)
+        assertEquals("bluetooth_cc_dd", legacyProfileId(null, 33, listOf(speaker, car)) { car })
     }
 
     @Test
     fun `the media target is only asked when needed`() {
         var asked = 0
-        assertEquals("speaker", legacyProfileId(DeviceGroup.SPEAKER, listOf(speaker)) { asked++; null })
+        assertEquals("speaker", legacyProfileId(DeviceGroup.SPEAKER, 34, listOf(speaker)) { asked++; null })
         assertEquals(0, asked)
     }
 

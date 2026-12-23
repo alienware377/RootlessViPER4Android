@@ -46,7 +46,7 @@ class RoutingObserver(val context: Context) : MediaRouter.Callback(), KoinCompon
         val sinks = connectedSinks()
         val media by lazy { findMediaSink(sinks) }
         val group = routeGroup(::builtInRouteNames)
-        val legacyId = legacyProfileId(group, sinks) { media }
+        val legacyId = legacyProfileId(group, Build.VERSION.SDK_INT, sinks) { media }
         return chooseOutput(group, sinks) { media }
             ?.let { Device(it.productName, it.address, it.group, legacyId) }
             ?: Device("", "", DeviceGroup.OTHER, legacyId)
@@ -258,14 +258,19 @@ class RoutingObserver(val context: Context) : MediaRouter.Callback(), KoinCompon
          * [routeGroup] is the kind the route is now. Older versions only knew
          * the system's text for the built-in routes, but they had no language
          * of their own either, so route names always came in that text and the
-         * kind came out the same.
+         * kind came out the same. Two rules differed with the Android version
+         * ([sdk]): a USB route was only told apart from Android 10 on, and
+         * below that it was a route of no known kind; the media target was
+         * only asked from Android 13 on.
          */
-        fun legacyProfileId(routeGroup: DeviceGroup?, sinks: List<Sink>, mediaTarget: () -> Sink?): String {
-            val wanted = routeGroup ?: DeviceGroup.OTHER
+        fun legacyProfileId(routeGroup: DeviceGroup?, sdk: Int, sinks: List<Sink>, mediaTarget: () -> Sink?): String {
+            val wanted = routeGroup
+                ?.takeUnless { it == DeviceGroup.USB && sdk < Build.VERSION_CODES.Q }
+                ?: DeviceGroup.OTHER
             sinks.find { legacyGroup(it.type) == wanted }
                 ?.let { return profileId(wanted, it.address, it.productName) }
-            mediaTarget()
-                ?.let { return profileId(legacyGroup(it.type), it.address, it.productName) }
+            if (sdk >= Build.VERSION_CODES.TIRAMISU)
+                mediaTarget()?.let { return profileId(legacyGroup(it.type), it.address, it.productName) }
             return profileId(DeviceGroup.OTHER, "", "")
         }
     }
