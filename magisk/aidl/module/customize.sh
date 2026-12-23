@@ -79,12 +79,37 @@ case "$KIND" in
 esac
 
 FPID="$(rv4a_factory_pid)"
-FEXE=""; FAPEX=""; FNDK=""
+FPIDS="$FPID"; FEXE=""; FAPEX=""; FNDK=""; FNDK_NOTE="none (linked in)"; FNDK_DROP=""; KEEP_EXE=""; GUESSED=""
 if [ -n "$FPID" ]; then
   FEXE="$(rv4a_factory_exe "$FPID")"
-  FAPEX="$(rv4a_factory_apex "$FPID")"
-  FNDK="$(rv4a_factory_ndk_versions "$FPID")"
-  ui_print "- Effect factory: pid $FPID, $FEXE"
+  # The boot scripts look for this exe first, so only a sure answer is kept.
+  if rv4a_factory_certain; then
+    KEEP_EXE="$FEXE"
+    FNDK="$(rv4a_factory_ndk_versions "$FPID")"
+    ui_print "- Effect factory: pid $FPID, $FEXE"
+  else
+    # A guess must not pick the version or the configs: each candidate's
+    # APEX and config names are used, and an interface library only when
+    # they all have the same one loaded and the factory's answer or the
+    # manifests agree with it. The factory itself may not be among them.
+    GUESSED=1
+    FPIDS="$(rv4a_factory_candidates | awk '{ print $1 }' | tr '\n' ' ')"
+    ui_print "- Effect factory: dumpsys could not name it, and any of these"
+    ui_print "  could be it:"
+    rv4a_factory_candidates | while read -r p fx e; do
+      ui_print "    pid $p, $e (effect libraries loaded: $fx)"
+    done
+    ui_print "  The boot scripts look for it again on every boot."
+    NDKS="$(for p in $FPIDS; do echo "=$(rv4a_factory_ndk_versions "$p")"; done | sort -u)"
+    if [ "$(echo "$NDKS" | grep -c .)" = 1 ]; then
+      FNDK="${NDKS#=}"
+    else
+      FNDK_NOTE="not used (the factory is a guess)"
+      ui_print "  They have different interface libraries loaded, so those"
+      ui_print "  do not decide the version."
+    fi
+  fi
+  FAPEX="$(for p in $FPIDS; do rv4a_factory_apex "$p"; done | sort -u | tr '\n' ' ')"
 else
   ui_print "- Could not find the effect factory's process"
 fi
@@ -92,8 +117,26 @@ fi
 # --- 2. which version? ------------------------------------------------------
 BV="$(rv4a_binder_version)"
 VV="$(rv4a_vintf_effect_version)"
+# With a guessed factory its library only counts when it agrees with the
+# factory's answer, or with the manifests when the factory gave none. The
+# binder answer is sure, so a guess must never veto it.
+if [ -n "$GUESSED" ] && [ -n "$FNDK" ]; then
+  if [ -n "$BV" ]; then
+    if [ "$FNDK" != "$BV" ]; then FNDK_DROP="the factory's answer does not agree with it."; fi
+  elif [ -z "$VV" ]; then
+    FNDK_DROP="the factory gave no answer and the manifests name no single version."
+  elif [ "$FNDK" != "$VV" ]; then
+    FNDK_DROP="the factory gave no answer and the manifests do not agree with it."
+  fi
+  if [ -n "$FNDK_DROP" ]; then
+    ui_print "- The V$FNDK interface library of those processes does not count:"
+    ui_print "  $FNDK_DROP"
+    FNDK=""
+    FNDK_NOTE="not used (the factory is a guess)"
+  fi
+fi
 ui_print "- Version reported by the factory: ${BV:-no answer}"
-ui_print "  interface library it has loaded: ${FNDK:-none (linked in)}"
+ui_print "  interface library it has loaded: ${FNDK:-$FNDK_NOTE}"
 ui_print "  declared in the manifests: ${VV:-none or several}"
 CHOICE="$(rv4a_choose_version "$BV" "$FNDK" "$VV")"
 case "$CHOICE" in
@@ -135,7 +178,7 @@ fi
 ui_print "- No conflicting modules"
 
 # --- 4. the configs the factory reads --------------------------------------
-NAMES="$(rv4a_config_names "$FPID" | tr '\n' ' ')"
+NAMES="$(rv4a_config_names "$FPIDS" | tr '\n' ' ')"
 [ "$(rv4a_getprop vendor.audio.hal.stubmode)" = true ] &&
   ui_print "- The audio HAL is in stub mode; its stub config is included"
 PRIMARY="$(rv4a_primary_config "$FAPEX")"
@@ -152,7 +195,7 @@ if [ -f "$OLD_PROP" ] && [ "$(rv4a_prop create "$OLD_PROP")" = 1 ]; then
   fi
 fi
 if [ -z "$CANDIDATES" ]; then
-  BUILTIN="$(rv4a_builtin_config_path "$FPID")"
+  BUILTIN="$(rv4a_builtin_config_path "$FPIDS")"
   if [ -n "$BUILTIN" ] && [ ! -e "$BUILTIN" ]; then
     if [ -f "$RV4A_ROOT$RV4A_CREATE_FLAG" ]; then
       CREATE=1; CANDIDATES="$BUILTIN"; PRIMARY="$BUILTIN"
@@ -192,7 +235,7 @@ done
 # --- 5. patch every copy ----------------------------------------------------
 rm -rf "$MODPATH/configs" "$MODPATH/configs.rejected" "$MODPATH/configs.disabled" "$MODPATH/configs.off" \
        "$MODPATH/created_config.rejected" "$MODPATH/created_config.disabled" "$MODPATH/created_config.off" \
-       "$MODPATH/.off_by_hand"
+       "$MODPATH/.off_by_hand" "$MODPATH/seen"
 PROPS="$TMPDIR/configs.prop"
 : > "$PROPS"
 N=0
@@ -232,6 +275,8 @@ for c in $CANDIDATES; do
     echo "config_$N=$c"
     echo "sig_$N=$(rv4a_config_sig "$SRC")"
     echo "label_$N=$(rv4a_label_of "$c")"
+    # For boot.log, should the file look different at boot.
+    echo "mounts_$N=$(rv4a_mounts_over "$c" | tr '\n' ';' | sed 's/;$//; s/;/; /g')"
   } >> "$PROPS"
   CRS="$(grep -c "$(printf '\r')" "$SRC")"
   ui_print "  patched a copy of $c ($(wc -l < "$OUT") lines${CRS:+, $CRS with CRLF})"
@@ -270,7 +315,7 @@ ui_print "- Installed $LIB"
   echo "create=$CREATE"
   cat "$PROPS"
   echo "vendor_fingerprint=$(rv4a_getprop ro.vendor.build.fingerprint)"
-  echo "factory_exe=$FEXE"
+  echo "factory_exe=$KEEP_EXE"
   echo "factory_ndk=$FNDK"
   echo "root=$ROOT_IMPL $ROOT_VER"
   echo "installed=$(date 2>/dev/null)"

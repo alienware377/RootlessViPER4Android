@@ -146,24 +146,57 @@ rv4a_factory_pid() {
     [ "$RV4A_FACTORY_PID" = none ] || echo "$RV4A_FACTORY_PID"
     return
   fi
-  p="$(dumpsys --pid "$RV4A_FACTORY" 2>/dev/null | tr -dc '0-9')"
-  if [ -n "$p" ] && [ -d "$RV4A_PROC/$p" ]; then echo "$p"; return; fi
+  p="$(rv4a_dumpsys_pid)"
+  if [ -n "$p" ]; then echo "$p"; return; fi
   # Last resort, for an older dumpsys without --pid and for the moment the
   # factory is not registered: a process that maps an effect HAL interface
-  # library. audioserver maps one too (it is the client), so it is skipped.
-  # Other vendor processes can map one as well, and /proc is listed by name,
-  # not by age, so a process running the given exe is preferred.
-  p=""
+  # library. Other vendor processes can map one as well, and /proc is listed
+  # by name, not by age, so a process running the given exe comes first, then
+  # one that has effect libraries loaded, as the factory does from its config.
+  rv4a_factory_candidates | awk -v want="$1" '
+    want != "" && $3 == want { print $1; found = 1; exit }
+    $2 == "yes" && fx == "" { fx = $1 }
+    first == "" { first = $1 }
+    END { if (!found) { p = fx != "" ? fx : first; if (p != "") print p } }'
+}
+
+rv4a_dumpsys_pid() {
+  p="$(dumpsys --pid "$RV4A_FACTORY" 2>/dev/null | tr -dc '0-9')"
+  [ -n "$p" ] && [ -d "$RV4A_PROC/$p" ] && echo "$p"
+}
+
+# Every process that maps an effect HAL interface library, one
+# "<pid> <effect libraries loaded: yes|no> <exe>" per line. audioserver maps
+# one too (it is the client), so it is left out.
+rv4a_factory_candidates() {
   for m in "$RV4A_PROC"/[0-9]*/maps; do
     d="${m%/maps}"
     e="$(readlink "$d/exe" 2>/dev/null)"
     case "$e" in */audioserver) continue ;; esac
-    if grep -q "android\.hardware\.audio\.effect-V[0-9]*-ndk" "$m" 2>/dev/null; then
-      if [ -z "$1" ] || [ "$e" = "$1" ]; then echo "${d##*/}"; return; fi
-      [ -n "$p" ] || p="${d##*/}"
-    fi
+    grep -q "android\.hardware\.audio\.effect-V[0-9]*-ndk" "$m" 2>/dev/null || continue
+    fx=no
+    grep -q '/soundfx/[^/]*\.so$' "$m" 2>/dev/null && fx=yes
+    echo "${d##*/} $fx $e"
   done
-  [ -z "$p" ] || echo "$p"
+}
+
+# Is the factory's pid known for sure? Only dumpsys can say. The /proc search
+# is no proof, not even when a single process there has effect libraries
+# loaded: a factory that links its interface code statically is never in the
+# search, and a helper can be the only one there. A guess is not kept for
+# later boots, where it could keep naming the wrong process.
+rv4a_factory_certain() {
+  [ -n "$RV4A_FACTORY_PID" ] && return 0
+  [ -n "$(rv4a_dumpsys_pid)" ]
+}
+
+# The process that has the given library loaded, if any. Only the factory
+# loads ours, so this one is the factory for sure, even when it links its
+# interface code statically and is not in the search above. One grep over
+# all the maps files, as the watch runs this while the phone is awake.
+rv4a_factory_with_lib() {
+  grep -l "/$1\$" "$RV4A_PROC"/[0-9]*/maps 2>/dev/null |
+    sed -n '1{s|/maps$||;s|.*/||;p;}'
 }
 
 # Interface library versions mapped by a process, e.g. "3". Empty when the
@@ -174,6 +207,16 @@ rv4a_factory_ndk_versions() {
 }
 
 rv4a_factory_exe() { readlink "$RV4A_PROC/$1/exe" 2>/dev/null; }
+
+# The process with our library loaded in $l, and its executable in $le. $l
+# alone is set for a process that exited before its executable was read, as
+# one does in a crash loop. Such a pid names nothing to follow, so it is only
+# taken for sure together with its executable.
+rv4a_lib_host() {
+  l="$(rv4a_factory_with_lib "$1")"; le=""
+  [ -n "$l" ] && le="$(rv4a_factory_exe "$l")"
+  return 0
+}
 
 # Name of the APEX the factory runs from, if any.
 rv4a_factory_apex() {
@@ -195,8 +238,9 @@ rv4a_factory_binaries() {
 
 # Every audio effects config name or path written in those binaries, one per
 # line, e.g. "audio_effects_config.xml" or "/vendor/etc/audio_effects_config.xml".
+# Takes one pid, or several when the factory could be any of them.
 rv4a_factory_config_strings() {
-  rv4a_factory_binaries "$1" | while read -r b; do
+  for p in $1; do rv4a_factory_binaries "$p"; done | sort -u | while read -r b; do
     [ -f "$RV4A_ROOT$b" ] || continue
     tr -c 'A-Za-z0-9_./-' '\n' < "$RV4A_ROOT$b" 2>/dev/null | grep -E 'audio_effects[A-Za-z0-9_]*\.xml$'
   done | sort -u
@@ -253,9 +297,10 @@ rv4a_config_names() {
   done
 }
 
+# The APEX argument of these is a list: the factory may be one of several
+# processes, and a config the factory ignores is harmless.
 rv4a_config_dirs() {
-  apex="$1"
-  [ -n "$apex" ] && echo "/apex/$apex/etc"
+  for apex in $1; do echo "/apex/$apex/etc"; done
   echo /odm/etc
   sku="$(rv4a_getprop ro.boot.product.vendor.sku)"
   [ -n "$sku" ] && echo "/vendor/etc/audio/sku_$sku"
@@ -277,10 +322,11 @@ rv4a_real_path() {
 # The one file AOSP's order says the factory reads, by its real path, as
 # rv4a_candidate_configs lists it. Empty when there is none.
 rv4a_primary_config() {
-  apex="$1"
-  if [ -n "$apex" ] && [ -f "$RV4A_ROOT/apex/$apex/etc/audio_effects_config.xml" ]; then
-    rv4a_real_path "/apex/$apex/etc/audio_effects_config.xml"; return
-  fi
+  for apex in $1; do
+    if [ -f "$RV4A_ROOT/apex/$apex/etc/audio_effects_config.xml" ]; then
+      rv4a_real_path "/apex/$apex/etc/audio_effects_config.xml"; return
+    fi
+  done
   sku="$(rv4a_getprop ro.boot.product.vendor.sku)"
   for d in /odm/etc ${sku:+/vendor/etc/audio/sku_$sku} /vendor/etc /system/etc; do
     if [ -r "$RV4A_ROOT$d/audio_effects_config.xml" ]; then
@@ -476,6 +522,35 @@ rv4a_modules_in_dir() {
 rv4a_foreign_mount() {
   awk -v p="$1" -v me="$RV4A_MODID" '$5 == p && !index($4, me) { print $4; exit }' \
     "$RV4A_PROC/1/mountinfo" 2>/dev/null
+}
+
+# What is mounted at a path or at a folder above it, as this process sees it,
+# one "<mount point> <root> <type> <source>" per line. A root manager or
+# another module mounting over a config, or over its folder, changes what is
+# read there. The root of an overlay does not name the module behind it, so
+# the modules in its options (lowerdir= and the like) follow in brackets, or
+# its lowerdir when no module is named there. A mount of this module's own
+# files is marked as such: an update reads the configs through the older
+# copy of it, which is not mounted yet when post-fs-data looks.
+rv4a_mounts_over() {
+  mi="$RV4A_PROC/self/mountinfo"; [ -r "$mi" ] || mi="$RV4A_PROC/1/mountinfo"
+  awk -v p="$1" -v me="$RV4A_MODID" '
+    $5 == p || ($5 != "/" && index(p, $5 "/") == 1) {
+      for (k = 7; k <= NF && $k != "-"; k++) ;
+      line = $5 " " $4 " " $(k + 1) " " $(k + 2)
+      if (index($4 "/", "/" me "/")) line = line " (this module)"
+      if ($(k + 1) == "overlay") {
+        ids = ""; s = $(k + 3)
+        while (match(s, /\/data\/adb\/(modules|metamodule\/mnt)\/[^\/:,]+/)) {
+          id = substr(s, RSTART, RLENGTH); sub(/.*\//, "", id)
+          if (!index(" " ids " ", " " id " ")) ids = ids (ids == "" ? "" : " ") id
+          s = substr(s, RSTART + RLENGTH)
+        }
+        if (ids != "") line = line " (modules: " ids ")"
+        else if (match($(k + 3), /lowerdir=[^,]*/)) line = line " (" substr($(k + 3), RSTART, RLENGTH > 209 ? 209 : RLENGTH) ")"
+      }
+      print line
+    }' "$mi" 2>/dev/null
 }
 
 # ---------------------------------------------------------------------------
@@ -725,6 +800,71 @@ rv4a_save_logcat() {
 # post-fs-data: watchdog and drift checks. Prints its log to stdout. Runs
 # before the root manager mounts anything and before the audio HAL starts.
 # ---------------------------------------------------------------------------
+
+# Why a stock config no longer matches this install: the first line that
+# differs from our copy without our lines (the stock file as it was at
+# install time), the sizes, and what is mounted there now and was at install
+# time. Printed indented, and kept with the file as seen now (without our
+# lines) in seen/ for rv4a-aidl-diag.sh.
+rv4a_config_drift() {  # rv4a_config_drift <moddir> <index> <config>
+  sdir="$1/seen"; mkdir -p "$sdir"
+  snow="$sdir/config_$2.xml"; swas="$sdir/.install.$$"
+  rv4a_strip "$RV4A_ROOT$3" > "$snow" 2>/dev/null
+  rv4a_strip "$1/configs$3" > "$swas" 2>/dev/null
+  smounts="$(rv4a_mounts_over "$3")"
+  {
+    echo "config: $3"
+    echo "size: $(wc -c < "$RV4A_ROOT$3" | tr -d ' ') bytes now, $(wc -c < "$snow" | tr -d ' ') without our lines, $(wc -c < "$swas" | tr -d ' ') at install"
+    if [ ! -s "$swas" ]; then
+      echo "our copy is missing or empty, so there is nothing to compare with"
+    elif cmp -s "$swas" "$snow"; then
+      echo "the lines match what was installed; only the checksum differs (the checksum tool or our copy changed)"
+    else
+      # Line by line, as diff is not on every phone. A CR is shown as <CR>
+      # and a tab as <TAB>, in brackets so that trailing spaces show. A long
+      # line is shown from a little before its first differing character.
+      awk -v a="$swas" -v b="$snow" '
+        function show(s, from,  t) {
+          t = substr(s, from); gsub(/\r/, "<CR>", t); gsub(/\t/, "<TAB>", t)
+          t = length(t) > 300 ? "[" substr(t, 1, 300) "]..." : "[" t "]"
+          return (from > 1 ? "(from column " from ") " : "") t
+        }
+        BEGIN {
+          while (1) {
+            n++
+            ra = (getline la < a) > 0; rb = (getline lb < b) > 0
+            if (!ra && !rb) break
+            if (ra && rb && la == lb) continue
+            c = 1
+            if (ra && rb) while (substr(la, c, 1) == substr(lb, c, 1)) c++
+            from = c > 60 ? c - 40 : 1
+            print "first difference at line " n ":"
+            print "  at install: " (ra ? show(la, from) : "(end of file)")
+            print "  seen now:   " (rb ? show(lb, from) : "(end of file)")
+            if (ra && rb) print "  first differing character: column " c ", in lines of " length(la) " and " length(lb) " characters"
+            break
+          }
+        }'
+    fi
+    if echo "$smounts" | awk -v p="$3" '$1 == p { f = 1 } END { exit !f }'; then
+      echo "a mount point now: yes"
+    else
+      echo "a mount point now: no"
+    fi
+    echo "mounted there now (mount point, root, type, source):"
+    if [ -n "$smounts" ]; then echo "$smounts" | sed 's/^/  /'; else echo "  nothing"; fi
+    # An install made before this was kept has no such line at all.
+    if grep -q "^mounts_$2=" "$1/install.prop" 2>/dev/null; then
+      swere="$(rv4a_prop "mounts_$2" "$1/install.prop")"
+      echo "mounted there at install: ${swere:-nothing}"
+    else
+      echo "mounted there at install: not recorded by this install"
+    fi
+  } > "$sdir/config_$2.txt"
+  rm -f "$swas"
+  sed 's/^/  /' "$sdir/config_$2.txt"
+}
+
 rv4a_boot_check_body() {
   MODDIR="$1"
   P="$MODDIR/install.prop"
@@ -812,6 +952,7 @@ rv4a_boot_check_body() {
     rv4a_quarantine "$MODDIR" "the effect HAL is now V$now, this install is V$VER"
     return 0
   fi
+  rm -rf "$MODDIR/seen"
   i=1
   for c in $(rv4a_installed_configs "$P"); do
     if [ "$(rv4a_prop create "$P")" = 1 ]; then
@@ -831,6 +972,17 @@ rv4a_boot_check_body() {
     fi
     if [ "$(rv4a_config_sig "$RV4A_ROOT$c")" != "$(rv4a_prop "sig_$i" "$P")" ]; then
       echo "$c differs from the one this install was made from"
+      rv4a_config_drift "$MODDIR" "$i" "$c"
+      # The rest are only looked at for the log.
+      j=0
+      for d in $(rv4a_installed_configs "$P"); do
+        j=$((j + 1))
+        [ $j -gt $i ] || continue
+        if [ ! -r "$RV4A_ROOT$d" ]; then echo "$d is gone as well"; continue; fi
+        [ "$(rv4a_config_sig "$RV4A_ROOT$d")" = "$(rv4a_prop "sig_$j" "$P")" ] && continue
+        echo "$d differs as well"
+        rv4a_config_drift "$MODDIR" "$j" "$d"
+      done
       rv4a_quarantine "$MODDIR" "the stock config changed"
       return 0
     fi
@@ -939,6 +1091,20 @@ rv4a_newer_watcher() {
   return 1
 }
 
+# The next look for our library by the watch: after $gap passes, doubling
+# up to 160 each time it is not found. Uses $t, $look and $gap of the watch.
+rv4a_look_later() {
+  gap=$((gap * 2)); [ $gap -le 160 ] || gap=160; look=$((t + gap))
+}
+
+# A look found a process with our library whose executable could not be read.
+# Its replacement is due, so the next pass looks again, but only for the first
+# three in a row. After that the gap grows as for a look that finds nothing.
+rv4a_noexe_look() {
+  noexe=$((noexe + 1))
+  if [ $noexe -le 3 ]; then look=$((t + 1)); else rv4a_look_later; fi
+}
+
 rv4a_service_check() {
   MODDIR="$1"
   P="$MODDIR/install.prop"
@@ -969,20 +1135,60 @@ rv4a_service_check() {
   fi
 
   # The executable seen at install time helps when dumpsys cannot say.
-  host="$(rv4a_factory_pid "$(rv4a_prop factory_exe "$P")")"
+  # Without either, the pid may be a guess, and a guess is never restarted,
+  # counted as a crash or used to judge the version.
+  fexe="$(rv4a_prop factory_exe "$P")"
+  sure=no
+  # When the watch looks for our library again, how long it waits after a look
+  # that finds nothing, and how many looks in a row found a process with our
+  # library but no executable to name it by.
+  t=0; look=10; gap=10; noexe=0
+  host="$(rv4a_dumpsys_pid)"
+  if [ -n "$host" ]; then
+    sure=yes
+  else
+    host="$(rv4a_factory_pid "$fexe")"
+    if [ -n "$fexe" ]; then
+      # Only a process running that exe is taken; the search may have named
+      # another one that maps the same library.
+      if [ "$(rv4a_factory_exe "$host")" = "$fexe" ]; then
+        sure=yes
+      else
+        f="$(rv4a_pid_of_exe "$fexe")"
+        if [ -n "$f" ] && [ "$(rv4a_factory_exe "$f")" = "$fexe" ]; then host="$f"; sure=yes; fi
+      fi
+    fi
+    if [ "$sure" = no ]; then
+      # Also when nothing was found: a factory that links its interface code
+      # statically is not in the search, but it is the one with our library.
+      rv4a_lib_host "$LIB"
+      if [ -n "$le" ]; then
+        host="$l"; sure=yes
+      elif [ -n "$l" ]; then
+        # Gone before its executable was read: its replacement is due.
+        rv4a_noexe_look
+      fi
+    fi
+  fi
+  [ "$sure" = yes ] && look=0
   exe="$(rv4a_factory_exe "$host")"
   as="$(pidof audioserver 2>/dev/null | awk '{ print $1 }')"
   rv4a_log "factory registered after ${j}s: pid $host ($exe), audioserver pid $as"
+  [ -n "$host" ] && [ "$sure" = no ] && rv4a_log "dumpsys could not name the factory, so pid $host is a guess"
 
   if [ -f "$MODDIR/.late_load" ] && [ -n "$host" ]; then
-    rv4a_late_load_restart || return 0
+    if [ "$sure" = yes ]; then
+      rv4a_late_load_restart || return 0
+    else
+      rv4a_log "late-load: the factory's process is not known for sure, so nothing is restarted"
+    fi
   fi
 
   # 2. Watch from now on. Three restarts of the factory's process or of
   #    audioserver within three minutes is a crash loop, before or after boot
   #    completes. One on its own is not ours to judge.
-  restarts=""
-  booted=no; checked=no; t=0; quiet=0; snaps=0
+  restarts=""; owed=no
+  booted=no; checked=no; t=0; quiet=0; snaps=0; hwait=0
   while rv4a_active "$MODDIR"; do
     if [ -n "$RV4A_MONITOR_LIMIT" ] && [ $t -ge "$RV4A_MONITOR_LIMIT" ]; then break; fi
     sleep "$STEP"; t=$((t + 1)); quiet=$((quiet + STEP))
@@ -1005,7 +1211,27 @@ rv4a_service_check() {
         h="$(rv4a_pid_of_exe "$exe")"
         if [ -z "$h" ] && rv4a_service_registered "$RV4A_FACTORY"; then
           h="$(rv4a_factory_pid "$exe")"
-          [ -n "$h" ] && [ "$(rv4a_factory_exe "$h")" = "$exe" ] || h=""
+          # A factory that links its interface code statically is not in
+          # that search, which then names another process or none, but it
+          # has our library loaded again once it is up.
+          if [ "$(rv4a_factory_exe "$h")" != "$exe" ]; then
+            h="$(rv4a_factory_with_lib "$LIB")"
+            [ "$(rv4a_factory_exe "$h")" = "$exe" ] || h=""
+          fi
+        fi
+      elif [ "$sure" = yes ]; then
+        # Known for sure, but not its executable: only dumpsys or our library
+        # name it again. The search could name another process.
+        h="$(rv4a_dumpsys_pid)"
+        if [ -z "$h" ] && [ $t -ge $look ]; then
+          rv4a_lib_host "$LIB"
+          if [ -n "$le" ]; then
+            h="$l"; exe="$le"; look=0; noexe=0
+          elif [ -n "$l" ]; then
+            rv4a_noexe_look
+          else
+            noexe=0
+          fi
         fi
       else
         h="$(rv4a_factory_pid)"
@@ -1014,11 +1240,68 @@ rv4a_service_check() {
     fi
     # A process that was not up yet at the first look is not a restart.
     [ -z "$host" ] && [ -n "$h" ] && host="$h"
+    # Nor is a new answer for a guessed pid: the guess may be a helper that
+    # restarts for its own reasons. Our library, once loaded, names the
+    # factory for sure. Until then only audioserver restarts are counted.
+    # A guess that stays up never gives a new answer, while the factory may
+    # load our library only later, so it is also looked for after 10 passes,
+    # then twice as long after each look that finds nothing, up to 160
+    # passes. That walks /proc, which a pid known for sure never needs. A
+    # process found with our library but already gone is looked for again on
+    # the next pass, as its replacement is due, but not more than a few times
+    # in a row: one whose executable can never be read would keep the loop
+    # walking /proc.
+    found=no
+    if [ "$sure" = no ] && [ -n "$h" ] && [ "$h" != "$host" ]; then
+      rv4a_lib_host "$LIB"
+      if [ -n "$le" ]; then
+        h="$l"; found=yes
+      else
+        rv4a_log "the guessed factory pid moved from $host to $h; not counted as a restart"
+        [ -n "$l" ] && rv4a_noexe_look
+      fi
+      host="$h"
+    elif [ "$sure" = no ] && [ $t -ge $look ]; then
+      rv4a_lib_host "$LIB"
+      if [ -n "$le" ]; then
+        h="$l"; host="$l"; found=yes
+      elif [ -n "$l" ]; then
+        rv4a_noexe_look
+      else
+        noexe=0; rv4a_look_later
+      fi
+    fi
+    if [ "$found" = yes ]; then
+      exe="$le"; sure=yes; look=0; noexe=0
+      rv4a_log "pid $h has $LIB loaded, so it is the factory"
+      # The check after boot judged the guess; judge the factory instead.
+      # Action may have switched it off since then, as before that check.
+      if [ "$checked" = yes ]; then
+        rv4a_active "$MODDIR" || break
+        rv4a_health "$host" yes || return 0
+        [ "$judged" = no ] && checked=no
+      fi
+    fi
     [ -z "$as" ] && [ -n "$a" ] && as="$a"
+    # A new audioserver counts on its own while the factory is not found, and
+    # the factory showing up again after it is part of that same restart.
+    change=""
     if [ -n "$h" ] && [ -n "$a" ] && { [ "$h" != "$host" ] || [ "$a" != "$as" ]; }; then
+      if [ "$owed" = yes ] && [ "$a" = "$as" ]; then
+        rv4a_log "the factory is back as pid $h"
+      else
+        change="factory $host -> $h, audioserver $as -> $a"
+      fi
+      host="$h"; as="$a"
+    elif [ -z "$h" ] && [ -n "$a" ] && [ "$a" != "$as" ]; then
+      change="factory ${host:-?} -> not found, audioserver $as -> $a"
+      as="$a"; [ -n "$host" ] && owed=yes
+    fi
+    [ -n "$h" ] && owed=no
+    if [ -n "$change" ]; then
       now="$(date +%s)"
-      rv4a_log "restart: factory $host -> $h, audioserver $as -> $a"
-      host="$h"; as="$a"; quiet=0
+      rv4a_log "restart: $change"
+      quiet=0
       restarts="$restarts $now"
       if [ $snaps -lt 5 ]; then snaps=$((snaps + 1)); rv4a_save_logcat "$MODDIR" "after a restart" "restart$snaps"; fi
       n="$(rv4a_restart_window "$now" "$restarts")"
@@ -1045,9 +1328,15 @@ rv4a_service_check() {
       rv4a_newer_watcher && return 0
       # Action may have switched it off during the last sleep.
       rv4a_active "$MODDIR" || break
-      rv4a_health "$host" || return 0
-      rm -f "$MODDIR/.boot_incomplete" "$MODDIR/.boot_strikes"
-      rv4a_save_logcat "$MODDIR" "after boot" boot
+      rv4a_health "$host" "$sure" || return 0
+      if [ "$judged" = no ]; then
+        # The factory is not pinned down yet: nothing is cleared, and the
+        # check comes again, each time a little later.
+        checked=no; quiet=$((0 - hwait)); hwait=$((hwait * 2 + 15)); [ $hwait -le 240 ] || hwait=240
+      else
+        rm -f "$MODDIR/.boot_incomplete" "$MODDIR/.boot_strikes"
+        rv4a_save_logcat "$MODDIR" "after boot" boot
+      fi
     fi
   done
 }
@@ -1100,16 +1389,40 @@ rv4a_late_load_restart() {
   rv4a_log "late-load: the factory is back as pid $host, audioserver pid $as"
 }
 
-# The one-off check after boot. Returns 1 when it gave up.
+# The one-off check after boot: rv4a_health <pid> <sure: yes|no>. The
+# interface library of a guessed pid does not judge the version, as it does
+# not choose it at install time. A process found by our library is the
+# factory from then on, so $host, $sure and $exe of the watch follow it, once
+# its executable is read. Returns 1 when it gave up. $judged is no when the
+# process with our library is gone already: nothing was judged, so nothing is
+# written or cleared.
 rv4a_health() {
-  loaded=no
-  grep -q "$LIB" "$RV4A_PROC/$1/maps" 2>/dev/null && loaded=yes
-  ndk="$(rv4a_factory_ndk_versions "$1")"
+  hp="$1"; hs="$2"
+  loaded=no; judged=yes
+  grep -q "$LIB" "$RV4A_PROC/$hp/maps" 2>/dev/null && loaded=yes
+  if [ "$loaded" = no ]; then
+    rv4a_lib_host "$LIB"
+    if [ -n "$l" ]; then
+      rv4a_log "$LIB is loaded in pid $l, not in pid ${hp:-?}, so pid $l is the factory"
+      if [ -n "$le" ]; then
+        hp="$l"; hs=yes; loaded=yes
+        host="$l"; sure=yes; exe="$le"
+      else
+        # Nothing to judge and nothing to clear for a process that is gone.
+        rv4a_log "pid $l is gone already, so the check is made again later"
+        judged=no
+        return 0
+      fi
+    fi
+  fi
+  ndk="$(rv4a_factory_ndk_versions "$hp")"
   bv="$(rv4a_binder_version)"
-  rv4a_log "factory pid $1: $LIB loaded: $loaded, interface library V${ndk:-none}, binder V${bv:-?}"
+  rv4a_log "factory pid $hp: $LIB loaded: $loaded, interface library V${ndk:-none}, binder V${bv:-?}"
   bad=""
   if [ -n "$bv" ]; then
     [ "$bv" = "$VER" ] || bad="V$bv over binder"
+  elif [ -n "$ndk" ] && [ "$hs" = no ]; then
+    rv4a_log "no binder answer, and pid $hp is a guess: its interface library does not judge the version"
   elif [ -n "$ndk" ]; then
     case " $ndk " in *" $VER "*) ;; *) bad="the V$ndk interface library" ;; esac
   fi

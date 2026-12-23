@@ -168,7 +168,26 @@ expect "fallback search with the factory's exe: that process, not one listed bef
 expect "fallback search with an exe nobody runs: the first process listed" "$(fpid /vendor/bin/hw/gone)" 2201
 expect "dumpsys --pid still wins over the exe" \
   "$(RV4A_ROOT=$R RV4A_PROC=$R/proc $SH -c ". '$MOD/common/aidl_common.sh'; dumpsys() { echo 2201; }; rv4a_factory_pid /vendor/bin/hw/android.hardware.audio.service-aidl.aoc")" 2201
+flib() { RV4A_PROC=$R/proc run "rv4a_factory_with_lib $1"; }
+echo "7f03 r-xp 0 0:0 1 /vendor/lib64/soundfx/xlibours.so" >> "$R/proc/2201/maps"
+echo "7f03 r-xp 0 0:0 1 /vendor/lib64/soundfx/libours.so" >> "$R/proc/300/maps"
+expect "the process with a library loaded: found by its full name" "$(flib libours.so)" 300
+echo "7f03 r-xp 0 0:0 1 /vendor/lib64/soundfx/libours.so" >> "$R/proc/2201/maps"
+expect "  two of them: the first one listed" "$(flib libours.so)" 2201
+expect "  none of them: no answer" "$(flib libnone.so)" ""
+sed -i '/libours/d' "$R/proc/300/maps" "$R/proc/2201/maps"
+fsure() { RV4A_ROOT=$R RV4A_PROC=$R/proc $SH -c ". '$MOD/common/aidl_common.sh'; dumpsys() { ${1:-:}; }; rv4a_factory_certain"; echo $?; }
+expect "two processes to choose from and no dumpsys answer: not certain" "$(fsure)" 1
+expect "a dumpsys answer is certain" "$(fsure 'echo 2201')" 0
+echo "7f02 r-xp 0 0:0 1 /vendor/lib64/soundfx/libbundleaidl.so" >> "$R/proc/300/maps"
+expect "fallback search without an exe: the process with effect libraries loaded" "$(fpid)" 300
+expect "the given exe still comes before effect libraries" "$(fpid /vendor/bin/hw/vendor.audio.helper)" 2201
+expect "only one of them has effect libraries loaded: still not certain" "$(fsure)" 1
 rm -rf "$R/proc/2201"
+mv "$R/proc/300" "$R/proc/.300"; mkdir -p "$R/proc/2201"; ln -sfn /vendor/bin/hw/vendor.audio.helper "$R/proc/2201/exe"
+echo "7f00 r-xp 0 0:0 1 /vendor/lib64/android.hardware.audio.effect-V2-ndk.so" > "$R/proc/2201/maps"
+expect "a lone process without effect libraries: not certain" "$(fsure)" 1
+rm -rf "$R/proc/2201"; mv "$R/proc/.300" "$R/proc/300"
 
 # ---------------------------------------------------------------- patching
 echo; echo "[3] patching keeps every byte and adds two lines"
@@ -218,7 +237,7 @@ install_case() {  # install_case <name> <root> <props>; leaves $MP
   for v in 2 3 4; do mkdir -p "$MP/libs/arm64-v8a"; echo "lib v$v" > "$MP/libs/arm64-v8a/librv4a_aidl_v$v.so"; done
   mkdir -p "$T/tmp-$1"
   ( export RV4A_ROOT="$2" RV4A_PROPS="$3" RV4A_PROC="$2/proc" MODPATH="$MP" TMPDIR="$T/tmp-$1" ARCH=arm64 \
-           RV4A_FACTORY_PID="${FPID:-100}" NO_FACTORY="${NO_FACTORY:-}" HIDL="${HIDL:-}" BINDER_V="${BINDER_V:-}" \
+           RV4A_FACTORY_PID="$([ "${FPID:-}" = search ] || echo "${FPID:-100}")" NO_FACTORY="${NO_FACTORY:-}" HIDL="${HIDL:-}" BINDER_V="${BINDER_V:-}" \
            KSU="${KSU:-}" KSU_VER="${KSU_VER:-}" KSU_LATE_LOAD="${KSU_LATE_LOAD:-}"
     $SH -c ". '$MOD/common/aidl_common.sh'; . '$STUB'; . '$INSTUBS'; . '$MP/customize.sh'" ) > "$T/install-$1.log" 2>&1
 }
@@ -263,8 +282,98 @@ mkfactory "$R" /vendor/bin/hw/audiohalservice.qti "2 3"
 refused "two interface libraries and no answer: refused" twolibs "$R" "$T/d1.props" "several interface versions"
 mkfactory "$R" /vendor/bin/hw/audiohalservice.qti ""; mkvintf "$R/vendor/etc/vintf/manifest.xml" 3
 install_case static "$R" "$T/d1.props"
+grep -q "interface library it has loaded: none (linked in)" "$T/install-static.log"
+ok "linked statically: the log says so" $?
 expect "linked statically, no answer: the manifest's V3" "$(sed -n 's/^hal_version=//p;s/^version_source=//p' "$MP/install.prop" | tr '\n' ' ')" "3 manifest "
 mkfactory "$R" /vendor/bin/hw/audiohalservice.qti 2; mkvintf "$R/vendor/etc/vintf/manifest.xml" 2
+expect "install.prop: the factory's exe" "$(sed -n 's/^factory_exe=//p' "$T/mod-ok/install.prop")" /vendor/bin/hw/audiohalservice.qti
+# No dumpsys --pid, and a vendor helper maps the interface library as well.
+mkdir -p "$R/proc/2201"; ln -sfn /vendor/bin/hw/vendor.audio.helper "$R/proc/2201/exe"
+echo "7f00 r-xp 0 0:0 1 /vendor/lib64/android.hardware.audio.effect-V2-ndk.so" > "$R/proc/2201/maps"
+BINDER_V=2 FPID=search install_case guess "$R" "$T/d1.props"; rc=$?
+[ $rc = 0 ] && grep -q "pid 2201, /vendor/bin/hw/vendor.audio.helper" "$T/install-guess.log" &&
+  grep -q "pid 100, /vendor/bin/hw/audiohalservice.qti" "$T/install-guess.log"
+ok "factory not certain: every process it could be is listed" $?
+[ $rc = 0 ] || sed 's/^/        | /' "$T/install-guess.log"
+expect "  and install.prop keeps no exe for the boot scripts" "$(sed -n 's/^factory_exe=//p' "$MP/install.prop")" ""
+echo "7f02 r-xp 0 0:0 1 /vendor/lib64/soundfx/libqcompostprocbundle.so" >> "$R/proc/100/maps"
+BINDER_V=2 FPID=search install_case guessfx "$R" "$T/d1.props"
+expect "the only one with effect libraries loaded is still a guess: no exe kept" "$(sed -n 's/^factory_exe=//p' "$MP/install.prop")" ""
+grep -q "dumpsys could not name it" "$T/install-guessfx.log"; ok "  and every process it could be is listed" $?
+# The guess is the helper, listed first, and it loads an older interface library.
+mkfactory "$R" /vendor/bin/hw/audiohalservice.qti 3; rm -rf "$R/proc/300"; mv "$R/proc/100" "$R/proc/300"
+mkvintf "$R/vendor/etc/vintf/manifest.xml" 3
+BINDER_V=3 FPID=search install_case ndkmix "$R" "$T/d1.props"; rc=$?
+expect "the processes load different interface libraries: the factory's answer decides"   "$(sed -n 's/^hal_version=//p;s/^version_source=//p' "$MP/install.prop" | tr '
+' ' ')" "3 binder "
+[ $rc = 0 ] || sed 's/^/        | /' "$T/install-ndkmix.log"
+grep -q "interface library it has loaded: not used (the factory is a guess)" "$T/install-ndkmix.log"
+ok "  and the log says the interface libraries were not used" $?
+expect "  and install.prop names no interface library" "$(sed -n 's/^factory_ndk=//p' "$MP/install.prop")" ""
+FPID=search install_case ndkmixvv "$R" "$T/d1.props"
+expect "  with no answer either, the manifest decides"   "$(sed -n 's/^hal_version=//p;s/^version_source=//p' "$MP/install.prop" | tr '
+' ' ')" "3 manifest "
+echo "7f00 r-xp 0 0:0 1 /vendor/lib64/android.hardware.audio.effect-V3-ndk.so" > "$R/proc/2201/maps"
+BINDER_V=3 FPID=search install_case ndksame "$R" "$T/d1.props"
+expect "every process loads the same one: it is recorded" "$(sed -n 's/^factory_ndk=//p' "$MP/install.prop")" 3
+# A factory that links its interface code statically is not in the search,
+# and a helper with an older interface library is then the only process there.
+rm -rf "$R/proc/300"; mkfactory "$R" /vendor/bin/hw/audiohalservice.qti ""
+echo "7f00 r-xp 0 0:0 1 /vendor/lib64/android.hardware.audio.effect-V2-ndk.so" > "$R/proc/2201/maps"
+BINDER_V=3 FPID=search install_case lonehelper "$R" "$T/d1.props"; rc=$?
+expect "linked statically, a helper the only process found: the factory's answer decides" \
+  "$(sed -n 's/^hal_version=//p;s/^version_source=//p' "$MP/install.prop" | tr '\n' ' ')" "3 binder "
+[ $rc = 0 ] || sed 's/^/        | /' "$T/install-lonehelper.log"
+grep -q "interface library it has loaded: not used (the factory is a guess)" "$T/install-lonehelper.log"
+ok "  and the log says the helper's interface library was not used" $?
+expect "  and install.prop keeps neither its exe nor its interface library" \
+  "$(sed -n 's/^factory_exe=/e:/p;s/^factory_ndk=/n:/p' "$MP/install.prop" | tr '\n' ' ')" "e: n: "
+FPID=search install_case lonehelpervv "$R" "$T/d1.props"
+expect "  with no answer either, the manifest decides" \
+  "$(sed -n 's/^hal_version=//p;s/^version_source=//p' "$MP/install.prop" | tr '\n' ' ')" "3 manifest "
+# The manifest says V2, as the helper's library does, but the factory answers
+# V3: the guess agrees with the manifest and must still not veto the answer.
+mkvintf "$R/vendor/etc/vintf/manifest.xml" 2
+BINDER_V=3 FPID=search install_case lonehelpermf "$R" "$T/d1.props"; rc=$?
+expect "  a guess that agrees with the manifest but not with the factory's answer: the answer decides" \
+  "$(sed -n 's/^hal_version=//p;s/^version_source=//p' "$MP/install.prop" | tr '\n' ' ')" "3 binder "
+[ $rc = 0 ] || sed 's/^/        | /' "$T/install-lonehelpermf.log"
+FPID=search install_case lonehelpermfvv "$R" "$T/d1.props"
+expect "  and with no answer, the guess that agrees with the manifest is used" \
+  "$(sed -n 's/^hal_version=//p;s/^version_source=//p' "$MP/install.prop" | tr '\n' ' ')" "2 mapped "
+# With effect libraries loaded the helper is still a guess, so its interface
+# library cannot veto the factory's answer.
+echo "7f02 r-xp 0 0:0 1 /vendor/lib64/soundfx/libhelperfx.so" >> "$R/proc/2201/maps"
+mkvintf "$R/vendor/etc/vintf/manifest.xml" 3
+BINDER_V=3 FPID=search install_case lonehelperfx "$R" "$T/d1.props"; rc=$?
+expect "  a lone helper with effect libraries loaded is a guess too: the answer decides" \
+  "$(sed -n 's/^hal_version=//p;s/^version_source=//p;s/^factory_exe=/e:/p' "$MP/install.prop" | tr '\n' ' ')" "3 binder e: "
+[ $rc = 0 ] || sed 's/^/        | /' "$T/install-lonehelperfx.log"
+# No answer, and the manifests name no single version: the guess alone is
+# not enough to go by.
+mkvintf "$R/vendor/etc/vintf/manifest.xml" 2 hidl
+FPID=search refused "  no answer and no manifest version: the guess is not used, refused" lonehelpernovv "$R" "$T/d1.props" \
+  "the factory gave no answer and the manifests name no single version"
+grep -q "do not agree with it" "$T/install-lonehelpernovv.log"; [ $? != 0 ]; ok "  without saying the manifests disagree" $?
+mkvintf "$R/vendor/etc/vintf/manifest.xml" 2; mkvintf "$R/vendor/etc/vintf/manifest/extra.xml" 3
+FPID=search refused "  manifests that name two versions: the same" lonehelpertwovv "$R" "$T/d1.props" \
+  "the manifests name no single version"
+rm -f "$R/vendor/etc/vintf/manifest/extra.xml"
+rm -rf "$R/proc/2201" "$R/proc/300"; mkfactory "$R" /vendor/bin/hw/audiohalservice.qti 2; mkvintf "$R/vendor/etc/vintf/manifest.xml" 2
+
+# The factory runs from an APEX with its own config, and the guess is a helper.
+R="$T/d1a"; mkvintf "$R/vendor/etc/vintf/manifest.xml" 2; mkcfg "$R/vendor/etc/audio_effects_config.xml"
+AX=/apex/com.android.hardware.audio
+mkcfg "$R$AX/etc/audio_effects_config.xml"
+mkfactory "$R" $AX/bin/hw/android.hardware.audio.service-aidl.example 2; mv "$R/proc/100" "$R/proc/300"
+mkdir -p "$R/proc/2201"; ln -sfn /vendor/bin/hw/vendor.audio.helper "$R/proc/2201/exe"
+echo "7f00 r-xp 0 0:0 1 /vendor/lib64/android.hardware.audio.effect-V2-ndk.so" > "$R/proc/2201/maps"
+BINDER_V=2 FPID=search install_case apexguess "$R" "$T/d1.props"; rc=$?
+[ $rc = 0 ] && [ -f "$MP/configs$AX/etc/audio_effects_config.xml" ] && [ -f "$MP/configs/vendor/etc/audio_effects_config.xml" ]
+ok "factory not certain: the APEX config of every process it could be is patched" $?
+[ $rc = 0 ] || sed 's/^/        | /' "$T/install-apexguess.log"
+expect "  and AOSP's order makes the APEX one primary" "$(sed -n 's/^primary=//p' "$MP/install.prop")" $AX/etc/audio_effects_config.xml
+R="$T/d1"
 
 R="$T/d2"; mkvintf "$R/vendor/etc/vintf/manifest.xml" none; mkcfg "$R/vendor/etc/audio_effects_config.xml"; mkfactory "$R" /vendor/bin/hw/x ""
 refused "Android 14 vendor (V1) is refused" v1 "$R" "$T/d1.props" "Android 14 vendors"
@@ -382,6 +491,106 @@ fresh; cp "$R/vendor/etc/audio/sku_tuna/audio_effects_config.xml" "$T/keep.xml"
 sed -i "s|bassboost\"|bassboost2\"|" "$R/vendor/etc/audio/sku_tuna/audio_effects_config.xml"; boot
 [ -d "$B/configs.rejected" ] && grep -q "differs" "$B/boot.log"; ok "a stock config changed: configs set aside" $?
 cp "$T/keep.xml" "$R/vendor/etc/audio/sku_tuna/audio_effects_config.xml"
+# An overlay's root does not say which module is behind it; its options do.
+MI="$T/mi"; mkdir -p "$MI/self"
+printf '%s\n' "9 8 0:4 / /vendor ro - overlay KSU ro,lowerdir=/data/adb/modules/dolby_mod/system/vendor:/data/adb/modules/rv4a_engine_aidl/system/vendor:/data/adb/modules/dolby_mod/vendor:/vendor" \
+  "10 8 0:5 / /vendor/etc rw - overlay overlay rw,lowerdir=/vendor/etc" \
+  "11 8 0:6 /adb/modules/other/system/vendor/etc/audio /vendor/etc/audio ro - ext4 /dev/x rw" > "$MI/self/mountinfo"
+expect "mounts over a config: an overlay names its modules, once each" \
+  "$(RV4A_PROC=$MI run 'rv4a_mounts_over /vendor/etc/audio/x.xml' | tr '\n' ';')" \
+  "/vendor / overlay KSU (modules: dolby_mod rv4a_engine_aidl);/vendor/etc / overlay overlay (lowerdir=/vendor/etc);/vendor/etc/audio /adb/modules/other/system/vendor/etc/audio ext4 /dev/x;"
+# A metamodule keeps module files in its own image, and on an update the
+# configs are read through the older copy of this module, still mounted.
+printf '%s\n' "9 8 0:4 / /vendor ro - overlay KSU ro,lowerdir=/data/adb/metamodule/mnt/dolby_mod/system/vendor:/vendor" \
+  "10 8 0:5 / /vendor/etc ro - overlay KSU ro,lowerdir=/mnt/img/a/system/vendor/etc:/vendor/etc,upperdir=/u" \
+  "11 8 0:6 /adb/modules/rv4a_engine_aidl/configs/vendor/etc/audio/x.xml /vendor/etc/audio/x.xml ro - ext4 /dev/x rw" > "$MI/self/mountinfo"
+expect "  a metamodule's image names its modules, a bare overlay its lowerdir, our own mount is marked" \
+  "$(RV4A_PROC=$MI run 'rv4a_mounts_over /vendor/etc/audio/x.xml' | tr '\n' ';')" \
+  "/vendor / overlay KSU (modules: dolby_mod);/vendor/etc / overlay KSU (lowerdir=/mnt/img/a/system/vendor/etc:/vendor/etc);/vendor/etc/audio/x.xml /adb/modules/rv4a_engine_aidl/configs/vendor/etc/audio/x.xml ext4 /dev/x (this module);"
+# How a line that differs is shown: far to the right, by trailing spaces only,
+# by a tab.
+DR="$T/drift"; DM="$T/drift-mod"
+drift() {  # drift <line at install> <line seen now>
+  rm -rf "$DR" "$DM"; mkdir -p "$DR/vendor/etc" "$DM/configs/vendor/etc"
+  printf '<a/>\n%s\n' "$1" > "$DM/configs/vendor/etc/x.xml"; printf '<a/>\n%s\n' "$2" > "$DR/vendor/etc/x.xml"
+  RV4A_ROOT=$DR RV4A_PROC=$DR/proc run "rv4a_config_drift '$DM' 1 /vendor/etc/x.xml"
+}
+z="$(printf '%0320d' 0)"; out="$(drift "<!-- $z a -->" "<!-- $z b -->")"
+echo "$out" | grep -q "^    at install: (from column 287) \[0\{39\} a -->\]$" &&
+  echo "$out" | grep -q "^    seen now:   (from column 287) \[0\{39\} b -->\]$" &&
+  echo "$out" | grep -q "^    first differing character: column 327, in lines of 331 and 331 characters$"
+ok "a line that differs past column 300: shown from a little before the difference, with its column" $?
+out="$(drift '<b attr="1"/>' '<b attr="1"/> ')"
+echo "$out" | grep -q '^    at install: \[<b attr="1"/>\]$' && echo "$out" | grep -q '^    seen now:   \[<b attr="1"/> \]$' &&
+  echo "$out" | grep -q "column 14, in lines of 13 and 14 characters$"
+ok "  a trailing space shows" $?
+out="$(drift "$(printf '\t<b/>')" '    <b/>')"
+echo "$out" | grep -q '^    at install: \[<TAB><b/>\]$' && echo "$out" | grep -q '^    seen now:   \[    <b/>\]$'
+ok "  a tab shows as <TAB>" $?
+# What the boot check tells about a config that changed. A folder above one
+# is mounted over at install time, and at boot another module's copy is
+# mounted over the file itself.
+SKU=/vendor/etc/audio/sku_tuna/audio_effects_config.xml; VC=/vendor/etc/audio_effects_config.xml
+mkfactory "$R" /vendor/bin/hw/audiohalservice.qti 2
+printf '8 1 0:3 / /vendor/etc/audio rw - tmpfs tmpfs rw\n' > "$R/proc/1/mountinfo"
+BINDER_V=2 install_case boot "$R" "$T/b.props" >/dev/null; B="$MP"; CF="$B/configs"
+grep -q "^mounts_1=/vendor/etc/audio / tmpfs tmpfs$" "$B/install.prop" && grep -q "^mounts_2=$" "$B/install.prop"
+ok "the install keeps what is mounted over each config" $?
+mkdir -p "$B/seen"; touch "$B/seen/config_9.txt"
+sed -i "s|bassboost\"|bassboost2\"|" "$R$SKU"
+printf '8 1 0:3 / /vendor/etc/audio rw - tmpfs tmpfs rw\n9 8 0:4 /adb/modules/other/system%s %s ro - overlay KSU ro\n' \
+  "$SKU" "$SKU" > "$R/proc/1/mountinfo"
+boot
+[ -d "$B/configs.rejected" ] && grep -q "for safety (the stock config changed)" "$B/status"; ok "a stock config changed: the stop is the same" $?
+n="$(sed -n 's/^  first difference at line \([0-9]*\):$/\1/p' "$B/boot.log")"
+[ -n "$n" ] && [ "$(grep -v rv4a_aidl "$CF.rejected$SKU" | sed -n "${n}p" | grep -c 'bassboost"')" = 1 ] &&
+  grep -q "^    at install: .*bassboost\"" "$B/boot.log" && grep -q "^    seen now:   .*bassboost2\"" "$B/boot.log"
+ok "boot.log: the first line that differs, as at install and as seen now (got line '$n')" $?
+s1="$(wc -c < "$R$SKU" | tr -d ' ')"; s2="$(grep -v rv4a_aidl "$R$SKU" | wc -c | tr -d ' ')"; s3="$(grep -v rv4a_aidl "$CF.rejected$SKU" | wc -c | tr -d ' ')"
+grep -q "^  size: $s1 bytes now, $s2 without our lines, $s3 at install$" "$B/boot.log"; ok "boot.log: the sizes" $?
+grep -q "^  a mount point now: yes$" "$B/boot.log" &&
+  grep -q "^    $SKU /adb/modules/other/system$SKU overlay KSU$" "$B/boot.log" &&
+  grep -q "^    /vendor/etc/audio / tmpfs tmpfs$" "$B/boot.log" &&
+  grep -q "^  mounted there at install: /vendor/etc/audio / tmpfs tmpfs$" "$B/boot.log"
+ok "boot.log: what is mounted over it and its folder, now and at install" $?
+grep -v rv4a_aidl "$R$SKU" | cmp -s - "$B/seen/config_1.xml" && grep -q "^first difference at line $n:" "$B/seen/config_1.txt"
+ok "the file as seen at boot is kept in seen/, with the same lines" $?
+[ ! -e "$B/seen/config_9.txt" ] && [ -z "$(ls -A "$B/seen" | grep -v '^config_1\.')" ] && ! grep -q "differs as well" "$B/boot.log"
+ok "  nothing else in seen/: an older report and the work file are gone, the other config is the same" $?
+# Both differ: the second only by its line endings.
+cp "$T/keep.xml" "$R$SKU"; fresh; sed -i "s|bassboost\"|bassboost2\"|" "$R$SKU"; cp "$R$VC" "$T/keep2.xml"; sed -i 's/$/\r/' "$R$VC"; boot
+grep -q "^$VC differs as well$" "$B/boot.log" && [ -f "$B/seen/config_2.xml" ] &&
+  grep -q "^    seen now:   .*<CR>\]$" "$B/boot.log" && grep -q "^  a mount point now: no$" "$B/boot.log"
+ok "a second config that differs is reported too, a CR shown as such" $?
+grep -q "^mounted there at install: nothing$" "$B/seen/config_2.txt"; ok "  nothing mounted over it at install: said so" $?
+# The diagnostics show what was kept.
+sed "s|^MOD=.*|MOD='$B'|" "$MOD/rv4a-aidl-diag.sh" > "$T/diag.sh"
+mkdir -p "$T/diagbin"   # the phone's own commands answer nothing here
+for c in service dumpsys logcat getprop lshal pidof cmd dmesg ksud apd magisk getenforce; do
+  printf '#!/bin/sh\nexit 0\n' > "$T/diagbin/$c"; chmod +x "$T/diagbin/$c"
+done
+( cd "$T" && PATH="$T/diagbin:$PATH" $SH "$T/diag.sh" "$T/diag.txt" ) >/dev/null 2>&1
+grep -q "^--- seen at boot: config_1.txt$" "$T/diag.txt" && grep -q "^--- seen at boot: config_2.txt$" "$T/diag.txt" &&
+  grep -q "^Stock configs that differed at boot: $SKU $VC $" "$T/diag.txt" &&
+  grep -q "^$n: \[.*bassboost2\".*\]$" "$T/diag.txt" && grep -q "^$n: \[.*bassboost\".*\]$" "$T/diag.txt" &&
+  grep -q "^lines .* of our copy in configs.rejected:$" "$T/diag.txt"
+ok "rv4a-aidl-diag.sh shows the reports and the lines around each difference" $?
+cp "$T/keep.xml" "$R$SKU"; cp "$T/keep2.xml" "$R$VC"
+# The first differs and the second is gone.
+fresh; sed -i "s|bassboost\"|bassboost2\"|" "$R$SKU"; rm -f "$R$VC"; boot
+grep -q "^$VC is gone as well$" "$B/boot.log" && [ -d "$B/configs.rejected" ]; ok "a later config that is gone is reported too" $?
+cp "$T/keep.xml" "$R$SKU"; cp "$T/keep2.xml" "$R$VC"
+# An install made before the mounts were kept.
+fresh; sed -i '/^mounts_/d' "$B/install.prop"; sed -i "s|bassboost\"|bassboost2\"|" "$R$SKU"; boot
+grep -q "^  mounted there at install: not recorded by this install$" "$B/boot.log"; ok "an install with no mounts kept: said so" $?
+cp "$T/keep.xml" "$R$SKU"
+# The same lines, only the checksum kept at install is another.
+fresh; sed -i 's/^sig_1=.*/sig_1=0000/' "$B/install.prop"; boot
+grep -q "^  the lines match what was installed; only the checksum differs" "$B/boot.log"; ok "the same lines with another checksum: said so" $?
+S="$T/seed"; rm -rf "$S"; mkdir -p "$S/seen"; touch "$S/seen/config_1.txt"
+SEED="$S" BINDER_V=2 install_case reseed "$R" "$T/b.props"; [ $? = 0 ] && [ ! -d "$MP/seen" ]
+ok "a reinstall clears the reports" $?
+fresh; mkdir -p "$B/seen"; boot; [ ! -d "$B/seen" ] && grep -q "^ok: V2" "$B/boot.log"; ok "a boot that passes leaves no report" $?
 fresh; printf '<!-- extra -->\n' >> "$CF/vendor/etc/audio_effects_config.xml"; boot
 [ -d "$B/configs.rejected" ] && grep -q "failed validation" "$B/boot.log"; ok "a damaged config copy: configs set aside" $?
 fresh; rm -f "$B/system/vendor/lib64/soundfx/librv4a_aidl_v2.so"; boot
@@ -417,9 +626,21 @@ echo; echo "[6] the watch from late_start on (service.sh)"
 # GAP=<s> (with CRASH_AT: the new process comes up <s> seconds after that),
 # LOOP_AT="<s> ..." (each factory process dies at the next of these times and
 # the next one in the list takes its place), TAKEOVER_AT=<s> (a newer
-# service.sh starts <s> seconds in).
+# service.sh starts <s> seconds in), NOEXE=1 (install.prop names no factory
+# exe), NOFX=1 (the factory has no effect libraries loaded), DECOY_NDKV=<v>
+# and DECOY_FX=1 (the other process's interface library version, and effect
+# libraries loaded in it too), STATIC=1 (the factory links its interface code
+# statically, so it maps no interface library), DECOY_LOOP_AT="<s> ..." (the
+# other process restarts at each of these times, under a new pid),
+# NOLINK="<pid> ..." (the executable of these processes cannot be read, as
+# for one that exits between the look for our library and the readlink),
+# GHOST="<pid> ..." (processes with our library loaded and no executable to
+# read),
+# LIMIT=<passes> (how long the watch runs, 40 passes by default).
+# $LIBLOOKS then holds the time of every walk over /proc for our library.
 svc_case() {  # svc_case <factory pids> <audioserver pids>: service check on a fresh install
   fresh; boot >/dev/null
+  [ -n "${NOEXE:-}" ] && sed -i 's/^factory_exe=.*/factory_exe=/' "$B/install.prop"
   PR="$R/proc"
   rm -rf "$PR"; mkdir -p "$PR/1"   # no process left over from the case before
   first="${FIRST_LOADED:-}"
@@ -432,8 +653,10 @@ svc_case() {  # svc_case <factory pids> <audioserver pids>: service check on a f
     ih=$((ih + 1))
     if [ $ih = "$nh" ] || [ -n "${LOOP_AT:-}" ] || { [ $ih = 1 ] && [ -n "${LATE:-}${CRASH_AT:-}" ]; }; then
       mkdir -p "$PR/$h"; ln -sfn /vendor/bin/hw/audiohalservice.qti "$PR/$h/exe"
-      printf '7f00 r-xp 0 0:0 1 /vendor/lib64/android.hardware.audio.effect-V%s-ndk.so\n7f01 r-xp 0 0:0 1 /vendor/lib64/soundfx/%s\n' \
-        "${NDKV:-2}" "${first:-${LOADED:-librv4a_aidl_v2.so}}" > "$PR/$h/maps"
+      if [ -n "${STATIC:-}" ]; then : > "$PR/$h/maps"; else
+        printf '7f00 r-xp 0 0:0 1 /vendor/lib64/android.hardware.audio.effect-V%s-ndk.so\n' "${NDKV:-2}" > "$PR/$h/maps"
+      fi
+      [ -n "${NOFX:-}" ] || printf '7f01 r-xp 0 0:0 1 /vendor/lib64/soundfx/%s\n' "${first:-${LOADED:-librv4a_aidl_v2.so}}" >> "$PR/$h/maps"
     fi
     first=""
   done
@@ -441,7 +664,8 @@ svc_case() {  # svc_case <factory pids> <audioserver pids>: service check on a f
   mkdir -p "$PR/$as_last"
   if [ -n "${DECOY:-}" ]; then
     mkdir -p "$PR/$DECOY"; ln -sfn /vendor/bin/hw/vendor.audio.helper "$PR/$DECOY/exe"
-    echo "7f00 r-xp 0 0:0 1 /vendor/lib64/android.hardware.audio.effect-V${NDKV:-2}-ndk.so" > "$PR/$DECOY/maps"
+    echo "7f00 r-xp 0 0:0 1 /vendor/lib64/android.hardware.audio.effect-V${DECOY_NDKV:-${NDKV:-2}}-ndk.so" > "$PR/$DECOY/maps"
+    [ -n "${DECOY_FX:-}" ] && echo "7f01 r-xp 0 0:0 1 /vendor/lib64/soundfx/libhelperfx.so" >> "$PR/$DECOY/maps"
   fi
   # Events are timed from now on the test clock.
   c0="$(cat "$CLOCK")"; : > "$T/events"
@@ -466,6 +690,18 @@ svc_case() {  # svc_case <factory pids> <audioserver pids>: service check on a f
       h_prev="$h"
     done
   fi
+  if [ -n "${DECOY_LOOP_AT:-}" ]; then
+    d_prev="$DECOY"
+    for at in $DECOY_LOOP_AT; do
+      d_new=$((d_prev + 1))
+      echo "$((c0 + at)) mv '$PR/$d_prev' '$PR/$d_new'" >> "$T/events"
+      d_prev="$d_new"
+    done
+  fi
+  for p in ${GHOST:-}; do
+    mkdir -p "$PR/$p"; echo '7f01 r-xp 0 0:0 1 /vendor/lib64/soundfx/librv4a_aidl_v2.so' > "$PR/$p/maps"
+  done
+  for p in ${NOLINK:-}; do rm -f "$PR/$p/exe" "$PR/.later/$p/exe"; done
   [ -n "${TAKEOVER_AT:-}" ] && echo "$((c0 + TAKEOVER_AT)) echo 99999 > '$B/.watcher'" >> "$T/events"
   if [ -n "${LATE:-}" ]; then touch "$B/.late_load"; else rm -f "$B/.late_load"; fi
   rm -f "$T/kills"
@@ -480,11 +716,11 @@ svc_case() {  # svc_case <factory pids> <audioserver pids>: service check on a f
   if [ -n "${DUMPSYS:-}" ]; then printf '%s\n' $DUMPSYS > "$T/seq_dumpsys"; sd="$T/seq_dumpsys"; fi
   if [ -n "${PIDOF:-}" ]; then printf '%s\n' $PIDOF > "$T/seq_pidof"; sp="$T/seq_pidof"; fi
   [ -n "${BACK_AT:-}" ] && ul=1
-  rm -f "$T/notify" "$T/umount" "$T/lookups"
+  rm -f "$T/notify" "$T/umount" "$T/lookups" "$T/liblooks"
   grep -v boot_completed "$T/b.props" > "$T/s.props"
   [ -n "${NOBOOT:-}" ] || printf 'sys.boot_completed=1\n' >> "$T/s.props"
-  ( export RV4A_ROOT="$R" RV4A_PROPS="$T/s.props" RV4A_PROC="$PR" RV4A_MONITOR_LIMIT=40 \
-           SEQ_HOST="$T/seq_host" SEQ_AS="$T/seq_as" LOOKUPS="$T/lookups" NOTIFY="$T/notify" UMOUNT="$T/umount" KILLS="$T/kills" \
+  ( export RV4A_ROOT="$R" RV4A_PROPS="$T/s.props" RV4A_PROC="$PR" RV4A_MONITOR_LIMIT="${LIMIT:-40}" \
+           SEQ_HOST="$T/seq_host" SEQ_AS="$T/seq_as" LOOKUPS="$T/lookups" LIBLOOKS="$T/liblooks" NOTIFY="$T/notify" UMOUNT="$T/umount" KILLS="$T/kills" \
            NO_FACTORY="${SVC_NO_FACTORY:-}" BINDER_V="${BINDER_V:-}" TAP_LEFT="${TAP_LEFT:-}" TAP_MOD="$B" \
            SEQ_DUMPSYS="$sd" SEQ_PIDOF="$sp" EVENTS="$T/events" UNREGISTER_ON_KILL="$ul"
     $SH -c ". '$MOD/common/aidl_common.sh'; . '$STUB'; rv4a_service_check '$B'" ) >/dev/null 2>&1
@@ -501,7 +737,7 @@ LOADED=libother.so svc_case "100" "200"
 grep -q "did not load" "$B/status" && [ -d "$CF" ]; ok "library not loaded: reported, nothing switched off" $?
 HIDDEN=1 LOADED=libother.so svc_case "100" "200"
 grep -q "none of our config copies is visible" "$B/status"; ok "our copies hidden: reported as such" $?
-NOBOOT=1 svc_case "100 101 102 103" "200"
+NOBOOT=1 LOOP_AT="3 6 9" svc_case "100 101 102 103" "200"
 [ -d "$B/configs.rejected" ] && [ -f "$B/.boot_incomplete" ] && grep -q "kept restarting" "$B/status"
 ok "three restarts before boot completes: switched off, marker kept" $?
 grep -q "notification" "$T/notify"; ok "a notification is posted" $?
@@ -551,12 +787,152 @@ ok "a factory crash, pidof never knowing its name: the registered factory's pid 
 BINDER_V=2 DECOY=2201 DUMPSYS="28939 -" PIDOF="-" CRASH_AT=9 GAP=6 svc_case "28939 31375" "29220"
 grep -q "restart: factory 28939 -> 31375" "$B/boot.log" && ! grep -q -e "-> 2201" -e "pid 2201" "$B/boot.log" && grep -q "running" "$B/status"
 ok "and while it is not back, the other process is never taken for it" $?
+# dumpsys names the factory once, but its executable cannot be read.
+BINDER_V=2 DECOY=2201 DECOY_FX=1 DUMPSYS="28939 -" PIDOF="-" NOLINK=28939 CRASH_AT=9 svc_case "28939 31375" "29220"
+grep -q "restart: factory 28939 -> 31375" "$B/boot.log" && ! grep -q -e "-> 2201" "$B/boot.log" && grep -q "running" "$B/status"
+ok "a factory known for sure without its exe crashes: found again by our library, never the other process" $?
 PIDOF="-" LOOP_AT="3 6 9" svc_case "100 101 102 103" "200"
 [ -d "$B/configs.rejected" ] && grep -q "kept restarting" "$B/status" && grep -q "restart: factory 102 -> 103" "$B/boot.log"
 ok "a crash loop, pidof never knowing its name: still switched off" $?
 BINDER_V=2 DECOY=2201 DUMPSYS="-" svc_case "28939" "29220"
 grep -q "registered after 0s: pid 28939" "$B/boot.log" && grep -q "running" "$B/status"
 ok "dumpsys without --pid: the exe from the install picks the factory" $?
+# No exe from the install either, and the other process is listed first.
+NOEXE=1 NOFX=1 DECOY=2201 DECOY_NDKV=3 DUMPSYS="-" svc_case "28939" "29220"
+[ -d "$CF" ] && ! grep -q "version does not match" "$B/status" && grep -q "pid 2201 is a guess" "$B/boot.log" &&
+  grep -q "does not judge the version" "$B/boot.log"
+ok "a guessed factory with another interface library and no binder answer: nothing switched off" $?
+NOEXE=1 DECOY=2201 DECOY_FX=1 BINDER_V=2 DUMPSYS="-" svc_case "28939" "29220"
+grep -q "registered after 0s: pid 28939" "$B/boot.log" && ! grep -q "is a guess" "$B/boot.log" && grep -q "running" "$B/status"
+ok "both with effect libraries loaded: the one with our library is the factory" $?
+LATE=1 LOADED=libother.so NOEXE=1 DECOY=2201 DECOY_FX=1 BINDER_V=2 DUMPSYS="-" svc_case "28939" "29220"
+[ ! -s "$T/kills" ] && grep -q "not known for sure, so nothing is restarted" "$B/boot.log"
+ok "late-load with only a guess for the factory: no process is restarted" $?
+# A helper restarting is not the factory restarting, when the factory's pid
+# is only a guess.
+NOEXE=1 NOFX=1 DECOY=2201 DUMPSYS="-" PIDOF="-" DECOY_LOOP_AT="3 6 9" svc_case "28939" "29220"
+[ -d "$CF" ] && [ ! -d "$B/configs.rejected" ] && ! grep -q "kept restarting" "$B/status" &&
+  grep -q "moved from 2203 to 2204; not counted" "$B/boot.log"
+ok "a guessed factory pid that keeps changing: not a crash loop" $?
+NOEXE=1 NOFX=1 DECOY=2201 DUMPSYS="-" PIDOF="-" DECOY_LOOP_AT="3 6 9" svc_case "28939" "29220 29221 29222 29223"
+[ -d "$B/configs.rejected" ] && grep -q "kept restarting" "$B/status"; ok "  audioserver restarting three times still is" $?
+# Both have effect libraries loaded and neither has ours at the first look,
+# so the helper listed first is the guess. The factory comes back with our
+# library while the guess is still up, and only the helper moving makes the
+# watch look again.
+NOEXE=1 DECOY=2201 DECOY_FX=1 FIRST_LOADED=libother.so DUMPSYS="-" PIDOF="-" DECOY_LOOP_AT="6" LOOP_AT="3 12 15 18" \
+  svc_case "28939 31375 31376 31377 31378" "29220"
+grep -q "pid 2201 is a guess" "$B/boot.log" &&
+  grep -q "pid 31375 has librv4a_aidl_v2.so loaded, so it is the factory" "$B/boot.log" &&
+  ! grep -q -e "restart: factory 2201" -e "restart: factory 2202" -e "-> 31375" "$B/boot.log"
+ok "a guessed pid moves and our library names the factory: taken for sure, the move not counted" $?
+grep -q "restart: factory 31375 -> 31376" "$B/boot.log" && grep -q "restart: factory 31377 -> 31378" "$B/boot.log" &&
+  [ -d "$B/configs.rejected" ] && grep -q "kept restarting" "$B/status"
+ok "  and its restarts after that are counted" $?
+# The same, but the helper never moves: the check after boot finds the
+# factory by our library, and the helper's other interface library is not
+# held against the install.
+NOEXE=1 DECOY=2201 DECOY_FX=1 DECOY_NDKV=3 FIRST_LOADED=libother.so DUMPSYS="-" PIDOF="-" CRASH_AT=3 \
+  svc_case "28939 31375" "29220"
+grep -q "pid 2201 is a guess" "$B/boot.log" &&
+  grep -q "librv4a_aidl_v2.so is loaded in pid 31375, not in pid 2201, so pid 31375 is the factory" "$B/boot.log" &&
+  grep -q "factory pid 31375: librv4a_aidl_v2.so loaded: yes, interface library V2" "$B/boot.log"
+ok "the check after boot hands over to the process with our library" $?
+[ -d "$CF" ] && [ ! -d "$B/configs.rejected" ] && grep -q "running" "$B/status" && ! grep -q "restart: factory" "$B/boot.log"
+ok "  status running, and the helper's V3 library switches nothing off" $?
+NOEXE=1 DECOY=2201 DECOY_FX=1 FIRST_LOADED=libother.so DUMPSYS="-" PIDOF="-" LOOP_AT="3 30 33 36" \
+  svc_case "28939 31375 31376 31377 31378" "29220"
+grep -q "so pid 31375 is the factory" "$B/boot.log" && grep -q "restart: factory 31375 -> 31376" "$B/boot.log" &&
+  grep -q "restart: factory 31377 -> 31378" "$B/boot.log" && [ -d "$B/configs.rejected" ] && grep -q "kept restarting" "$B/status"
+ok "  and the watch follows that process: its restarts after the check are counted" $?
+# The helper never moves and the factory loads our library only after the
+# check after boot: it is found by the first look for it, after 10 passes.
+NOEXE=1 DECOY=2201 DECOY_FX=1 FIRST_LOADED=libother.so DUMPSYS="-" PIDOF="-" LOOP_AT="20 23 26 29" \
+  svc_case "28939 31375 31376 31377 31378" "29220"
+expect "a guess that never moves: the factory with our library is found later, logged once" \
+  "$(grep -c "pid 31378 has librv4a_aidl_v2.so loaded, so it is the factory" "$B/boot.log") $(grep -c "so it is the factory" "$B/boot.log")" "1 1"
+grep -q "factory pid 31378: librv4a_aidl_v2.so loaded: yes" "$B/boot.log" && grep -q "running" "$B/status" &&
+  [ -d "$CF" ] && ! grep -q "restart: factory" "$B/boot.log"
+ok "  the check is made again on it and the status says running" $?
+NOEXE=1 DECOY=2201 DECOY_FX=1 FIRST_LOADED=libother.so DUMPSYS="-" PIDOF="-" LOOP_AT="20 23 26 29 32 35 38" \
+  svc_case "28939 31375 31376 31377 31378 31379 31380 31381" "29220"
+grep -q "pid 31378 has librv4a_aidl_v2.so loaded, so it is the factory" "$B/boot.log" &&
+  ! grep -q -e "restart: factory 2201" -e "-> 31378" "$B/boot.log" &&
+  grep -q "restart: factory 31378 -> 31379" "$B/boot.log" && grep -q "restart: factory 31380 -> 31381" "$B/boot.log"
+ok "  a crash loop found that way: the restarts after it are counted" $?
+[ -d "$B/configs.rejected" ] && grep -q "kept restarting" "$B/status"; ok "  and it is switched off" $?
+# The process with our library is gone before its executable is read, as
+# happens in a crash loop. Taking it for sure without its executable would
+# make the watch fall back to the search, which names the helper.
+NOEXE=1 DECOY=2201 DECOY_FX=1 FIRST_LOADED=libother.so DUMPSYS="-" PIDOF="-" NOLINK=31378 LOOP_AT="20 23 26 29 32 35 38 41" \
+  svc_case "28939 31375 31376 31377 31378 31379 31380 31381 31382" "29220"
+! grep -q -e "-> 2201" -e "pid 31378 has" "$B/boot.log" &&
+  grep -q "pid 31379 has librv4a_aidl_v2.so loaded, so it is the factory" "$B/boot.log"
+ok "the process found by our library is gone before its exe is read: not taken, the next one is" $?
+grep -q "restart: factory 31381 -> 31382" "$B/boot.log" && [ -d "$B/configs.rejected" ] && grep -q "kept restarting" "$B/status"
+ok "  and the crash loop is still switched off" $?
+NOEXE=1 DECOY=2201 DECOY_FX=1 FIRST_LOADED=libother.so DUMPSYS="-" PIDOF="-" NOLINK=31375 LOOP_AT="3 30 33 36 39" \
+  svc_case "28939 31375 31376 31377 31378 31379" "29220"
+grep -q "so pid 31375 is the factory" "$B/boot.log" && ! grep -q -e "-> 2201" "$B/boot.log" &&
+  grep -q "pid 31376 has librv4a_aidl_v2.so loaded, so it is the factory" "$B/boot.log"
+ok "the check after boot: a factory gone before its exe is read is judged, but not followed" $?
+grep -q "restart: factory 31378 -> 31379" "$B/boot.log" && [ -d "$B/configs.rejected" ] && grep -q "kept restarting" "$B/status"
+ok "  the next one is, and its crash loop is switched off" $?
+# While the factory is a guess, the look for our library comes less often
+# each time it finds nothing: after 10, 30 and 70 passes.
+NOEXE=1 DECOY=2201 DECOY_FX=1 FIRST_LOADED=libother.so DUMPSYS="-" PIDOF="-" LOOP_AT="100" LIMIT=80 svc_case "28939 31375" "29220"
+expect "a factory that loads our library later is found by a look that backs off" \
+  "$(sed -n 's/^t=\([0-9]*\): pid 31375 has librv4a_aidl_v2.so loaded.*/\1/p' "$B/boot.log")" "$((c0 + 210))"
+# A process with our library whose executable can never be read: it is looked
+# for again on the next pass, but only a few times in a row, as every look is
+# a walk over all of /proc. The first look is at registration.
+looks() { awk -v z="$c0" '{ printf "%s%d", (NR > 1 ? " " : ""), $1 - z } END { print "" }' "$T/liblooks"; }
+NOEXE=1 DUMPSYS="-" PIDOF="-" NOLINK=28939 svc_case "28939" "29220"
+expect "a guess whose library host has no readable exe: looked for on the next pass, then less often" "$(looks)" "0 3 6 9 69"
+grep -q "has librv4a_aidl_v2.so loaded, so it is the factory" "$B/boot.log"; [ $? != 0 ]; ok "  and it is never taken for sure" $?
+DUMPSYS="28939 -" PIDOF="-" NOLINK=31375 svc_case "28939 31375" "29220"
+[ "$(wc -l < "$T/liblooks")" -le 12 ]; ok "a factory known for sure that is gone, its replacement with no readable exe: few looks (40 passes)" $?
+# The check after boot finds our library in a process that is already gone:
+# nothing is judged, written or cleared, and the check comes again later.
+BINDER_V=2 LOADED=libother.so GHOST=31375 svc_case "100" "200"
+! grep -q "running" "$B/status" && [ -f "$B/.boot_incomplete" ] && grep -q "pid 31375 is gone already" "$B/boot.log" &&
+  ! grep -q "watchdog cleared" "$B/boot.log"
+ok "the check after boot, our library in a gone process: no running status, watchdog markers kept" $?
+n=$(grep -c "is gone already" "$B/boot.log"); [ "$n" -ge 2 ] && [ "$n" -le 4 ]; ok "  and it is repeated a few times, not on every pass (got $n)" $?
+# Linked statically and no dumpsys --pid: the search finds nothing, but our
+# library names the factory.
+NOEXE=1 STATIC=1 BINDER_V=2 DUMPSYS="-" svc_case "28939" "29220"
+grep -q "registered after 0s: pid 28939 (/vendor/bin/hw/audiohalservice.qti)" "$B/boot.log" &&
+  ! grep -q "is a guess" "$B/boot.log" && grep -q "running" "$B/status"
+ok "a factory linked statically, nothing else to go by: the one with our library" $?
+grep -q "factory pid 28939: librv4a_aidl_v2.so loaded: yes" "$B/boot.log"; ok "  and the check sees our library in it" $?
+NOEXE=1 STATIC=1 DUMPSYS="-" PIDOF="-" LOOP_AT="3 6 9" svc_case "100 101 102 103" "200"
+[ -d "$B/configs.rejected" ] && grep -q "restart: factory 102 -> 103" "$B/boot.log"
+ok "  and its crash loop, pidof never knowing its name, is caught" $?
+NOEXE=1 STATIC=1 DECOY=2201 DUMPSYS="-" PIDOF="-" LOOP_AT="3 6 9" svc_case "100 101 102 103" "200"
+[ -d "$B/configs.rejected" ] && grep -q "restart: factory 102 -> 103" "$B/boot.log"
+ok "  also with another process mapping the interface library" $?
+STATIC=1 DECOY=2201 DUMPSYS="-" PIDOF="-" LOOP_AT="3 6 9" svc_case "100 101 102 103" "200 201 202 203"
+[ -d "$B/configs.rejected" ] && grep -q "registered after 0s: pid 100 " "$B/boot.log"
+ok "  and with the exe from the install" $?
+# Linked statically and running the exe from the install, while a helper with
+# effect libraries loaded is all the search finds.
+LATE=1 FIRST_LOADED=libother.so STATIC=1 DECOY=2201 DECOY_FX=1 BINDER_V=2 DUMPSYS="-" svc_case "28939 31375" "29220 32184"
+expect "late-load, linked statically: the process running the exe is restarted, not the helper" "$(cat "$T/kills" 2>/dev/null)" "kill -9 28939"
+grep -q "registered after 0s: pid 28939 (/vendor/bin/hw/audiohalservice.qti)" "$B/boot.log" && grep -q "back as pid 31375" "$B/boot.log"
+ok "  and it is the one followed" $?
+LATE=1 LOADED=libother.so STATIC=1 DECOY=2201 DECOY_FX=1 BINDER_V=2 DUMPSYS="-" PIDOF="-" svc_case "28939" "29220"
+[ ! -s "$T/kills" ] && grep -q "pid 2201 is a guess" "$B/boot.log" && grep -q "not known for sure, so nothing is restarted" "$B/boot.log"
+ok "  nothing running the exe can be found: the helper is a guess and is never restarted" $?
+# The factory is gone and not found again, and audioserver keeps restarting.
+BINDER_V=2 DUMPSYS="-" PIDOF="-" CRASH_AT=3 GAP=300 svc_case "100 101" "200 201 202 203"
+[ -d "$B/configs.rejected" ] && grep -q "restart: factory 100 -> not found, audioserver 202 -> 203" "$B/boot.log"
+ok "audioserver restarts are counted while the factory is not found" $?
+# audioserver is back first, the factory a few seconds later: one restart.
+BINDER_V=2 DUMPSYS="-" PIDOF="-" CRASH_AT=3 GAP=6 svc_case "100 101" "200 201"
+expect "  and a factory back after audioserver is the same restart" \
+  "$(grep -c "restart:" "$B/boot.log") $(grep -c "the factory is back as pid 101" "$B/boot.log")" "1 1"
+grep -q "running" "$B/status"; ok "  status running" $?
 BINDER_V=2 TAKEOVER_AT=3 CRASH_AT=6 svc_case "100 101" "200"
 grep -q "a newer service.sh (pid 99999) is watching now" "$B/boot.log" && ! grep -q "restart: factory" "$B/boot.log" &&
   ! grep -q "running" "$B/status" && [ -f "$B/.boot_incomplete" ] && [ -d "$CF" ]
@@ -664,6 +1040,15 @@ echo 5 > "$T/tap"; TAP_LEFT="$T/tap" BINDER_V=2 svc_case "100" "200"
 [ -d "$B/configs.off" ] && grep -q "Tap Action again" "$B/status"; ok "Action during the watch: the health check does not report it running" $?
 echo 99 > "$T/tap"; TAP_LEFT="$T/tap" BINDER_V=2 svc_case "100" "200"
 grep -q "running" "$B/status"; ok "and without a tap the same watch reports it running" $?
+# Action tapped after the check after boot, just before the first look for
+# our library finds the factory: that find makes no new check.
+echo 10 > "$T/tap"; TAP_LEFT="$T/tap" NOEXE=1 DECOY=2201 DECOY_FX=1 FIRST_LOADED=libother.so DUMPSYS="-" PIDOF="-" LOOP_AT="20" \
+  svc_case "28939 31375" "29220"
+[ -d "$B/configs.off" ] && grep -q "Tap Action again" "$B/status"; ok "Action before a later find of the factory: the status stays off" $?
+echo 10 > "$T/tap"; TAP_LEFT="$T/tap" NDKV=3 DECOY_NDKV=2 NOEXE=1 DECOY=2201 DECOY_FX=1 FIRST_LOADED=libother.so DUMPSYS="-" PIDOF="-" \
+  LOOP_AT="20" svc_case "28939 31375" "29220"
+[ -d "$B/configs.off" ] && grep -q "Tap Action again" "$B/status" && [ ! -s "$T/notify" ] && [ ! -d "$B/configs.rejected" ]
+ok "  and a factory on another version then switches nothing off and posts nothing" $?
 
 echo; echo "[8] scripts"
 for s in "$MOD"/*.sh "$MOD"/common/*.sh; do

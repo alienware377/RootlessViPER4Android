@@ -356,6 +356,7 @@ class PipelineIo(
             captureMs = captureAvgMs.takeUnless { it.isNaN() },
             outputMs = outputAvgMs.takeUnless { it.isNaN() },
             fastTrack = fastTrack,
+            cushionFrames = governor?.marginFrames ?: 0,
             atMs = now / 1_000_000L,
         )
         LatencyReport.publish(snapshot)

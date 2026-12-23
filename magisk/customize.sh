@@ -32,18 +32,6 @@ if [ -d "$AIDL_MOD" ] && [ ! -f "$AIDL_MOD/remove" ]; then
   abort "! Aborting so the two are not installed together"
 fi
 
-# A module that disabled itself after two bad boots keeps that flag across an
-# upgrade, so clear it here or the new build installs switched off.
-OLD="$RV4A_ROOT/data/adb/modules/rv4a_engine"
-if [ -f "$OLD/disable" ]; then
-  rm -f "$OLD/disable"
-  say "- Cleared a previous self-disable"
-  if [ -f "$OLD/boot.log" ]; then
-    grep -i "quarantined\|rejected" "$OLD/boot.log" 2>/dev/null |
-      tail -3 | while read -r l; do say "  was: $l"; done
-  fi
-fi
-
 # --- will the manager put our files where the audio HAL looks? ------------
 # Checked before anything is staged: on these setups the install would
 # otherwise succeed and the engine would simply never appear.
@@ -257,6 +245,19 @@ else
     say "  Only one copy of $c can be in place. If the"
     say "  engine does not appear, install AML or remove those."
   done
+fi
+
+# A module that disabled itself after two bad boots keeps that flag across an
+# upgrade, so clear it or the new build installs switched off. Only here, past
+# every check: a refused install must leave the installed module as it was.
+OLD="$RV4A_ROOT/data/adb/modules/rv4a_engine"
+if [ -f "$OLD/disable" ]; then
+  rm -f "$OLD/disable"
+  say "- Cleared a previous self-disable"
+  if [ -f "$OLD/boot.log" ]; then
+    grep -i "quarantined\|rejected" "$OLD/boot.log" 2>/dev/null |
+      tail -3 | while read -r l; do say "  was: $l"; done
+  fi
 fi
 
 say "- Reboot to load the engine"

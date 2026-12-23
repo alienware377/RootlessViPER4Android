@@ -79,7 +79,8 @@ object ServiceNotificationHelper: KoinComponent {
             if(preferences.get<Boolean>(R.string.key_powered_on)) R.string.notification_processing_title
             else R.string.notification_processing_disabled_title
         ),
-        context.getString(R.string.notification_processing_legacy)
+        context.getString(R.string.notification_processing_legacy),
+        locales = context.resources.configuration.locales.toLanguageTags(),
     )
 
     /** For startForeground and the like: what this builds is shown, so the next push is not skipped as a repeat. */
@@ -129,6 +130,7 @@ object ServiceNotificationHelper: KoinComponent {
             },
             recording = isRootless() && RecordingState.isActive,
             shizuku = isRootless() && SdkCheck.isQ && RootlessAudioProcessorService.shizukuCaptureActive,
+            locales = context.resources.configuration.locales.toLanguageTags(),
         )
     }
 

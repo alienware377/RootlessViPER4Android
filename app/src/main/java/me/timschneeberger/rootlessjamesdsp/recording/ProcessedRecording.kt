@@ -174,7 +174,13 @@ class ProcessedRecording(
     }
 
     private fun end(reason: StopReason, async: Boolean = true) {
-        val entry = detach() ?: return
+        val entry = detach()
+        if (entry == null) {
+            // A start may still be opening the file on the worker. The stop
+            // goes in behind it, so that file ends here too and says why.
+            if (async && !closed) onWorker { detach()?.let { finish(it, it.recorder.finish(5_000), reason) } }
+            return
+        }
         // Shutting the service down waits on the main thread, so it waits less.
         val job = { finish(entry, entry.recorder.finish(if (async) 5_000 else 2_000), reason) }
         if (async && !closed) onWorker(job) else job()

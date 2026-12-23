@@ -52,8 +52,9 @@ class RootAudioProcessorService : BaseAudioProcessorService(), KoinComponent,
         override fun onPlaybackConfigChanged(configs: MutableList<AudioPlaybackConfiguration>?) {
             checkEngines()
             // A player that keeps going through an audio server restart is
-            // restored by Android without any playback change, so while
-            // something plays the engines are also checked on a timer.
+            // restored by Android without any playback change, so while any
+            // player exists (Android lists paused ones too) the engines are
+            // also checked on a timer.
             playersPresent = !configs.isNullOrEmpty()
             mainHandler.removeCallbacks(engineWatchdog)
             if (playersPresent && !isServiceDisposing)

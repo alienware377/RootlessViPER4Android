@@ -68,6 +68,13 @@ object PresetLinks {
     fun removed(links: Map<String, String>, name: String): Map<String, String> =
         links.filterValues { it != name }
 
+    /**
+     * Whether deleting preset [name] takes the link of the output playing now
+     * ([currentId]), so its own settings have to be loaded straight away.
+     */
+    fun removalHitsPlaying(links: Map<String, String>, currentId: String?, name: String): Boolean =
+        currentId != null && links[currentId] == name
+
     fun withoutProfiles(links: Map<String, String>, ids: Collection<String>): Map<String, String> =
         links.filterKeys { it !in ids }
 
@@ -122,7 +129,21 @@ object ProfilePresets : KoinComponent {
 
     fun setLink(profileId: String, name: String?) = update { PresetLinks.withLink(it, profileId, name) }
     fun renamed(oldName: String, newName: String) = update { PresetLinks.renamed(it, oldName, newName) }
-    fun removed(name: String) = update { PresetLinks.removed(it, name) }
+
+    /**
+     * Preset [name] was deleted. The output playing now goes back to its own
+     * settings at once if it loaded that preset, so what plays matches what
+     * the screens show.
+     */
+    fun removed(context: Context, name: String) {
+        val app = context.applicationContext as? MainApplication
+        val current = app?.profileManager?.currentProfileId()
+        val hitsPlaying = PresetLinks.removalHitsPlaying(links(), current, name)
+        update { PresetLinks.removed(it, name) }
+        if (hitsPlaying && current != null)
+            app?.profileManager?.onLinkChanged(current, wasLinked = true)
+    }
+
     fun dropProfiles(ids: Collection<String>) = update { PresetLinks.withoutProfiles(it, ids) }
     fun copyLink(sourceId: String, destIds: Collection<String>) = update { PresetLinks.copied(it, sourceId, destIds) }
 

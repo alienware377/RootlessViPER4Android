@@ -58,6 +58,13 @@ pop() {
 # Every lookup is counted in $LOOKUPS: a healthy HAL must not need any once the
 # watch has started.
 lookup() { [ -n "${LOOKUPS:-}" ] && echo "$1" >> "$LOOKUPS"; return 0; }
+# Each walk over /proc for our library is timed in $LIBLOOKS, as it is what
+# the watch must not repeat without need while the phone is awake.
+rv4a_factory_with_lib() {
+  [ -n "${LIBLOOKS:-}" ] && cat "$CLOCK" >> "$LIBLOOKS"
+  grep -l "/$1\$" "$RV4A_PROC"/[0-9]*/maps 2>/dev/null |
+    sed -n '1{s|/maps$||;s|.*/||;p;}'
+}
 # With $SEQ_DUMPSYS the real rv4a_factory_pid runs, fallback search included.
 if [ -n "${SEQ_HOST:-}" ] && [ -z "${SEQ_DUMPSYS:-}" ]; then rv4a_factory_pid() { lookup factory; pop "$SEQ_HOST"; }; fi
 # pidof of the factory's executable answers from $SEQ_PIDOF ("-" for none)

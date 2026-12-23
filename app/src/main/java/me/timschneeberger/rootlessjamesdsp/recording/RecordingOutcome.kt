@@ -15,6 +15,8 @@ enum class StopReason {
     CAPTURE_ENDED,
     /** The capture stopped delivering sound and could not be brought back. */
     CAPTURE_LOST,
+    /** The file was open, but the capture that was to fill it could not begin. */
+    START_FAILED,
 }
 
 /** What to tell once a recording is finished. */
@@ -33,7 +35,8 @@ internal object RecordingOutcome {
         failed || (kept && !visible) -> R.string.record_failed_write
         !kept -> when (reason) {
             StopReason.CAPTURE_ENDED -> R.string.record_nothing_capture_ended
-            StopReason.CAPTURE_LOST -> R.string.record_root_capture_lost
+            StopReason.CAPTURE_LOST -> R.string.record_nothing_capture_lost
+            StopReason.START_FAILED -> R.string.record_failed_start
             else -> R.string.record_nothing_to_save
         }
         sizeLimit -> R.string.record_stopped_size
@@ -42,5 +45,17 @@ internal object RecordingOutcome {
         reason == StopReason.CAPTURE_ENDED -> R.string.record_stopped_capture_ended
         reason == StopReason.CAPTURE_LOST -> R.string.record_stopped_capture_lost
         else -> R.string.record_saved
+    }
+
+    /**
+     * How a root capture that is over ends its file. An ended screen capture
+     * comes first: a capture that [brokeDown] may be the projection ending,
+     * with its callback a moment late.
+     */
+    fun captureStop(captureEnded: Boolean, brokeDown: Boolean, startFailed: Boolean): StopReason = when {
+        captureEnded -> StopReason.CAPTURE_ENDED
+        brokeDown -> StopReason.CAPTURE_LOST
+        startFailed -> StopReason.START_FAILED
+        else -> StopReason.USER
     }
 }

@@ -1,9 +1,10 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!--
     Languages offered in Android's per-app language setting (Android 13 and up).
-    Only languages with a real share of the strings translated are listed, so
-    picking one does not end up showing English. LocaleConfigTest keeps this
-    list in step with the values-* folders.
+    Only languages with at least a fifth of the strings translated are listed,
+    which leaves out the ones that are barely started. Even the listed ones are
+    far from complete, so much of the app still shows in English. LocaleConfigTest
+    keeps this list in step with the values-* folders.
 -->
 <locale-config xmlns:android="http://schemas.android.com/apk/res/android">
     <locale android:name="en" />

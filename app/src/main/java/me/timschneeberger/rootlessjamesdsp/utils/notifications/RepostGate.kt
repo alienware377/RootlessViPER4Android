@@ -17,6 +17,12 @@ internal class RepostGate(private val refreshAfterMs: Long = 60_000L) {
         val text: String,
         val recording: Boolean = false,
         val shizuku: Boolean = false,
+        /**
+         * Language tags the notification is built in. The action labels and
+         * the subtext are not part of the content above, and title and text
+         * can read the same in two languages when neither has them translated.
+         */
+        val locales: String = "",
     )
 
     private var last: Content? = null
