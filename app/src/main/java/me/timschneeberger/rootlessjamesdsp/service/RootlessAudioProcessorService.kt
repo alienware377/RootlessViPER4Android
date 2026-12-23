@@ -31,7 +31,10 @@ import androidx.lifecycle.Observer
 import androidx.lifecycle.asLiveData
 import androidx.localbroadcastmanager.content.LocalBroadcastManager
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.plus
 import me.timschneeberger.rootlessjamesdsp.BuildConfig
 import me.timschneeberger.rootlessjamesdsp.R
 import me.timschneeberger.rootlessjamesdsp.capture.PcmPipeReader
@@ -222,9 +225,25 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
             requestRecreate()
     }
 
-    /** The app list for a recorder that is about to be built; remembered as what that recorder has. */
-    private fun blockedUids(): List<Int> =
-        blockListTracker.take { blockedApps.value?.map { it.uid }.orEmpty() }
+    // The list read straight from the database at start, for a recorder that is
+    // built before the LiveData above has its first value
+    private lateinit var storedBlockList: StoredBlockList
+
+    /**
+     * The app list for a recorder that is about to be built; remembered as what that recorder has.
+     *
+     * Before the LiveData has a value this waits a little for the stored list.
+     * The wait is outside the tracker's lock, so a value arriving meanwhile is
+     * not held up by it. If the read takes longer than that, the recorder is
+     * built without a list and rebuilt when the value arrives, as before.
+     */
+    private fun blockedUids(): List<Int> {
+        if (blockedApps.value == null)
+            storedBlockList.await(BLOCKLIST_WAIT_MS)
+        return blockListTracker.take {
+            StoredBlockList.pick(blockedApps.value?.map { it.uid }, storedBlockList.now())
+        }
+    }
 
     override fun onCreate() {
         super.onCreate()
@@ -236,6 +255,13 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
 
         // Setup session manager
         sessionManager = RootlessSessionManager(this)
+        // No session is taken in until the first recorder sets which apps it
+        // captures (applySessionFilter). Before that the session list has no
+        // app list to go by, so it would take in every app, mute it and name
+        // it in the notification, even apps the allowlist leaves out. The
+        // Shizuku method can take seconds to connect, which makes that window
+        // long enough to see.
+        sessionManager.sessionDatabase.setAllowedUids(arrayOf())
         sessionManager.sessionDatabase.setOnSessionLossListener(onSessionLossListener)
         sessionManager.sessionDatabase.setOnAppProblemListener(onAppProblemListener)
         sessionManager.sessionDatabase.registerOnSessionChangeListener(onSessionChangeListener)
@@ -266,7 +292,11 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
         loadFromPreferences(getString(R.string.key_blocklist_allowlist_mode))
         loadFromPreferences(getString(R.string.key_output_legacy_unknown_type))
 
-        // Setup database observer
+        // Setup database observer. The one-off read starts now so it is
+        // usually done by the time the first recorder is built.
+        storedBlockList = StoredBlockList(applicationScope + Dispatchers.IO) {
+            blockedAppRepository.blocklist.first().map { it.uid }
+        }
         blockedApps.observeForever(blockedAppObserver)
 
         recording.attach()
@@ -1504,6 +1534,12 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
         const val EXTRA_SHIZUKU_CAPTURE = "shizukuCapture"
 
         private const val SHIZUKU_BINDER_WAIT_MS = 2000L
+        /**
+         * Longest wait for the stored app list before the first recorder is built.
+         * The screen capture one is built on the main thread. The read is a tiny
+         * table and normally done well before this.
+         */
+        private const val BLOCKLIST_WAIT_MS = 500L
         private const val SHIZUKU_CONNECT_TIMEOUT_MS = 8000L
         /** How long the app may leave the pipe full before the helper drops the route. */
         private const val SHIZUKU_STALL_TIMEOUT_MS = 1500L
