@@ -5,6 +5,7 @@ import me.timschneeberger.rootlessjamesdsp.model.AudioSessionDumpEntry
 import me.timschneeberger.rootlessjamesdsp.session.dump.SessionlessPlayers
 import me.timschneeberger.rootlessjamesdsp.session.dump.data.AudioPolicyServiceDump
 import me.timschneeberger.rootlessjamesdsp.session.dump.data.AudioServiceDump
+import me.timschneeberger.rootlessjamesdsp.session.dump.provider.AudioServiceDumpProvider
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -179,33 +180,99 @@ class SessionlessPlayersTest {
     }
 
     @Test
-    fun aLookupSessionWithoutAMuteEffectIsSkippedQuietly() {
+    fun aLookupSessionWithoutAMuteEffectIsReportedOnce() {
         val db = database(muteEffects = true)
-        var problems = 0
+        val problems = mutableListOf<Int>()
         var makes = 0
         db.makeMuteEffect = { _, _ -> makes++; null }
         db.setOnAppProblemListener(object : RootlessSessionDatabase.OnAppProblemListener {
-            override fun onAppProblemDetected(uid: Int) { problems++ }
+            override fun onAppProblemDetected(uid: Int) { problems.add(uid) }
         })
         val chrome = SessionlessPlayers.resolve(
             AudioServiceDump(hashMapOf(), listOf(media(10228))), policy(4321 to track(10228)))
 
+        // A FAST track takes no mute effect either, and unlike an MMAP stream it is captured:
+        // the app is reported, so the user can leave it out.
         db.update(chrome)
         db.update(chrome)
         assertTrue(db.sessionList.isEmpty())
-        assertEquals(0, problems)
+        assertEquals(listOf(10228), problems)
         // Not tried again while it stays listed.
         assertEquals(1, makes)
 
-        // Once it is gone it may be tried again.
+        // Once it is gone it may be tried again, but the app is not reported a second time.
         db.update(AudioServiceDump(hashMapOf()))
         db.update(chrome)
         assertEquals(2, makes)
-        assertEquals(0, problems)
+        assertEquals(listOf(10228), problems)
 
-        // A session the audio service lists itself is still reported when it fails.
+        // A session found by pid is handled the same way.
+        val byPid = SessionlessPlayers.resolve(
+            AudioServiceDump(hashMapOf(), listOf(media(10229)), mapOf(10229 to setOf(8857))), null)
+        db.update(byPid)
+        db.update(byPid)
+        assertEquals(listOf(10228, 10229), problems)
+
+        // A session the audio service lists itself is still reported every time it fails.
         db.update(AudioServiceDump(hashMapOf(500 to media(10300))))
-        assertEquals(1, problems)
+        db.update(AudioServiceDump(hashMapOf(500 to media(10300))))
+        assertEquals(listOf(10228, 10229, 10300, 10300), problems)
+
+        // Switching the capture method starts over.
+        db.attachMuteEffects = false
+        db.attachMuteEffects = true
+        db.update(chrome)
+        assertEquals(listOf(10228, 10229, 10300, 10300, 10228), problems)
+    }
+
+    private val provider = AudioServiceDumpProvider()
+
+    // An idle SoundPool on session 0 with its default attributes (media), and nothing else.
+    private val idlePoolDump = "AudioPlaybackConfiguration piid:15 deviceId:0 type:android.media.SoundPool u/pid:10050/2001 state:idle attr:AudioAttributes: usage=USAGE_MEDIA content=CONTENT_TYPE_UNKNOWN source=DEFAULT flags=0x0 tags= bundle=null sessionId:0 mutedState:none\n"
+
+    @Test
+    fun anIdleMediaSoundPoolIsNotLookedUp() {
+        val parsed = provider.parse(idlePoolDump, { "pkg.u$it" }) { null }
+        assertEquals(setOf(0), parsed.sessions.keys)
+        assertTrue(parsed.sessionlessPlayers.isEmpty())
+        // The app's idle tracks in the policy dump are not taken for it.
+        val resolved = SessionlessPlayers.resolve(parsed, policy(31 to track(10050), 32 to track(10050)))
+        assertTrue(resolved === parsed)
+
+        // Shizuku: nothing is tracked, so the processor stays idle.
+        val shizuku = database(muteEffects = false)
+        shizuku.update(resolved)
+        assertTrue(shizuku.sessionList.isEmpty())
+
+        // Screen capture: no effect is made at all.
+        val capture = database(muteEffects = true)
+        var makes = 0
+        capture.makeMuteEffect = { _, _ -> makes++; null }
+        capture.update(resolved)
+        assertTrue(capture.sessionList.isEmpty())
+        assertEquals(0, makes)
+    }
+
+    @Test
+    fun sessionZeroDoesNotHideAStreamOfTheSameApp() {
+        // The app's SoundPool on session 0 is not a session of its own, so its AAudio stream
+        // still gets a placeholder.
+        val resolved = SessionlessPlayers.resolve(
+            AudioServiceDump(hashMapOf(0 to media(10228)), listOf(media(10228))), null)
+        assertEquals(setOf(0, SessionlessPlayers.keyFor(10228)), resolved.sessions.keys)
+    }
+
+    @Test
+    fun aSessionZeroAddedDirectlySurvivesPollsThatListIt() {
+        // Root mode adds session 0 when an app opens it with a broadcast. While the audio service
+        // lists a player on session 0, as before, polls leave it in place.
+        val db = database(muteEffects = false)
+        db.addSession(0, 10050, "pkg.u10050")
+        assertEquals(setOf(0), db.sessionList.keys)
+        db.update(provider.parse(idlePoolDump, { "pkg.u$it" }) { null })
+        assertEquals(setOf(0), db.sessionList.keys)
+        db.update(AudioServiceDump(hashMapOf()))
+        assertTrue(db.sessionList.isEmpty())
     }
 
     @Test

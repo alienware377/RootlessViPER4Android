@@ -42,12 +42,15 @@ class RootlessSessionDatabase(context: Context) : BaseSessionDatabase(context) {
             clearSessions()
             warnedPlaceholders.clear()
             failedLookups.clear()
+            reportedLookupUids.clear()
         }
 
-    // Keys of the current dump that came from the policy lookup for a sessionless player.
+    // Keys of the current dump that were found for a player without a session id.
     private var lookupSessions = emptySet<Int>()
     // Of those, the ones a mute effect could not be made for. They are not tried again while listed.
     private val failedLookups = mutableSetOf<Int>()
+    // Uids already reported as an app problem for such a session.
+    private val reportedLookupUids = mutableSetOf<Int>()
     // Placeholders already warned about, so the warning is not repeated on every poll.
     private val warnedPlaceholders = mutableSetOf<Int>()
 
@@ -108,10 +111,15 @@ class RootlessSessionDatabase(context: Context) : BaseSessionDatabase(context) {
         val muteEffect = makeMuteEffect(id, packageName)
         if(muteEffect == null && lookupSessions.contains(id))
         {
-            // Found through the policy lookup, so it may be a stream on a thread that takes no
-            // such effect (MMAP). That is no fault of the app: leave the session alone.
-            Timber.w("No mute effect for session $id of $packageName, found for a player without a session id; skipped")
+            // Found for a player without a session id. AudioFlinger takes no such effect on an
+            // MMAP stream, nor on a session that holds a FAST track (low latency AAudio, Oboe).
+            // An MMAP stream is left out of the capture, but a FAST track is not, so its audio
+            // may be heard twice. Either way the app cannot be processed this way: it is reported
+            // once per uid, and the session is not tried again while it stays listed.
+            Timber.w("No mute effect for session $id of $packageName (uid $uid), found for a player without a session id; it cannot be processed with screen capture")
             failedLookups.add(id)
+            if (reportedLookupUids.add(uid))
+                appProblemListener?.onAppProblemDetected(uid)
             return null
         }
         if(muteEffect == null)

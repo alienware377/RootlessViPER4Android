@@ -30,8 +30,9 @@ class AudioServiceDumpProvider : ISessionDumpProvider {
         packageOf: (Int) -> String?,
         flingerRefs: () -> List<AudioFlingerServiceDumpUtils.Dataset>?
     ): AudioServiceDump {
-        // Only the older Android versions leave the session id out of this dump. The flinger
-        // dump that fills the gap is a second system call, so it is read when a line needs it.
+        // Only the older Android versions leave the session id out of this dump, and AAudio
+        // streams report -1. The flinger dump that fills the gap by pid is a second system call,
+        // so it is read when a line needs it.
         val sidPidLookupMap by lazy {
             val map = mutableMapOf<Int /* pid */, Int /* sid */>()
             flingerRefs()?.forEach {
@@ -51,7 +52,7 @@ class AudioServiceDumpProvider : ISessionDumpProvider {
 
         val sessions = hashMapOf<Int, AudioSessionDumpEntry>()
         val sessionless = mutableListOf<AudioSessionDumpEntry>()
-        var listsSessionZero = false
+        val flingerSessions = mutableMapOf<Int /* uid */, MutableSet<Int> /* sid */>()
 
         // Each pattern is read through once; the older ones only when the newer finds nothing.
         var matches = PLAYBACK_CONF_REGEX_31.findAll(dump).toList()
@@ -106,14 +107,16 @@ class AudioServiceDumpProvider : ISessionDumpProvider {
 
                 val pkg = packageOf(uid) ?: uid.toString()
                 val entry = AudioSessionDumpEntry(uid, pkg, usage, content)
-                // -1 (no session, as AAudio streams report) and 0 (the output mix) are not
-                // sessions of this player, and several players may share them.
-                if(sid <= 0)
+                // -1: no session, as AAudio streams report. The flinger may list the session of
+                // the AudioTrack behind the stream under the same pid.
+                if(sid < 0)
                 {
                     Timber.d("Player without a session id: p/uid=$pid/$uid; sid=$sid; usage=$usage; content=$content")
                     sessionless.add(entry)
-                    if (sid == 0)
-                        listsSessionZero = true
+                    sidPidLookupMap[pid]?.takeIf { it > 0 }?.let { flingerSid ->
+                        Timber.d("SID lookup via AudioFlinger for p/uid=$pid/$uid => sid=$flingerSid")
+                        flingerSessions.getOrPut(uid) { mutableSetOf() }.add(flingerSid)
+                    }
                     return@next
                 }
                 sessions[sid] = entry
@@ -124,7 +127,7 @@ class AudioServiceDumpProvider : ISessionDumpProvider {
         }
 
         Timber.d("Dump processed")
-        return AudioServiceDump(sessions, sessionless, listsSessionZero)
+        return AudioServiceDump(sessions, sessionless, flingerSessions)
     }
 
     override fun dumpString(context: Context): String {

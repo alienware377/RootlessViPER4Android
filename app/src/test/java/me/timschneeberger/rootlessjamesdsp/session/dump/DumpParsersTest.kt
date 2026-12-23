@@ -238,10 +238,10 @@ class DumpParsersTest {
             assertEquals(listOf(chrome), mixed.sessionlessPlayers)
         }
 
-        // Session 0 is the output mix, never a key.
+        // Session 0 stays a key as before, and is not a player without a session id.
         val pool = provider.parse(audio31 + soundPoolLine + "\n", packageOf) { null }
-        assertEquals(setOf(123, 124, 125), pool.sessions.keys)
-        assertEquals(listOf(10050), pool.sessionlessPlayers.map { it.uid })
+        assertEquals(setOf(0, 123, 124, 125), pool.sessions.keys)
+        assertTrue(pool.sessionlessPlayers.isEmpty())
 
         // Players with real ids leave the list empty.
         assertTrue(provider.parse(audio31, packageOf) { null }.sessionlessPlayers.isEmpty())
@@ -283,12 +283,56 @@ class DumpParsersTest {
         assertFalse(AudioPolicyServiceDumpProvider.isCaptureSource(null))
     }
 
+    // A SoundPool on session 0 with the default attributes (media), as most apps create it.
+    private val mediaSoundPoolLine = soundPoolLine
+        .replace("USAGE_ASSISTANCE_SONIFICATION", "USAGE_MEDIA")
+        .replace("CONTENT_TYPE_SONIFICATION", "CONTENT_TYPE_UNKNOWN")
+
     @Test
-    fun aSessionZeroPlayerIsRecorded() {
+    fun aSessionZeroPlayerIsAKeyAsBefore() {
         val provider = AudioServiceDumpProvider()
-        assertTrue(provider.parse(filler(10) + soundPoolLine + "\n", packageOf) { null }.listsSessionZero)
-        assertFalse(provider.parse(audio31Aaudio, packageOf) { null }.listsSessionZero)
-        assertFalse(provider.parse(audio31, packageOf) { null }.listsSessionZero)
+        for (line in listOf(soundPoolLine, mediaSoundPoolLine)) {
+            val d = filler(10) + line + "\n"
+            val parsed = provider.parse(d, packageOf) { null }
+            assertEquals(legacyAudio(d, null).sessions, parsed.sessions)
+            assertEquals(setOf(0), parsed.sessions.keys)
+            assertTrue(parsed.sessionlessPlayers.isEmpty())
+        }
+        assertFalse(provider.parse(audio31Aaudio, packageOf) { null }.sessions.containsKey(0))
+    }
+
+    // The flinger table of Android 11 and later, with the AudioTrack behind the AAudio stream.
+    private val flingerAaudio = filler(10) + """
+        Global session refs:
+          session   cnt     pid    uid  name
+             1234     1    4321  10234  com.a
+             8857     1   10125  10228  com.android.chrome
+        Something after:
+    """.trimIndent() + "\n"
+
+    @Test
+    fun theFlingerSuppliesTheSessionOfAStreamByPid() {
+        val provider = AudioServiceDumpProvider()
+        val refs = AudioFlingerServiceDumpUtils.process(flingerAaudio)
+
+        // Only -1 players: before, this dump fell back to the API 30 pattern and the flinger
+        // table, and found the session by pid. It is found the same way again.
+        val alone = provider.parse(audio31Aaudio, packageOf) { refs }
+        assertTrue(alone.sessions.isEmpty())
+        assertEquals(mapOf(10228 to setOf(8857)), alone.flingerSessions)
+        val resolved = SessionlessPlayers.resolve(alone, null)
+        assertEquals(legacyAudio(audio31Aaudio, refs).sessions, resolved.sessions)
+        assertEquals(setOf(8857), resolved.resolvedSessions)
+
+        // Next to players with real ids the stream used to be dropped; now it is found as well.
+        val mixed = provider.parse(audio31AaudioMixed, packageOf) { refs }
+        assertEquals(setOf(123, 124, 125), mixed.sessions.keys)
+        assertEquals(setOf(123, 124, 125, 8857), SessionlessPlayers.resolve(mixed, null).sessions.keys)
+
+        // A pid the flinger does not list, or a table that cannot be read, leaves nothing.
+        val other = AudioFlingerServiceDumpUtils.process(flinger30)
+        assertTrue(provider.parse(audio31Aaudio, packageOf) { other }.flingerSessions.isEmpty())
+        assertTrue(provider.parse(audio31Aaudio, packageOf) { null }.flingerSessions.isEmpty())
     }
 
     @Test
@@ -299,7 +343,7 @@ class DumpParsersTest {
         val read = { reads++; refs }
 
         provider.parse(audio31, packageOf, read)       // Android 12 and later: ids are in the dump
-        provider.parse(audio31Aaudio, packageOf, read) // -1 is an id too, the flinger cannot help
+        provider.parse(audio31 + soundPoolLine + "\n", packageOf, read) // session 0 is an id too
         provider.parse(audioNone, packageOf, read)     // nothing playing
         provider.parse("", packageOf, read)
         assertEquals(0, reads)
@@ -312,6 +356,10 @@ class DumpParsersTest {
         // A mixed dump asks once, however many lines need it.
         provider.parse(audio30 + audio30, packageOf, read)
         assertEquals(3, reads)
+
+        // A stream that reports -1 may have its session listed by pid, so it asks as well.
+        provider.parse(audio31AaudioMixed + aaudioLine + "\n", packageOf, read)
+        assertEquals(4, reads)
     }
 
     @Test
