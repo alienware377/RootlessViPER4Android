@@ -79,12 +79,22 @@ case "$KIND" in
 esac
 
 FPID="$(rv4a_factory_pid)"
-FEXE=""; FAPEX=""; FNDK=""
+FEXE=""; FAPEX=""; FNDK=""; KEEP_EXE=""
 if [ -n "$FPID" ]; then
   FEXE="$(rv4a_factory_exe "$FPID")"
   FAPEX="$(rv4a_factory_apex "$FPID")"
   FNDK="$(rv4a_factory_ndk_versions "$FPID")"
   ui_print "- Effect factory: pid $FPID, $FEXE"
+  # The boot scripts look for this exe first, so only a sure answer is kept.
+  if rv4a_factory_certain; then
+    KEEP_EXE="$FEXE"
+  else
+    ui_print "  dumpsys could not name it, and any of these could be it:"
+    rv4a_factory_candidates | while read -r p fx e; do
+      ui_print "    pid $p, $e (effect libraries loaded: $fx)"
+    done
+    ui_print "  The boot scripts look for it again on every boot."
+  fi
 else
   ui_print "- Could not find the effect factory's process"
 fi
@@ -270,7 +280,7 @@ ui_print "- Installed $LIB"
   echo "create=$CREATE"
   cat "$PROPS"
   echo "vendor_fingerprint=$(rv4a_getprop ro.vendor.build.fingerprint)"
-  echo "factory_exe=$FEXE"
+  echo "factory_exe=$KEEP_EXE"
   echo "factory_ndk=$FNDK"
   echo "root=$ROOT_IMPL $ROOT_VER"
   echo "installed=$(date 2>/dev/null)"

@@ -146,24 +146,49 @@ rv4a_factory_pid() {
     [ "$RV4A_FACTORY_PID" = none ] || echo "$RV4A_FACTORY_PID"
     return
   fi
-  p="$(dumpsys --pid "$RV4A_FACTORY" 2>/dev/null | tr -dc '0-9')"
-  if [ -n "$p" ] && [ -d "$RV4A_PROC/$p" ]; then echo "$p"; return; fi
+  p="$(rv4a_dumpsys_pid)"
+  if [ -n "$p" ]; then echo "$p"; return; fi
   # Last resort, for an older dumpsys without --pid and for the moment the
   # factory is not registered: a process that maps an effect HAL interface
-  # library. audioserver maps one too (it is the client), so it is skipped.
-  # Other vendor processes can map one as well, and /proc is listed by name,
-  # not by age, so a process running the given exe is preferred.
-  p=""
+  # library. Other vendor processes can map one as well, and /proc is listed
+  # by name, not by age, so a process running the given exe comes first, then
+  # one that has effect libraries loaded, as the factory does from its config.
+  rv4a_factory_candidates | awk -v want="$1" '
+    want != "" && $3 == want { print $1; found = 1; exit }
+    $2 == "yes" && fx == "" { fx = $1 }
+    first == "" { first = $1 }
+    END { if (!found) { p = fx != "" ? fx : first; if (p != "") print p } }'
+}
+
+rv4a_dumpsys_pid() {
+  p="$(dumpsys --pid "$RV4A_FACTORY" 2>/dev/null | tr -dc '0-9')"
+  [ -n "$p" ] && [ -d "$RV4A_PROC/$p" ] && echo "$p"
+}
+
+# Every process that maps an effect HAL interface library, one
+# "<pid> <effect libraries loaded: yes|no> <exe>" per line. audioserver maps
+# one too (it is the client), so it is left out.
+rv4a_factory_candidates() {
   for m in "$RV4A_PROC"/[0-9]*/maps; do
     d="${m%/maps}"
     e="$(readlink "$d/exe" 2>/dev/null)"
     case "$e" in */audioserver) continue ;; esac
-    if grep -q "android\.hardware\.audio\.effect-V[0-9]*-ndk" "$m" 2>/dev/null; then
-      if [ -z "$1" ] || [ "$e" = "$1" ]; then echo "${d##*/}"; return; fi
-      [ -n "$p" ] || p="${d##*/}"
-    fi
+    grep -q "android\.hardware\.audio\.effect-V[0-9]*-ndk" "$m" 2>/dev/null || continue
+    fx=no
+    grep -q '/soundfx/[^/]*\.so$' "$m" 2>/dev/null && fx=yes
+    echo "${d##*/} $fx $e"
   done
-  [ -z "$p" ] || echo "$p"
+}
+
+# Is the factory's pid known for sure: from dumpsys, or because the /proc
+# search had only one process to choose from? A guess is not kept for later
+# boots, where it could keep naming the wrong process.
+rv4a_factory_certain() {
+  [ -n "$RV4A_FACTORY_PID" ] && return 0
+  [ -n "$(rv4a_dumpsys_pid)" ] && return 0
+  fc="$(rv4a_factory_candidates)"
+  [ "$(echo "$fc" | grep -c .)" -le 1 ] && return 0
+  [ "$(echo "$fc" | grep -c '^[0-9]* yes ')" = 1 ]
 }
 
 # Interface library versions mapped by a process, e.g. "3". Empty when the

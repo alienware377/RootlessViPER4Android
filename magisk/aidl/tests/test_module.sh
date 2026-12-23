@@ -168,6 +168,13 @@ expect "fallback search with the factory's exe: that process, not one listed bef
 expect "fallback search with an exe nobody runs: the first process listed" "$(fpid /vendor/bin/hw/gone)" 2201
 expect "dumpsys --pid still wins over the exe" \
   "$(RV4A_ROOT=$R RV4A_PROC=$R/proc $SH -c ". '$MOD/common/aidl_common.sh'; dumpsys() { echo 2201; }; rv4a_factory_pid /vendor/bin/hw/android.hardware.audio.service-aidl.aoc")" 2201
+fsure() { RV4A_ROOT=$R RV4A_PROC=$R/proc $SH -c ". '$MOD/common/aidl_common.sh'; dumpsys() { ${1:-:}; }; rv4a_factory_certain"; echo $?; }
+expect "two processes to choose from and no dumpsys answer: not certain" "$(fsure)" 1
+expect "a dumpsys answer is certain" "$(fsure 'echo 2201')" 0
+echo "7f02 r-xp 0 0:0 1 /vendor/lib64/soundfx/libbundleaidl.so" >> "$R/proc/300/maps"
+expect "fallback search without an exe: the process with effect libraries loaded" "$(fpid)" 300
+expect "the given exe still comes before effect libraries" "$(fpid /vendor/bin/hw/vendor.audio.helper)" 2201
+expect "only one of them has effect libraries loaded: certain" "$(fsure)" 0
 rm -rf "$R/proc/2201"
 
 # ---------------------------------------------------------------- patching
@@ -218,7 +225,7 @@ install_case() {  # install_case <name> <root> <props>; leaves $MP
   for v in 2 3 4; do mkdir -p "$MP/libs/arm64-v8a"; echo "lib v$v" > "$MP/libs/arm64-v8a/librv4a_aidl_v$v.so"; done
   mkdir -p "$T/tmp-$1"
   ( export RV4A_ROOT="$2" RV4A_PROPS="$3" RV4A_PROC="$2/proc" MODPATH="$MP" TMPDIR="$T/tmp-$1" ARCH=arm64 \
-           RV4A_FACTORY_PID="${FPID:-100}" NO_FACTORY="${NO_FACTORY:-}" HIDL="${HIDL:-}" BINDER_V="${BINDER_V:-}" \
+           RV4A_FACTORY_PID="$([ "${FPID:-}" = search ] || echo "${FPID:-100}")" NO_FACTORY="${NO_FACTORY:-}" HIDL="${HIDL:-}" BINDER_V="${BINDER_V:-}" \
            KSU="${KSU:-}" KSU_VER="${KSU_VER:-}" KSU_LATE_LOAD="${KSU_LATE_LOAD:-}"
     $SH -c ". '$MOD/common/aidl_common.sh'; . '$STUB'; . '$INSTUBS'; . '$MP/customize.sh'" ) > "$T/install-$1.log" 2>&1
 }
@@ -265,6 +272,21 @@ mkfactory "$R" /vendor/bin/hw/audiohalservice.qti ""; mkvintf "$R/vendor/etc/vin
 install_case static "$R" "$T/d1.props"
 expect "linked statically, no answer: the manifest's V3" "$(sed -n 's/^hal_version=//p;s/^version_source=//p' "$MP/install.prop" | tr '\n' ' ')" "3 manifest "
 mkfactory "$R" /vendor/bin/hw/audiohalservice.qti 2; mkvintf "$R/vendor/etc/vintf/manifest.xml" 2
+expect "install.prop: the factory's exe" "$(sed -n 's/^factory_exe=//p' "$T/mod-ok/install.prop")" /vendor/bin/hw/audiohalservice.qti
+# No dumpsys --pid, and a vendor helper maps the interface library as well.
+mkdir -p "$R/proc/2201"; ln -sfn /vendor/bin/hw/vendor.audio.helper "$R/proc/2201/exe"
+echo "7f00 r-xp 0 0:0 1 /vendor/lib64/android.hardware.audio.effect-V2-ndk.so" > "$R/proc/2201/maps"
+BINDER_V=2 FPID=search install_case guess "$R" "$T/d1.props"; rc=$?
+[ $rc = 0 ] && grep -q "pid 2201, /vendor/bin/hw/vendor.audio.helper" "$T/install-guess.log" &&
+  grep -q "pid 100, /vendor/bin/hw/audiohalservice.qti" "$T/install-guess.log"
+ok "factory not certain: every process it could be is listed" $?
+[ $rc = 0 ] || sed 's/^/        | /' "$T/install-guess.log"
+expect "  and install.prop keeps no exe for the boot scripts" "$(sed -n 's/^factory_exe=//p' "$MP/install.prop")" ""
+echo "7f02 r-xp 0 0:0 1 /vendor/lib64/soundfx/libqcompostprocbundle.so" >> "$R/proc/100/maps"
+BINDER_V=2 FPID=search install_case guessfx "$R" "$T/d1.props"
+expect "the one with effect libraries loaded is taken and kept" "$(sed -n 's/^factory_exe=//p' "$MP/install.prop")" /vendor/bin/hw/audiohalservice.qti
+grep -q "any of these could be it" "$T/install-guessfx.log"; [ $? != 0 ]; ok "  without a list of guesses" $?
+rm -rf "$R/proc/2201"; mkfactory "$R" /vendor/bin/hw/audiohalservice.qti 2
 
 R="$T/d2"; mkvintf "$R/vendor/etc/vintf/manifest.xml" none; mkcfg "$R/vendor/etc/audio_effects_config.xml"; mkfactory "$R" /vendor/bin/hw/x ""
 refused "Android 14 vendor (V1) is refused" v1 "$R" "$T/d1.props" "Android 14 vendors"
