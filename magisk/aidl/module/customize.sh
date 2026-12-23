@@ -79,7 +79,7 @@ case "$KIND" in
 esac
 
 FPID="$(rv4a_factory_pid)"
-FPIDS="$FPID"; FEXE=""; FAPEX=""; FNDK=""; KEEP_EXE=""
+FPIDS="$FPID"; FEXE=""; FAPEX=""; FNDK=""; KEEP_EXE=""; GUESSED=""
 if [ -n "$FPID" ]; then
   FEXE="$(rv4a_factory_exe "$FPID")"
   # The boot scripts look for this exe first, so only a sure answer is kept.
@@ -90,7 +90,9 @@ if [ -n "$FPID" ]; then
   else
     # A guess must not pick the version or the configs: each candidate's
     # APEX and config names are used, and an interface library only when
-    # they all have the same one loaded.
+    # they all have the same one loaded and the factory's answer or the
+    # manifests agree with it. The factory itself may not be among them.
+    GUESSED=1
     FPIDS="$(rv4a_factory_candidates | awk '{ print $1 }' | tr '\n' ' ')"
     ui_print "- Effect factory: dumpsys could not name it, and any of these"
     ui_print "  could be it:"
@@ -114,6 +116,11 @@ fi
 # --- 2. which version? ------------------------------------------------------
 BV="$(rv4a_binder_version)"
 VV="$(rv4a_vintf_effect_version)"
+if [ -n "$GUESSED" ] && [ -n "$FNDK" ] && [ "$FNDK" != "$BV" ] && [ "$FNDK" != "$VV" ]; then
+  ui_print "- The V$FNDK interface library of those processes does not count:"
+  ui_print "  neither the factory's answer nor the manifests agree with it."
+  FNDK=""
+fi
 ui_print "- Version reported by the factory: ${BV:-no answer}"
 ui_print "  interface library it has loaded: ${FNDK:-none (linked in)}"
 ui_print "  declared in the manifests: ${VV:-none or several}"

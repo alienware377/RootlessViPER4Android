@@ -180,15 +180,25 @@ rv4a_factory_candidates() {
   done
 }
 
-# Is the factory's pid known for sure: from dumpsys, or because the /proc
-# search had only one process to choose from? A guess is not kept for later
-# boots, where it could keep naming the wrong process.
+# Is the factory's pid known for sure: from dumpsys, or because exactly one
+# process in the /proc search has effect libraries loaded? A lone process
+# without any is no proof: a factory that links its interface code
+# statically is never in the search, and a helper can be the only one there.
+# A guess is not kept for later boots, where it could keep naming the wrong
+# process.
 rv4a_factory_certain() {
   [ -n "$RV4A_FACTORY_PID" ] && return 0
   [ -n "$(rv4a_dumpsys_pid)" ] && return 0
-  fc="$(rv4a_factory_candidates)"
-  [ "$(echo "$fc" | grep -c .)" -le 1 ] && return 0
-  [ "$(echo "$fc" | grep -c '^[0-9]* yes ')" = 1 ]
+  [ "$(rv4a_factory_candidates | grep -c '^[0-9]* yes ')" = 1 ]
+}
+
+# The process that has the given library loaded, if any. Only the factory
+# loads ours, so this one is the factory for sure, even when it links its
+# interface code statically and is not in the search above.
+rv4a_factory_with_lib() {
+  for m in "$RV4A_PROC"/[0-9]*/maps; do
+    grep -q "/$1\$" "$m" 2>/dev/null && { d="${m%/maps}"; echo "${d##*/}"; return; }
+  done
 }
 
 # Interface library versions mapped by a process, e.g. "3". Empty when the
@@ -997,13 +1007,32 @@ rv4a_service_check() {
   fi
 
   # The executable seen at install time helps when dumpsys cannot say.
-  host="$(rv4a_factory_pid "$(rv4a_prop factory_exe "$P")")"
+  # Without either, the pid may be a guess, and a guess is never restarted
+  # or used to judge the version.
+  fexe="$(rv4a_prop factory_exe "$P")"
+  host="$(rv4a_factory_pid "$fexe")"
   exe="$(rv4a_factory_exe "$host")"
+  sure=no
+  if [ -n "$host" ]; then
+    if [ -n "$fexe" ] && [ "$exe" = "$fexe" ]; then
+      sure=yes
+    elif rv4a_factory_certain; then
+      sure=yes
+    else
+      l="$(rv4a_factory_with_lib "$LIB")"
+      if [ -n "$l" ]; then host="$l"; exe="$(rv4a_factory_exe "$host")"; sure=yes; fi
+    fi
+  fi
   as="$(pidof audioserver 2>/dev/null | awk '{ print $1 }')"
   rv4a_log "factory registered after ${j}s: pid $host ($exe), audioserver pid $as"
+  [ -n "$host" ] && [ "$sure" = no ] && rv4a_log "dumpsys could not name the factory, so pid $host is a guess"
 
   if [ -f "$MODDIR/.late_load" ] && [ -n "$host" ]; then
-    rv4a_late_load_restart || return 0
+    if [ "$sure" = yes ]; then
+      rv4a_late_load_restart || return 0
+    else
+      rv4a_log "late-load: the factory's process is not known for sure, so nothing is restarted"
+    fi
   fi
 
   # 2. Watch from now on. Three restarts of the factory's process or of
@@ -1073,7 +1102,7 @@ rv4a_service_check() {
       rv4a_newer_watcher && return 0
       # Action may have switched it off during the last sleep.
       rv4a_active "$MODDIR" || break
-      rv4a_health "$host" || return 0
+      rv4a_health "$host" "$sure" || return 0
       rm -f "$MODDIR/.boot_incomplete" "$MODDIR/.boot_strikes"
       rv4a_save_logcat "$MODDIR" "after boot" boot
     fi
@@ -1128,7 +1157,9 @@ rv4a_late_load_restart() {
   rv4a_log "late-load: the factory is back as pid $host, audioserver pid $as"
 }
 
-# The one-off check after boot. Returns 1 when it gave up.
+# The one-off check after boot: rv4a_health <pid> <sure: yes|no>. The
+# interface library of a guessed pid does not judge the version, as it does
+# not choose it at install time. Returns 1 when it gave up.
 rv4a_health() {
   loaded=no
   grep -q "$LIB" "$RV4A_PROC/$1/maps" 2>/dev/null && loaded=yes
@@ -1138,6 +1169,8 @@ rv4a_health() {
   bad=""
   if [ -n "$bv" ]; then
     [ "$bv" = "$VER" ] || bad="V$bv over binder"
+  elif [ -n "$ndk" ] && [ "$2" = no ]; then
+    rv4a_log "no binder answer, and pid $1 is a guess: its interface library does not judge the version"
   elif [ -n "$ndk" ]; then
     case " $ndk " in *" $VER "*) ;; *) bad="the V$ndk interface library" ;; esac
   fi
