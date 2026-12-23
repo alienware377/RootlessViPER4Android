@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources xmlns:xliff="urn:oasis:names:tc:xliff:document:1.2">
     <string-array name="vdynbass_modes">
-        <item>发烧头戴式 (v1)</item>
+        <item>发烧头戴式 (v2)</item>
         <item>高端头戴式 (v2)</item>
         <item>普通头戴式 (v2)</item>
         <item>入门头戴式 (v2)</item>
