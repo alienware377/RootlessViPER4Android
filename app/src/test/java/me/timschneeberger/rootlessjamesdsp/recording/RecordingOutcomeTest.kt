@@ -35,8 +35,26 @@ class RecordingOutcomeTest {
     @Test
     fun `nothing recorded still names the capture that ended`() {
         assertEquals(R.string.record_nothing_capture_ended, message(StopReason.CAPTURE_ENDED, kept = false, visible = false))
-        assertEquals(R.string.record_root_capture_lost, message(StopReason.CAPTURE_LOST, kept = false, visible = false))
+        assertEquals(R.string.record_nothing_capture_lost, message(StopReason.CAPTURE_LOST, kept = false, visible = false))
         assertEquals(R.string.record_nothing_to_save, message(StopReason.USER, kept = false, visible = false))
+    }
+
+    @Test
+    fun `a capture that never began says the start failed`() {
+        assertEquals(R.string.record_failed_start, message(StopReason.START_FAILED, kept = false, visible = false))
+    }
+
+    @Test
+    fun `an ended screen capture names the stop even when the reads broke down first`() {
+        assertEquals(StopReason.CAPTURE_ENDED, RecordingOutcome.captureStop(captureEnded = true, brokeDown = true, startFailed = false))
+        assertEquals(StopReason.CAPTURE_ENDED, RecordingOutcome.captureStop(captureEnded = true, brokeDown = false, startFailed = true))
+    }
+
+    @Test
+    fun `a root capture ends its file with the reason it stopped`() {
+        assertEquals(StopReason.CAPTURE_LOST, RecordingOutcome.captureStop(captureEnded = false, brokeDown = true, startFailed = false))
+        assertEquals(StopReason.START_FAILED, RecordingOutcome.captureStop(captureEnded = false, brokeDown = false, startFailed = true))
+        assertEquals(StopReason.USER, RecordingOutcome.captureStop(captureEnded = false, brokeDown = false, startFailed = false))
     }
 
     @Test

@@ -34,6 +34,7 @@ import me.timschneeberger.rootlessjamesdsp.R
 import me.timschneeberger.rootlessjamesdsp.activity.MainActivity
 import me.timschneeberger.rootlessjamesdsp.interop.JamesDspLocalEngine
 import me.timschneeberger.rootlessjamesdsp.recording.ProcessedRecording
+import me.timschneeberger.rootlessjamesdsp.recording.RecordingOutcome
 import me.timschneeberger.rootlessjamesdsp.recording.RecordingState
 import me.timschneeberger.rootlessjamesdsp.recording.RootCaptureFilter
 import me.timschneeberger.rootlessjamesdsp.recording.RootCaptureRate
@@ -246,7 +247,9 @@ class RootRecordingService : Service() {
         val rate = RootCaptureRate.pick(audioManager.getProperty(AudioManager.PROPERTY_OUTPUT_SAMPLE_RATE)?.toIntOrNull())
         var mine: JamesDspLocalEngine? = null
         var source: AudioRecord? = null
+        var fileOpen = false
         var capturing = false
+        var startFailed = false
         var lost = false
         try {
             try { Process.setThreadPriority(Process.THREAD_PRIORITY_AUDIO) }
@@ -277,8 +280,9 @@ class RootRecordingService : Service() {
             file.onPipelineStarting(rate)
             file.start()
             if (!awaitFile()) return
-            capturing = true
+            fileOpen = true
             source.startRecording()
+            capturing = true
 
             lost = !runCapture(file, mine, source, float, rate)
         }
@@ -291,7 +295,9 @@ class RootRecordingService : Service() {
             }
             else {
                 Timber.e(ex, "Capture failed")
-                main.post { toast(getString(R.string.record_failed_start)) }
+                // An open file says so itself when it is stopped, in one message
+                if (fileOpen) startFailed = true
+                else main.post { toast(getString(R.string.record_failed_start)) }
             }
         }
         finally {
@@ -303,17 +309,12 @@ class RootRecordingService : Service() {
             engine = null
             try { mine?.close() } catch (ex: Throwable) { Timber.w(ex, "Could not close the engine") }
             // The file is closed with the recording; the capture is over either way.
-            // A capture that broke down may be the projection ending, and that
-            // callback can come a moment after the reads started failing.
-            val ended = lost
+            // The reason is read on the main thread, where the end of the
+            // projection is reported, since that can come a moment late.
+            val brokeDown = lost
+            val noStart = startFailed
             main.post {
-                file.stop(
-                    when {
-                        captureEnded -> StopReason.CAPTURE_ENDED
-                        ended -> StopReason.CAPTURE_LOST
-                        else -> StopReason.USER
-                    }
-                )
+                file.stop(RecordingOutcome.captureStop(captureEnded, brokeDown, noStart))
                 leave()
             }
         }
