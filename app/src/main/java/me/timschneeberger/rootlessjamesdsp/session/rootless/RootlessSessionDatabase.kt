@@ -42,15 +42,12 @@ class RootlessSessionDatabase(context: Context) : BaseSessionDatabase(context) {
             clearSessions()
             warnedPlaceholders.clear()
             failedLookups.clear()
-            reportedLookupUids.clear()
         }
 
     // Keys of the current dump that were found for a player without a session id.
     private var lookupSessions = emptySet<Int>()
     // Of those, the ones a mute effect could not be made for. They are not tried again while listed.
     private val failedLookups = mutableSetOf<Int>()
-    // Uids already reported as an app problem for such a session.
-    private val reportedLookupUids = mutableSetOf<Int>()
     // Placeholders already warned about, so the warning is not repeated on every poll.
     private val warnedPlaceholders = mutableSetOf<Int>()
 
@@ -113,13 +110,12 @@ class RootlessSessionDatabase(context: Context) : BaseSessionDatabase(context) {
         {
             // Found for a player without a session id. AudioFlinger takes no such effect on an
             // MMAP stream, nor on a session that holds a FAST track (low latency AAudio, Oboe).
-            // An MMAP stream is left out of the capture, but a FAST track is not, so its audio
-            // may be heard twice. Either way the app cannot be processed this way: it is reported
-            // once per uid, and the session is not tried again while it stays listed.
+            // The app cannot be processed this way, so the session is left as it was before such
+            // players were looked up: not tracked, and not tried again while it stays listed. It
+            // is not reported as an app problem, since that stops processing for every app and
+            // would ask to exclude an app whose normal streams are processed fine.
             Timber.w("No mute effect for session $id of $packageName (uid $uid), found for a player without a session id; it cannot be processed with screen capture")
             failedLookups.add(id)
-            if (reportedLookupUids.add(uid))
-                appProblemListener?.onAppProblemDetected(uid)
             return null
         }
         if(muteEffect == null)

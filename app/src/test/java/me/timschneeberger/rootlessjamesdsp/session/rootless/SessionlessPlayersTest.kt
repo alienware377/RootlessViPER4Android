@@ -180,7 +180,7 @@ class SessionlessPlayersTest {
     }
 
     @Test
-    fun aLookupSessionWithoutAMuteEffectIsReportedOnce() {
+    fun aLookupSessionWithoutAMuteEffectIsSkippedQuietly() {
         val db = database(muteEffects = true)
         val problems = mutableListOf<Int>()
         var makes = 0
@@ -191,38 +191,38 @@ class SessionlessPlayersTest {
         val chrome = SessionlessPlayers.resolve(
             AudioServiceDump(hashMapOf(), listOf(media(10228))), policy(4321 to track(10228)))
 
-        // A FAST track takes no mute effect either, and unlike an MMAP stream it is captured:
-        // the app is reported, so the user can leave it out.
+        // No mute effect (an MMAP stream or a FAST track): not tracked, and not reported, since
+        // a report stops processing for every app.
         db.update(chrome)
         db.update(chrome)
         assertTrue(db.sessionList.isEmpty())
-        assertEquals(listOf(10228), problems)
+        assertEquals(emptyList<Int>(), problems)
         // Not tried again while it stays listed.
         assertEquals(1, makes)
 
-        // Once it is gone it may be tried again, but the app is not reported a second time.
+        // Once it is gone it may be tried again.
         db.update(AudioServiceDump(hashMapOf()))
         db.update(chrome)
         assertEquals(2, makes)
-        assertEquals(listOf(10228), problems)
+        assertEquals(emptyList<Int>(), problems)
 
         // A session found by pid is handled the same way.
         val byPid = SessionlessPlayers.resolve(
             AudioServiceDump(hashMapOf(), listOf(media(10229)), mapOf(10229 to setOf(8857))), null)
         db.update(byPid)
         db.update(byPid)
-        assertEquals(listOf(10228, 10229), problems)
+        assertEquals(emptyList<Int>(), problems)
 
         // A session the audio service lists itself is still reported every time it fails.
         db.update(AudioServiceDump(hashMapOf(500 to media(10300))))
         db.update(AudioServiceDump(hashMapOf(500 to media(10300))))
-        assertEquals(listOf(10228, 10229, 10300, 10300), problems)
+        assertEquals(listOf(10300, 10300), problems)
 
-        // Switching the capture method starts over.
+        // Switching the capture method starts over, still without a report for the lookup.
         db.attachMuteEffects = false
         db.attachMuteEffects = true
         db.update(chrome)
-        assertEquals(listOf(10228, 10229, 10300, 10300, 10228), problems)
+        assertEquals(listOf(10300, 10300), problems)
     }
 
     private val provider = AudioServiceDumpProvider()
