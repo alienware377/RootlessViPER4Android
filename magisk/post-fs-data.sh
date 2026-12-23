@@ -262,8 +262,8 @@ stop_mounting() {
       # it is.
       [ -n "$mounted" ] && MOUNTED_FIRST=1
       stop_mounting
-      echo "reinstall the module to pick up the list now in place; if another audio mod was"
-      echo "  installed when this one was, disable or remove it and reboot before reinstalling"
+      echo "reinstall the module to pick up the list now in place (if another audio mod is"
+      echo "  still enabled, disable or remove it and reboot first)"
     elif [ -z "$mounted" ] && [ -n "$now_build" ] && [ "$then_build" != "$now_build" ]; then
       # Every config was the phone's own and unchanged, so this build is
       # known to match our copies.
