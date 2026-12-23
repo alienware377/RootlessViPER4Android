@@ -75,6 +75,8 @@ class PreferenceGroupFragment : PreferenceFragmentCompat(), KoinComponent {
     private var voiceAddonUpdater: (() -> Unit)? = null
     private var voiceAddonWatcher: VoiceAddonWatcher? = null
     private var voiceAddonCheck: Job? = null
+    /** Set when the root module is too old for this card, which is then greyed out. */
+    private var moduleTooOld = false
 
     private val listener =
         SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
@@ -628,9 +630,9 @@ class PreferenceGroupFragment : PreferenceFragmentCompat(), KoinComponent {
                     val count = eelParser.properties.size
                     val filePresent = eelParser.contents != null
                     val uiUpdate = {
-                        liveprogEdit?.isEnabled = filePresent
+                        liveprogEdit?.isEnabled = filePresent && !moduleTooOld
 
-                        liveprogParams?.isEnabled = count > 0
+                        liveprogParams?.isEnabled = count > 0 && !moduleTooOld
 
                         try {
                             liveprogParams?.summary = if (count > 0)
@@ -703,7 +705,7 @@ class PreferenceGroupFragment : PreferenceFragmentCompat(), KoinComponent {
 
         updateIconState()
         me.timschneeberger.rootlessjamesdsp.globalfx.GlobalCardUi.apply(this, args.getString(BUNDLE_PREF_NAME))
-        me.timschneeberger.rootlessjamesdsp.interop.OutdatedEngineCardUi.apply(this, args.getString(BUNDLE_PREF_NAME))
+        moduleTooOld = me.timschneeberger.rootlessjamesdsp.interop.OutdatedEngineCardUi.apply(this, args.getString(BUNDLE_PREF_NAME))
 
         preferenceManager.sharedPreferences?.registerOnSharedPreferenceChangeListener(listener)
         prefsApp.registerOnSharedPreferenceChangeListener(listenerApp)

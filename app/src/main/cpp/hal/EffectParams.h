@@ -51,6 +51,10 @@ static inline void applyParam(JamesDSPLib *d, int32_t id, int16_t sv, bool on,
     case 1210: if (on) ArbitraryResponseEqualizerEnable(d, 1); else ArbitraryResponseEqualizerDisable(d); break;
     case 1212: if (on) DDCEnable(d, 1); else DDCDisable(d); break;
     case 1213: if (on) LiveProgEnable(d); else LiveProgDisable(d); break;
+    /* engine v10: the chained Liveprog slots, cards 2 to 4 */
+    case 1214: case 1215: case 1216:
+        if (on) LiveProgEnableSlot(d, id - 1213); else LiveProgDisableSlot(d, id - 1213);
+        break;
 
     /* --- values --------------------------------------------------------- */
     case 112: BassBoostSetParam(d, (float)sv); break;                 /* max gain, dB */

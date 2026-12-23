@@ -33,11 +33,17 @@ object EngineName {
      * module, so they do not make the older one Outdated.
      * 9: text payloads (graphic EQ, DDC, Liveprog) in parts of up to 16 KB
      * under id 12003; older modules take 256-byte parts under 12001.
+     * 10: Liveprog cards 2 to 4 (commits 10012-10014, switches 1214-1216,
+     * hashes 25005-25007 read on 30005-30007) and the parser's result per
+     * card on 30010-30013. Older modules run the first card only.
      */
-    const val LATEST_VERSION = 9
+    const val LATEST_VERSION = 10
 
     /** First module that takes text payloads in large parts. */
     const val LARGE_TEXT_SLICES_VERSION = 9
+
+    /** First module that runs Liveprog cards 2 to 4 and reports why a script was refused. */
+    const val LIVEPROG_SLOTS_VERSION = 10
 
     /**
      * The module only works with the rooted app, so it calls itself
@@ -52,8 +58,13 @@ object EngineName {
         VERSION.find(name)?.groupValues?.get(1)?.toIntOrNull() ?: 0
 
     /** Whether the engine named takes text payloads in large parts. */
-    fun takesLargeTextSlices(name: String?): Boolean =
-        name != null && OURS.any { name.contains(it) } && version(name) >= LARGE_TEXT_SLICES_VERSION
+    fun takesLargeTextSlices(name: String?): Boolean = isOursFrom(name, LARGE_TEXT_SLICES_VERSION)
+
+    /** Whether the engine named runs Liveprog cards 2 to 4 and reports each card's parse result. */
+    fun takesLiveprogSlots(name: String?): Boolean = isOursFrom(name, LIVEPROG_SLOTS_VERSION)
+
+    private fun isOursFrom(name: String?, minVersion: Int): Boolean =
+        name != null && OURS.any { name.contains(it) } && version(name) >= minVersion
 
     fun state(name: String): PluginState = when {
         // Our own engine says so in its descriptor. Stock JamesDSP answers to
