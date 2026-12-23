@@ -151,7 +151,12 @@ Boot safety (`post-fs-data.sh`, `service.sh`, `action.sh`):
 - A filtered logcat is kept in the module folder after boot, after each
   restart and when the module gives up, since the factory's start-up lines
   rotate out quickly.
-- `action.sh` (the manager's Action button) switches it off by hand.
+- `action.sh` (the manager's Action button) is an on/off switch. Off sets
+  the copies aside in `configs.off` and unmounts them; a second tap puts
+  them back for the next boot, whose boot check runs as usual. Reboot after
+  each. It never undoes a safety stop: copies set aside for safety need a
+  reinstall, and a watchdog stop needs the module switched on again in the
+  manager. The output starts and ends with the status.
 - The manager's module description shows the last decision.
 
 `rv4a-aidl-diag.sh` is read-only and writes one text file with everything a
