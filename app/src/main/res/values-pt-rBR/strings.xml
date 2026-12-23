@@ -101,7 +101,7 @@
     <string name="eq_preset_rb">R&amp;B</string>
     <string name="eq_preset_rock">Rock</string>
     <string name="eq_preset_vocal">Amplificar a voz</string>
-    <string name="geq_enable">Equalizador paramétrico</string>
+    <string name="geq_enable">Equalizador de resposta arbitrária</string>
     <string name="geq_nodes">Resposta de magnitude</string>
     <string name="bass_enable">Reforço dinâmico de graves</string>
     <string name="bass_max_gain">Ganho Máximo</string>

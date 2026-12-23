@@ -17,6 +17,7 @@ import androidx.recyclerview.widget.RecyclerView
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import me.timschneeberger.rootlessjamesdsp.R
 import me.timschneeberger.rootlessjamesdsp.utils.ChainOrder
+import me.timschneeberger.rootlessjamesdsp.utils.ChainOrderLabels
 import me.timschneeberger.rootlessjamesdsp.utils.Constants
 import me.timschneeberger.rootlessjamesdsp.utils.extensions.ContextExtensions.sendLocalBroadcast
 import java.util.Collections
@@ -28,56 +29,11 @@ import java.util.Collections
  */
 class ProcessingOrderDialogFragment : DialogFragment() {
 
-    /** Must stay in sync with enum JdspEffectId in jdsp_header.h */
-    private data class ChainEffect(val id: Int, val titleRes: Int)
+    /** One stage of the chain, by JdspEffectId (jdsp_header.h). */
+    private data class ChainEffect(val id: Int)
 
     /** Listed here by id; [allEffects] puts them in the engine's default order. */
-    private val effectsById = listOf(
-        ChainEffect(0, R.string.v4a_tube_title),
-        ChainEffect(1, R.string.compander_enable_v2),
-        ChainEffect(2, R.string.pitchshift_enable),
-        ChainEffect(3, R.string.fetcomp_enable),
-        ChainEffect(4, R.string.diffsurround_enable),
-        ChainEffect(5, R.string.bass_enable),
-        ChainEffect(6, R.string.v4a_vdynbass_title),
-        ChainEffect(7, R.string.viperbass_enable),
-        ChainEffect(8, R.string.bassex_enable),
-        ChainEffect(9, R.string.v4a_eq_title),
-        ChainEffect(10, R.string.geq_enable),
-        ChainEffect(11, R.string.convolver_enable),
-        ChainEffect(12, R.string.v4a_ddc_title),
-        ChainEffect(13, R.string.liveprog_enable),
-        ChainEffect(14, R.string.liveprog_slot_2),
-        ChainEffect(15, R.string.liveprog_slot_3),
-        ChainEffect(16, R.string.liveprog_slot_4),
-        ChainEffect(17, R.string.crossfeed_enable),
-        ChainEffect(18, R.string.cure_enable),
-        ChainEffect(19, R.string.stereowide_enable),
-        ChainEffect(20, R.string.fieldsurround_enable),
-        ChainEffect(21, R.string.v4a_hpsurround_title),
-        ChainEffect(22, R.string.spectrumext_enable),
-        ChainEffect(23, R.string.clarity_enable),
-        ChainEffect(24, R.string.v4a_agc_title),
-        ChainEffect(25, R.string.speakeropt_enable),
-        ChainEffect(26, R.string.reverb_enable),
-        ChainEffect(27, R.string.vreverb_enable),
-        ChainEffect(28, R.string.echo_enable),
-        ChainEffect(29, R.string.mbd_enable),
-        ChainEffect(30, R.string.maxr_enable),
-        ChainEffect(31, R.string.dyneq_enable),
-        ChainEffect(32, R.string.imaging_enable),
-        ChainEffect(33, R.string.transient_enable),
-        ChainEffect(34, R.string.lowend_enable),
-        ChainEffect(35, R.string.exciter_enable),
-        ChainEffect(36, R.string.tape_enable),
-        ChainEffect(37, R.string.vinyl_enable),
-        ChainEffect(38, R.string.balance_enable),
-        ChainEffect(39, R.string.shaper_enable),
-        ChainEffect(40, R.string.binaural_enable),
-        ChainEffect(41, R.string.lufs_enable),
-        ChainEffect(42, R.string.loudness_enable),
-        ChainEffect(43, R.string.subharmonic_enable)
-    )
+    private val effectsById = ChainOrderLabels.titles.keys.map { ChainEffect(it) }
 
     /**
      * Every effect, in the order the engine runs them when nothing is saved.
@@ -174,7 +130,7 @@ class ProcessingOrderDialogFragment : DialogFragment() {
         }
 
         override fun onBindViewHolder(holder: Holder, position: Int) {
-            holder.title.text = getString(order[position].titleRes)
+            holder.title.text = ChainOrderLabels.label(order[position].id) { getString(it) }
         }
 
         override fun getItemCount() = order.size

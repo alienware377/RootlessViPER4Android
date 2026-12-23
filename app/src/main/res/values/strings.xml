@@ -335,7 +335,7 @@
     <string name="hpsurround_room">Room reflections</string>
     <string name="about_version_summary">%1$s (based on RootlessJamesDSP %2$s)</string>
     <string name="chain_order_title">Processing order</string>
-    <string name="chain_order_explainer">This is the order effects are applied to the audio, not the card order on screen. The output limiter always runs last.</string>
+    <string name="chain_order_explainer">This is the order effects are applied to the audio, not the card order on screen. The output limiter always runs last. The parametric equalizer runs in the same slot as the arbitrary response equalizer, so moving that row moves both.</string>
     <string name="chain_order_reset">Reset</string>
     <string name="chain_order_button">Processing order...</string>
     <string name="liveprog_slot_2">Liveprog script 2</string>
