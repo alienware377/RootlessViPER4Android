@@ -1091,6 +1091,20 @@ rv4a_newer_watcher() {
   return 1
 }
 
+# The next look for our library by the watch: after $gap passes, doubling
+# up to 160 each time it is not found. Uses $t, $look and $gap of the watch.
+rv4a_look_later() {
+  gap=$((gap * 2)); [ $gap -le 160 ] || gap=160; look=$((t + gap))
+}
+
+# A look found a process with our library whose executable could not be read.
+# Its replacement is due, so the next pass looks again, but only for the first
+# three in a row. After that the gap grows as for a look that finds nothing.
+rv4a_noexe_look() {
+  noexe=$((noexe + 1))
+  if [ $noexe -le 3 ]; then look=$((t + 1)); else rv4a_look_later; fi
+}
+
 rv4a_service_check() {
   MODDIR="$1"
   P="$MODDIR/install.prop"
@@ -1125,6 +1139,10 @@ rv4a_service_check() {
   # counted as a crash or used to judge the version.
   fexe="$(rv4a_prop factory_exe "$P")"
   sure=no
+  # When the watch looks for our library again, how long it waits after a look
+  # that finds nothing, and how many looks in a row found a process with our
+  # library but no executable to name it by.
+  t=0; look=10; gap=10; noexe=0
   host="$(rv4a_dumpsys_pid)"
   if [ -n "$host" ]; then
     sure=yes
@@ -1144,9 +1162,15 @@ rv4a_service_check() {
       # Also when nothing was found: a factory that links its interface code
       # statically is not in the search, but it is the one with our library.
       rv4a_lib_host "$LIB"
-      if [ -n "$le" ]; then host="$l"; sure=yes; fi
+      if [ -n "$le" ]; then
+        host="$l"; sure=yes
+      elif [ -n "$l" ]; then
+        # Gone before its executable was read: its replacement is due.
+        rv4a_noexe_look
+      fi
     fi
   fi
+  [ "$sure" = yes ] && look=0
   exe="$(rv4a_factory_exe "$host")"
   as="$(pidof audioserver 2>/dev/null | awk '{ print $1 }')"
   rv4a_log "factory registered after ${j}s: pid $host ($exe), audioserver pid $as"
@@ -1164,7 +1188,7 @@ rv4a_service_check() {
   #    audioserver within three minutes is a crash loop, before or after boot
   #    completes. One on its own is not ours to judge.
   restarts=""; owed=no
-  booted=no; checked=no; t=0; quiet=0; snaps=0; look=10; gap=10
+  booted=no; checked=no; t=0; quiet=0; snaps=0; hwait=0
   while rv4a_active "$MODDIR"; do
     if [ -n "$RV4A_MONITOR_LIMIT" ] && [ $t -ge "$RV4A_MONITOR_LIMIT" ]; then break; fi
     sleep "$STEP"; t=$((t + 1)); quiet=$((quiet + STEP))
@@ -1199,9 +1223,15 @@ rv4a_service_check() {
         # Known for sure, but not its executable: only dumpsys or our library
         # name it again. The search could name another process.
         h="$(rv4a_dumpsys_pid)"
-        if [ -z "$h" ]; then
+        if [ -z "$h" ] && [ $t -ge $look ]; then
           rv4a_lib_host "$LIB"
-          [ -n "$le" ] && { h="$l"; exe="$le"; }
+          if [ -n "$le" ]; then
+            h="$l"; exe="$le"; look=0; noexe=0
+          elif [ -n "$l" ]; then
+            rv4a_noexe_look
+          else
+            noexe=0
+          fi
         fi
       else
         h="$(rv4a_factory_pid)"
@@ -1218,7 +1248,9 @@ rv4a_service_check() {
     # then twice as long after each look that finds nothing, up to 160
     # passes. That walks /proc, which a pid known for sure never needs. A
     # process found with our library but already gone is looked for again on
-    # the next pass, as its replacement is due.
+    # the next pass, as its replacement is due, but not more than a few times
+    # in a row: one whose executable can never be read would keep the loop
+    # walking /proc.
     found=no
     if [ "$sure" = no ] && [ -n "$h" ] && [ "$h" != "$host" ]; then
       rv4a_lib_host "$LIB"
@@ -1226,7 +1258,7 @@ rv4a_service_check() {
         h="$l"; found=yes
       else
         rv4a_log "the guessed factory pid moved from $host to $h; not counted as a restart"
-        [ -n "$l" ] && look=$((t + 1))
+        [ -n "$l" ] && rv4a_noexe_look
       fi
       host="$h"
     elif [ "$sure" = no ] && [ $t -ge $look ]; then
@@ -1234,19 +1266,20 @@ rv4a_service_check() {
       if [ -n "$le" ]; then
         h="$l"; host="$l"; found=yes
       elif [ -n "$l" ]; then
-        look=$((t + 1))
+        rv4a_noexe_look
       else
-        gap=$((gap * 2)); [ $gap -le 160 ] || gap=160; look=$((t + gap))
+        noexe=0; rv4a_look_later
       fi
     fi
     if [ "$found" = yes ]; then
-      exe="$le"; sure=yes
+      exe="$le"; sure=yes; look=0; noexe=0
       rv4a_log "pid $h has $LIB loaded, so it is the factory"
       # The check after boot judged the guess; judge the factory instead.
       # Action may have switched it off since then, as before that check.
       if [ "$checked" = yes ]; then
         rv4a_active "$MODDIR" || break
         rv4a_health "$host" yes || return 0
+        [ "$judged" = no ] && checked=no
       fi
     fi
     [ -z "$as" ] && [ -n "$a" ] && as="$a"
@@ -1296,8 +1329,14 @@ rv4a_service_check() {
       # Action may have switched it off during the last sleep.
       rv4a_active "$MODDIR" || break
       rv4a_health "$host" "$sure" || return 0
-      rm -f "$MODDIR/.boot_incomplete" "$MODDIR/.boot_strikes"
-      rv4a_save_logcat "$MODDIR" "after boot" boot
+      if [ "$judged" = no ]; then
+        # The factory is not pinned down yet: nothing is cleared, and the
+        # check comes again, each time a little later.
+        checked=no; quiet=$((0 - hwait)); hwait=$((hwait * 2 + 15)); [ $hwait -le 240 ] || hwait=240
+      else
+        rm -f "$MODDIR/.boot_incomplete" "$MODDIR/.boot_strikes"
+        rv4a_save_logcat "$MODDIR" "after boot" boot
+      fi
     fi
   done
 }
@@ -1354,20 +1393,25 @@ rv4a_late_load_restart() {
 # interface library of a guessed pid does not judge the version, as it does
 # not choose it at install time. A process found by our library is the
 # factory from then on, so $host, $sure and $exe of the watch follow it, once
-# its executable is read. Returns 1 when it gave up.
+# its executable is read. Returns 1 when it gave up. $judged is no when the
+# process with our library is gone already: nothing was judged, so nothing is
+# written or cleared.
 rv4a_health() {
   hp="$1"; hs="$2"
-  loaded=no
+  loaded=no; judged=yes
   grep -q "$LIB" "$RV4A_PROC/$hp/maps" 2>/dev/null && loaded=yes
   if [ "$loaded" = no ]; then
     rv4a_lib_host "$LIB"
     if [ -n "$l" ]; then
       rv4a_log "$LIB is loaded in pid $l, not in pid ${hp:-?}, so pid $l is the factory"
-      hp="$l"; hs=yes; loaded=yes
       if [ -n "$le" ]; then
+        hp="$l"; hs=yes; loaded=yes
         host="$l"; sure=yes; exe="$le"
       else
-        rv4a_log "pid $l is gone already, so the watch keeps looking for the factory"
+        # Nothing to judge and nothing to clear for a process that is gone.
+        rv4a_log "pid $l is gone already, so the check is made again later"
+        judged=no
+        return 0
       fi
     fi
   fi
