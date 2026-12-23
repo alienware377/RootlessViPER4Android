@@ -9,9 +9,9 @@ import javax.xml.parsers.DocumentBuilderFactory
 
 /**
  * The per-app language list (res/xml/locales_config.xml) against the translations
- * that are really there. A listed language needs a fair share of the strings, or
- * picking it shows mostly English. A translation that grows past that share
- * should be listed, or nobody can pick it.
+ * that are really there. A listed language needs at least [MIN_SHARE] of the
+ * strings, so a translation that is barely started is not offered. A translation
+ * that grows past that share should be listed, or nobody can pick it.
  */
 class LocaleConfigTest {
     private val res = File("src/main/res")
@@ -93,6 +93,7 @@ class LocaleConfigTest {
     }
 
     companion object {
+        /** A fifth, as the comment in locales_config.xml says. */
         private const val MIN_SHARE = 0.2
     }
 }
