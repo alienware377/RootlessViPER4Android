@@ -487,7 +487,15 @@ static bool handleBufferedPayload(rv4a_context *c, int32_t id,
             c->haveLiveprogSlot[slot - 1] = rc > 0;
             c->liveprogLastOk[slot] = rc > 0;
             c->lastLiveprogRc[slot] = rc;
-            if (rc <= 0) LOGE("liveprog slot %d rejected the script (%d)", slot + 1, rc);
+            if (rc <= 0)
+            {
+                /* With no @init or no @sample (0, -2) the parser returns
+                   before touching the slot, so the previous script would go
+                   on running under the refused one's name. Rootless switches
+                   the slot off before parsing; do the same here. */
+                LiveProgDisableSlot(&c->dsp, slot);
+                LOGE("liveprog slot %d rejected the script (%d)", slot + 1, rc);
+            }
             free(c->stringBuf);
             c->stringBuf = nullptr;
             c->stringCapacity = 0;
@@ -539,7 +547,13 @@ static bool handleBufferedPayload(rv4a_context *c, int32_t id,
                 c->haveLiveprog = rc > 0;
                 c->liveprogLastOk[0] = rc > 0;
                 c->lastLiveprogRc[0] = rc;
-                if (rc <= 0) LOGE("liveprog rejected the script (%d)", rc);
+                if (rc <= 0)
+                {
+                    /* As for cards 2 to 4: a refused script must not leave
+                       the previous one running. */
+                    LiveProgDisable(&c->dsp);
+                    LOGE("liveprog rejected the script (%d)", rc);
+                }
             }
             free(c->stringBuf);
             c->stringBuf = nullptr;

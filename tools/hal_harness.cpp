@@ -644,7 +644,9 @@ int main()
 			char what[80]; snprintf(what, sizeof what, "card 3, %s: refused, says why", b.what);
 			check(what, hashOf(2) == 0 && getInt(30012) == b.rc && !enabled(2) && !C()->haveLiveprogSlot[1], d);
 		}
-		// A refused script after a good one: the card stops and its hash goes.
+		// A syntax error in @sample after a good script: the parser has
+		// already freed the old code, so nothing is left to run, and the hash
+		// goes.
 		send(2, half, 801, true);
 		const bool goodFirst = enabled(2) == 1 && hashOf(2) == 801 && getInt(30012) == 1;
 		send(2, "@init\ng=1;\n@sample\nspl0=spl0*(;\n", 802, true);
@@ -653,6 +655,27 @@ int main()
 		check("a refused script after a good one is not hashed", goodFirst && hashOf(2) == 0 &&
 			  getInt(30012) == -3 && prog(2).compileSucessfully == 0, d);
 		check("and the other cards' results are untouched", getInt(30011) == 1 && getInt(30013) == 1, "");
+		// No @sample (-2) or no @init (0) after a good script: the parser
+		// returns before touching the slot, so the old code is still compiled.
+		// The card must be switched off, or the old script runs on.
+		struct { const char *what, *script; int rc; } early[] = {
+			{ "no @sample", "@init\ng=1;\n", -2 },
+			{ "no @init",   "@sample\nspl0=spl0;\n", 0 },
+		};
+		for (int slot : { 0, 2 })
+			for (auto &b : early)
+			{
+				send(slot, half, 810 + slot, true);
+				const bool good = enabled(slot) == 1 && hashOf(slot) == 810 + slot;
+				send(slot, b.script, 820 + slot, true);
+				const bool have = slot == 0 ? C()->haveLiveprog : C()->haveLiveprogSlot[slot - 1];
+				snprintf(d, sizeof d, "good first %d, then enabled %d have %d hash %d rc %d", (int)good,
+						 enabled(slot), (int)have, hashOf(slot), getInt(30010 + slot));
+				char what[80];
+				snprintf(what, sizeof what, "card %d, %s after a good script: switched off", slot + 1, b.what);
+				check(what, good && enabled(slot) == 0 && !have && hashOf(slot) == 0 &&
+					  getInt(30010 + slot) == b.rc, d);
+			}
 		// A header refused: no script arrived, which is not a parse error.
 		{
 			int32_t info[2] = { 0, 256 };
@@ -728,6 +751,31 @@ int main()
 			others &= fabs((w - dry) + 8.0) < 0.1;
 		}
 		check("cards 3 and 4 do the same", others, od);
+		// A refused script after the -8 dB one, sent the way the app sends it
+		// (commit, hash, switch on): the card goes off and the audio is dry
+		// again, on card 2 and on the first card alike.
+		auto sendText = [&](const std::string &s)
+		{
+			int32_t si[2] = { (int32_t)((s.size() + 255) / 256), 256 };
+			setParamRaw(8888, si, 8);
+			setParamRaw(12003, s.data(), (uint32_t)s.size());
+		};
+		const char *refused[] = { "@init\ng=1;\n", "@sample\nspl0=spl0*0.1;\nspl1=spl1*0.1;\n" };
+		const char *refusedWhat[] = { "no @sample", "no @init" };
+		for (int slot : { 0, 1 })
+			for (int r = 0; r < 2; r++)
+			{
+				const int commit = slot == 0 ? 10010 : 10011 + slot;
+				const int hash = slot == 0 ? 25002 : 25004 + slot;
+				sendText(t); setShort(commit, 1); setInt(hash, 2); setShort(1213 + slot, 1);
+				const double w = run(40);
+				sendText(refused[r]); setShort(commit, 1); setInt(hash, 3); setShort(1213 + slot, 1);
+				const double a = run(40);
+				snprintf(d, sizeof d, "good %.2f dB, after the refused one %.2f dB", w - dry, a - dry);
+				char what[96];
+				snprintf(what, sizeof what, "card %d, %s after a good script: the audio is dry", slot + 1, refusedWhat[r]);
+				check(what, fabs((w - dry) + 8.0) < 0.1 && fabs(a - dry) < 0.1, d);
+			}
 		EffectRelease(h);
 	}
 

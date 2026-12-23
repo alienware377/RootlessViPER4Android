@@ -110,3 +110,28 @@ internal class LiveprogResultFilter {
         fun isParseError(rc: Int): Boolean = rc in -3..0
     }
 }
+
+/**
+ * The module's parameter ids for each Liveprog card, [slot] 0 being the first
+ * card. Cards 2 to 4 (engine v10) follow on from the first card's ids, except
+ * where the head set took the next number: its commit is 10011 and its hash
+ * 25004 / 30004.
+ */
+internal object LiveprogIds {
+    const val EXTRA_SLOTS = 3
+
+    /** The switch: 1213 for the first card, then 1214 to 1216. */
+    fun enable(slot: Int) = 1213 + slot
+
+    /** Commits the text sent before it: 10010, then 10012 to 10014. */
+    fun commit(slot: Int) = if (slot == 0) 10010 else 10011 + slot
+
+    /** Stores the script's hash: 25002, then 25005 to 25007. */
+    fun hashWrite(slot: Int) = if (slot == 0) 25002 else 25004 + slot
+
+    /** Reads the stored hash back: 30002, then 30005 to 30007. */
+    fun hashRead(slot: Int) = if (slot == 0) 30002 else 30004 + slot
+
+    /** The parser's result for the last script committed: 30010 to 30013. */
+    fun result(slot: Int) = 30010 + slot
+}

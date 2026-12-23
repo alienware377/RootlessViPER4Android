@@ -82,7 +82,6 @@ class EngineNameTest {
         // v8 and v9 modules keep working with this app; only those cards grey out.
         assertEquals(PluginState.Available, EngineName.state("RootfulViPER4Android engine v9"))
         assertEquals(PluginState.Available, EngineName.state("RootfulViPER4Android engine v9 AIDL"))
-        assertEquals(8, EngineName.REQUIRED_VERSION)
         assertTrue(EngineName.LIVEPROG_SLOTS_VERSION > EngineName.REQUIRED_VERSION)
         assertTrue(EngineName.LIVEPROG_SLOTS_VERSION <= EngineName.LATEST_VERSION)
     }

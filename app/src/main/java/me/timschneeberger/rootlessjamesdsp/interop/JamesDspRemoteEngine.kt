@@ -627,18 +627,18 @@ class JamesDspRemoteEngine(
     }
 
     override fun setLiveprogSlotInternal(slot: Int, enable: Boolean, name: String, script: String): Boolean {
-        if (slot !in 1..LIVEPROG_EXTRA_SLOTS) return false
+        if (slot !in 1..LiveprogIds.EXTRA_SLOTS) return false
         // A module before engine v10 has no ids for cards 2 to 4. Their cards
         // are greyed out with a note to flash the module, and anything sent
         // would be dropped without a word.
         if (!EngineName.takesLiveprogSlots(installedEngineName())) return true
         if (enable) sendLiveprog(slot, name, script)
-        return effect.setParameter(PARAM_LIVEPROG_ENABLE + slot, enable.toShort()) == AudioEffect.SUCCESS
+        return effect.setParameter(LiveprogIds.enable(slot), enable.toShort()) == AudioEffect.SUCCESS
     }
 
     override fun setLiveprogInternal(enable: Boolean, name: String, script: String): Boolean {
         if (enable) sendLiveprog(0, name, script)
-        return effect.setParameter(PARAM_LIVEPROG_ENABLE, enable.toShort()) == AudioEffect.SUCCESS
+        return effect.setParameter(LiveprogIds.enable(0), enable.toShort()) == AudioEffect.SUCCESS
     }
 
     /**
@@ -650,8 +650,8 @@ class JamesDspRemoteEngine(
         val currentCrc = script.crc()
         Timber.i("Liveprog ${slot + 1} hash before: $prevCrc, current: $currentCrc")
         if (prevCrc == currentCrc) return
-        effect.setParameterCharBuffer(12001, liveprogCommit(slot), script, textSliceParameter())
-        effect.setParameter(liveprogHashWrite(slot), currentCrc)
+        effect.setParameterCharBuffer(12001, LiveprogIds.commit(slot), script, textSliceParameter())
+        effect.setParameter(LiveprogIds.hashWrite(slot), currentCrc)
         reportLiveprogResult(slot, name, currentCrc)
     }
 
@@ -674,7 +674,7 @@ class JamesDspRemoteEngine(
             if (liveprogResults.compiled(slot)) callbacks?.onLiveprogResult(1, name, null)
             return
         }
-        val rc = effect.getParameterInt(PARAM_LIVEPROG_RESULT + slot) ?: return
+        val rc = effect.getParameterInt(LiveprogIds.result(slot)) ?: return
         Timber.w("Liveprog ${slot + 1}: the module refused '$name' ($rc)")
         if (LiveprogResultFilter.isParseError(rc) && liveprogResults.shouldReportRefusal(slot, crc))
             callbacks?.onLiveprogResult(rc, name, null)
@@ -719,7 +719,7 @@ class JamesDspRemoteEngine(
         get() = effect.getParameterInt(30001) ?: -1
     /** The hash the module keeps for Liveprog [slot]; slots 1 to 3 need engine v10. */
     fun liveprogHash(slot: Int): Int =
-        effect.getParameterInt(if (slot == 0) 30002 else 30004 + slot) ?: -1
+        effect.getParameterInt(LiveprogIds.hashRead(slot)) ?: -1
     val convolverHash: Int
         get() = effect.getParameterInt(30003) ?: -1
     val binauralHash: Int
@@ -791,16 +791,6 @@ class JamesDspRemoteEngine(
         private const val PARAM_HRIR_PART = 12002
         private const val PARAM_HRIR_COMMIT = 10011
         private const val PARAM_HRIR_HASH = 25004
-        /**
-         * Liveprog: the switch of the first card, the result of the last
-         * script per card (engine v10), and the chained cards 2 to 4, whose
-         * commit, switch and hash ids follow on from the first card's.
-         */
-        private const val PARAM_LIVEPROG_ENABLE = 1213
-        private const val PARAM_LIVEPROG_RESULT = 30010
-        private const val LIVEPROG_EXTRA_SLOTS = 3
-        private fun liveprogCommit(slot: Int) = if (slot == 0) 10010 else 10011 + slot
-        private fun liveprogHashWrite(slot: Int) = if (slot == 0) 25002 else 25004 + slot
         /** Which refusals have been shown, for every session's engine at once. */
         private val liveprogResults = LiveprogResultFilter()
         /** A text part of any length up to 16 KB, for modules from engine v9. */
