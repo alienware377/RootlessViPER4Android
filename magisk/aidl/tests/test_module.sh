@@ -285,8 +285,36 @@ expect "  and install.prop keeps no exe for the boot scripts" "$(sed -n 's/^fact
 echo "7f02 r-xp 0 0:0 1 /vendor/lib64/soundfx/libqcompostprocbundle.so" >> "$R/proc/100/maps"
 BINDER_V=2 FPID=search install_case guessfx "$R" "$T/d1.props"
 expect "the one with effect libraries loaded is taken and kept" "$(sed -n 's/^factory_exe=//p' "$MP/install.prop")" /vendor/bin/hw/audiohalservice.qti
-grep -q "any of these could be it" "$T/install-guessfx.log"; [ $? != 0 ]; ok "  without a list of guesses" $?
-rm -rf "$R/proc/2201"; mkfactory "$R" /vendor/bin/hw/audiohalservice.qti 2
+grep -q "dumpsys could not name it" "$T/install-guessfx.log"; [ $? != 0 ]; ok "  without a list of guesses" $?
+# The guess is the helper, listed first, and it loads an older interface library.
+mkfactory "$R" /vendor/bin/hw/audiohalservice.qti 3; rm -rf "$R/proc/300"; mv "$R/proc/100" "$R/proc/300"
+mkvintf "$R/vendor/etc/vintf/manifest.xml" 3
+BINDER_V=3 FPID=search install_case ndkmix "$R" "$T/d1.props"; rc=$?
+expect "the processes load different interface libraries: the factory's answer decides"   "$(sed -n 's/^hal_version=//p;s/^version_source=//p' "$MP/install.prop" | tr '
+' ' ')" "3 binder "
+[ $rc = 0 ] || sed 's/^/        | /' "$T/install-ndkmix.log"
+expect "  and install.prop names no interface library" "$(sed -n 's/^factory_ndk=//p' "$MP/install.prop")" ""
+FPID=search install_case ndkmixvv "$R" "$T/d1.props"
+expect "  with no answer either, the manifest decides"   "$(sed -n 's/^hal_version=//p;s/^version_source=//p' "$MP/install.prop" | tr '
+' ' ')" "3 manifest "
+echo "7f00 r-xp 0 0:0 1 /vendor/lib64/android.hardware.audio.effect-V3-ndk.so" > "$R/proc/2201/maps"
+BINDER_V=3 FPID=search install_case ndksame "$R" "$T/d1.props"
+expect "every process loads the same one: it is recorded" "$(sed -n 's/^factory_ndk=//p' "$MP/install.prop")" 3
+rm -rf "$R/proc/2201" "$R/proc/300"; mkfactory "$R" /vendor/bin/hw/audiohalservice.qti 2; mkvintf "$R/vendor/etc/vintf/manifest.xml" 2
+
+# The factory runs from an APEX with its own config, and the guess is a helper.
+R="$T/d1a"; mkvintf "$R/vendor/etc/vintf/manifest.xml" 2; mkcfg "$R/vendor/etc/audio_effects_config.xml"
+AX=/apex/com.android.hardware.audio
+mkcfg "$R$AX/etc/audio_effects_config.xml"
+mkfactory "$R" $AX/bin/hw/android.hardware.audio.service-aidl.example 2; mv "$R/proc/100" "$R/proc/300"
+mkdir -p "$R/proc/2201"; ln -sfn /vendor/bin/hw/vendor.audio.helper "$R/proc/2201/exe"
+echo "7f00 r-xp 0 0:0 1 /vendor/lib64/android.hardware.audio.effect-V2-ndk.so" > "$R/proc/2201/maps"
+BINDER_V=2 FPID=search install_case apexguess "$R" "$T/d1.props"; rc=$?
+[ $rc = 0 ] && [ -f "$MP/configs$AX/etc/audio_effects_config.xml" ] && [ -f "$MP/configs/vendor/etc/audio_effects_config.xml" ]
+ok "factory not certain: the APEX config of every process it could be is patched" $?
+[ $rc = 0 ] || sed 's/^/        | /' "$T/install-apexguess.log"
+expect "  and AOSP's order makes the APEX one primary" "$(sed -n 's/^primary=//p' "$MP/install.prop")" $AX/etc/audio_effects_config.xml
+R="$T/d1"
 
 R="$T/d2"; mkvintf "$R/vendor/etc/vintf/manifest.xml" none; mkcfg "$R/vendor/etc/audio_effects_config.xml"; mkfactory "$R" /vendor/bin/hw/x ""
 refused "Android 14 vendor (V1) is refused" v1 "$R" "$T/d1.props" "Android 14 vendors"

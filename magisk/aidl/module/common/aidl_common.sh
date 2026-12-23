@@ -220,8 +220,9 @@ rv4a_factory_binaries() {
 
 # Every audio effects config name or path written in those binaries, one per
 # line, e.g. "audio_effects_config.xml" or "/vendor/etc/audio_effects_config.xml".
+# Takes one pid, or several when the factory could be any of them.
 rv4a_factory_config_strings() {
-  rv4a_factory_binaries "$1" | while read -r b; do
+  for p in $1; do rv4a_factory_binaries "$p"; done | sort -u | while read -r b; do
     [ -f "$RV4A_ROOT$b" ] || continue
     tr -c 'A-Za-z0-9_./-' '\n' < "$RV4A_ROOT$b" 2>/dev/null | grep -E 'audio_effects[A-Za-z0-9_]*\.xml$'
   done | sort -u
@@ -278,9 +279,10 @@ rv4a_config_names() {
   done
 }
 
+# The APEX argument of these is a list: the factory may be one of several
+# processes, and a config the factory ignores is harmless.
 rv4a_config_dirs() {
-  apex="$1"
-  [ -n "$apex" ] && echo "/apex/$apex/etc"
+  for apex in $1; do echo "/apex/$apex/etc"; done
   echo /odm/etc
   sku="$(rv4a_getprop ro.boot.product.vendor.sku)"
   [ -n "$sku" ] && echo "/vendor/etc/audio/sku_$sku"
@@ -302,10 +304,11 @@ rv4a_real_path() {
 # The one file AOSP's order says the factory reads, by its real path, as
 # rv4a_candidate_configs lists it. Empty when there is none.
 rv4a_primary_config() {
-  apex="$1"
-  if [ -n "$apex" ] && [ -f "$RV4A_ROOT/apex/$apex/etc/audio_effects_config.xml" ]; then
-    rv4a_real_path "/apex/$apex/etc/audio_effects_config.xml"; return
-  fi
+  for apex in $1; do
+    if [ -f "$RV4A_ROOT/apex/$apex/etc/audio_effects_config.xml" ]; then
+      rv4a_real_path "/apex/$apex/etc/audio_effects_config.xml"; return
+    fi
+  done
   sku="$(rv4a_getprop ro.boot.product.vendor.sku)"
   for d in /odm/etc ${sku:+/vendor/etc/audio/sku_$sku} /vendor/etc /system/etc; do
     if [ -r "$RV4A_ROOT$d/audio_effects_config.xml" ]; then

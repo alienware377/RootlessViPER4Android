@@ -79,22 +79,34 @@ case "$KIND" in
 esac
 
 FPID="$(rv4a_factory_pid)"
-FEXE=""; FAPEX=""; FNDK=""; KEEP_EXE=""
+FPIDS="$FPID"; FEXE=""; FAPEX=""; FNDK=""; KEEP_EXE=""
 if [ -n "$FPID" ]; then
   FEXE="$(rv4a_factory_exe "$FPID")"
-  FAPEX="$(rv4a_factory_apex "$FPID")"
-  FNDK="$(rv4a_factory_ndk_versions "$FPID")"
-  ui_print "- Effect factory: pid $FPID, $FEXE"
   # The boot scripts look for this exe first, so only a sure answer is kept.
   if rv4a_factory_certain; then
     KEEP_EXE="$FEXE"
+    FNDK="$(rv4a_factory_ndk_versions "$FPID")"
+    ui_print "- Effect factory: pid $FPID, $FEXE"
   else
-    ui_print "  dumpsys could not name it, and any of these could be it:"
+    # A guess must not pick the version or the configs: each candidate's
+    # APEX and config names are used, and an interface library only when
+    # they all have the same one loaded.
+    FPIDS="$(rv4a_factory_candidates | awk '{ print $1 }' | tr '\n' ' ')"
+    ui_print "- Effect factory: dumpsys could not name it, and any of these"
+    ui_print "  could be it:"
     rv4a_factory_candidates | while read -r p fx e; do
       ui_print "    pid $p, $e (effect libraries loaded: $fx)"
     done
     ui_print "  The boot scripts look for it again on every boot."
+    NDKS="$(for p in $FPIDS; do echo "=$(rv4a_factory_ndk_versions "$p")"; done | sort -u)"
+    if [ "$(echo "$NDKS" | grep -c .)" = 1 ]; then
+      FNDK="${NDKS#=}"
+    else
+      ui_print "  They have different interface libraries loaded, so those"
+      ui_print "  do not decide the version."
+    fi
   fi
+  FAPEX="$(for p in $FPIDS; do rv4a_factory_apex "$p"; done | sort -u | tr '\n' ' ')"
 else
   ui_print "- Could not find the effect factory's process"
 fi
@@ -145,7 +157,7 @@ fi
 ui_print "- No conflicting modules"
 
 # --- 4. the configs the factory reads --------------------------------------
-NAMES="$(rv4a_config_names "$FPID" | tr '\n' ' ')"
+NAMES="$(rv4a_config_names "$FPIDS" | tr '\n' ' ')"
 [ "$(rv4a_getprop vendor.audio.hal.stubmode)" = true ] &&
   ui_print "- The audio HAL is in stub mode; its stub config is included"
 PRIMARY="$(rv4a_primary_config "$FAPEX")"
@@ -162,7 +174,7 @@ if [ -f "$OLD_PROP" ] && [ "$(rv4a_prop create "$OLD_PROP")" = 1 ]; then
   fi
 fi
 if [ -z "$CANDIDATES" ]; then
-  BUILTIN="$(rv4a_builtin_config_path "$FPID")"
+  BUILTIN="$(rv4a_builtin_config_path "$FPIDS")"
   if [ -n "$BUILTIN" ] && [ ! -e "$BUILTIN" ]; then
     if [ -f "$RV4A_ROOT$RV4A_CREATE_FLAG" ]; then
       CREATE=1; CANDIDATES="$BUILTIN"; PRIMARY="$BUILTIN"
