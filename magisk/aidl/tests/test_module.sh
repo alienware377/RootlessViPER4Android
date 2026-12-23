@@ -421,7 +421,7 @@ svc_case() {  # svc_case <factory pids> <audioserver pids>: service check on a f
   [ -n "${NOBOOT:-}" ] || printf 'sys.boot_completed=1\n' >> "$T/s.props"
   ( export RV4A_ROOT="$R" RV4A_PROPS="$T/s.props" RV4A_PROC="$PR" RV4A_MONITOR_LIMIT=40 \
            SEQ_HOST="$T/seq_host" SEQ_AS="$T/seq_as" LOOKUPS="$T/lookups" NOTIFY="$T/notify" UMOUNT="$T/umount" KILLS="$T/kills" \
-           NO_FACTORY="${SVC_NO_FACTORY:-}" BINDER_V="${BINDER_V:-}"
+           NO_FACTORY="${SVC_NO_FACTORY:-}" BINDER_V="${BINDER_V:-}" TAP_LEFT="${TAP_LEFT:-}" TAP_MOD="$B"
     $SH -c ". '$MOD/common/aidl_common.sh'; . '$STUB'; rv4a_service_check '$B'" ) >/dev/null 2>&1
   for c in /vendor/etc/audio/sku_tuna/audio_effects_config.xml /vendor/etc/audio_effects_config.xml; do
     cp "$T/stock.$(basename "$(dirname "$c")")" "$R$c"
@@ -542,6 +542,33 @@ SEED="$S" BINDER_V=2 install_case reseed "$R" "$T/b.props"; rc=$?
 [ $rc = 0 ] && [ -d "$MP/configs" ] && [ ! -d "$MP/configs.off" ] && [ ! -f "$MP/.off_by_hand" ]
 ok "a reinstall over a switched-off install clears the off state" $?
 grep -q "second tap switches it" "$T/install-reseed.log"; ok "the installer explains the Action button" $?
+# A move that fails leaves it as it was, not half off.
+failmv() { echo "mv() { case \"\$*\" in *$1*) return 1 ;; esac; command mv \"\$@\"; }" >> "$B/common/aidl_common.sh"; }
+fresh; arm; failmv configs.off; act "$T/bc.props"
+[ -d "$CF" ] && [ ! -f "$B/.off_by_hand" ] && [ ! -s "$T/umount" ] && grep -q "Could not switch it off" "$T/action.log" &&
+  ! grep -qs "Action" "$B/status"
+ok "off fails: nothing changed, no marker left behind" $?
+fresh; arm; XC="$B/system/vendor/etc/audio_effects_config.xml"; mkdir -p "${XC%/*}"; cp "$CF/vendor/etc/audio_effects_config.xml" "$XC"
+failmv created_config.off; act "$T/bc.props"
+[ -d "$CF" ] && [ ! -d "$B/configs.off" ] && [ -f "$XC" ] && [ ! -f "$B/skip_mount" ] && [ ! -f "$B/.off_by_hand" ]
+ok "off half done: what moved is put back, no skip_mount" $?
+# Off with Action, then boots that do not complete: not counted.
+fresh; arm; act; touch "$B/.boot_incomplete"; echo 1 > "$B/.boot_strikes"; boot >/dev/null
+[ ! -f "$B/disable" ] && [ ! -d "$B/configs.disabled" ] && [ -d "$B/configs.off" ] && [ ! -f "$B/.boot_incomplete" ] &&
+  grep -q "Tap Action again" "$B/status"
+ok "while off: an unfinished boot is not a strike" $?
+echo "running, effect HAL V2, loaded by the effect factory" > "$B/status"; boot >/dev/null
+grep -q "Tap Action again" "$B/status" && grep -q "^description=.*Tap Action again" "$B/module.prop"
+ok "while off: each boot puts the Action status back" $?
+touch "$B/disable"; act
+[ -d "$CF" ] && grep -q "also switched off in the manager" "$T/action.log"; ok "on again while the manager has it off: it says so" $?
+rm -f "$B/disable"; act; act
+! grep -q "also switched off in the manager" "$T/action.log"; ok "on again without that: no such line" $?
+# Action tapped just before the health check after boot.
+echo 5 > "$T/tap"; TAP_LEFT="$T/tap" BINDER_V=2 svc_case "100" "200"
+[ -d "$B/configs.off" ] && grep -q "Tap Action again" "$B/status"; ok "Action during the watch: the health check does not report it running" $?
+echo 99 > "$T/tap"; TAP_LEFT="$T/tap" BINDER_V=2 svc_case "100" "200"
+grep -q "running" "$B/status"; ok "and without a tap the same watch reports it running" $?
 
 echo; echo "[8] scripts"
 for s in "$MOD"/*.sh "$MOD"/common/*.sh; do

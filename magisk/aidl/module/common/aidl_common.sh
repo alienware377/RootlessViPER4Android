@@ -639,29 +639,38 @@ rv4a_quarantine() {
 # them back. Safety stops (.rejected, .disabled) are never undone here.
 rv4a_off_by_hand() { [ -f "$1/.off_by_hand" ]; }
 
+RV4A_HAND_OFF_STATUS="switched off with the Action button. Tap Action again to switch it back on, then reboot."
+
 rv4a_hand_off() {
   : > "$1/.off_by_hand"
+  moved_cfg=no; moved_cc=no
   if [ -d "$1/configs" ]; then
     rm -rf "$1/configs.off"
-    mv -f "$1/configs" "$1/configs.off" && echo "set our config copies aside"
+    mv -f "$1/configs" "$1/configs.off" && moved_cfg=yes && echo "set our config copies aside"
   fi
   cc="$(rv4a_created_config "$1")"
-  if [ -f "$cc" ]; then
-    mv -f "$cc" "$1/created_config.off" && echo "set the created config aside"
+  if [ -f "$cc" ] && mv -f "$cc" "$1/created_config.off"; then
+    moved_cc=yes
+    echo "set the created config aside"
     # As in rv4a_quarantine. Only a skip_mount made here is taken away again.
     if [ ! -f "$1/skip_mount" ]; then
       touch "$1/skip_mount" && echo skip_mount > "$1/.off_by_hand"
     fi
   fi
+  if rv4a_active "$1"; then
+    # Half off is worse than on: put back whatever did move.
+    [ $moved_cfg = yes ] && mv "$1/configs.off" "$1/configs"
+    [ $moved_cc = yes ] && mv "$1/created_config.off" "$cc"
+    grep -q skip_mount "$1/.off_by_hand" 2>/dev/null && rm -f "$1/skip_mount"
+    rm -f "$1/.off_by_hand"
+    echo "could not move our config copies aside, so nothing was changed"
+    return 1
+  fi
   rv4a_unmount_configs "$1"
   # The watch in service.sh stops once nothing is active, so it would not
   # clear the boot marker any more.
   [ "$(rv4a_getprop sys.boot_completed)" = 1 ] && rm -f "$1/.boot_incomplete" "$1/.boot_strikes"
-  if rv4a_active "$1"; then
-    echo "could not move our config copies aside"
-    return 1
-  fi
-  rv4a_set_status "$1" "switched off with the Action button. Tap Action again to switch it back on, then reboot."
+  rv4a_set_status "$1" "$RV4A_HAND_OFF_STATUS"
 }
 
 # No drift checks here: other modules' mounts are visible this late, and the
@@ -732,6 +741,16 @@ rv4a_boot_check_body() {
       echo "restored the created config after a watchdog stop"
   fi
 
+  # Off with the Action button: the device runs stock, so a boot that does
+  # not complete is not ours to count. The status is set again because
+  # anything that ran before the tap took effect may have written over it.
+  if rv4a_off_by_hand "$MODDIR" && ! rv4a_active "$MODDIR"; then
+    rm -f "$MARK" "$STRIKES"
+    rv4a_set_status "$MODDIR" "$RV4A_HAND_OFF_STATUS"
+    echo "switched off with the Action button; the device runs stock. Tap Action again to switch it back on."
+    return 0
+  fi
+
   # 2. Two strikes, as in the legacy module: one unfinished boot can be a
   #    power cut or a long first boot after an update.
   if [ -f "$MARK" ]; then
@@ -757,11 +776,7 @@ rv4a_boot_check_body() {
   touch "$MARK" || echo "WARNING: could not write the boot marker; watchdog is off"
 
   if ! rv4a_active "$MODDIR"; then
-    if rv4a_off_by_hand "$MODDIR"; then
-      echo "switched off with the Action button; the device runs stock. Tap Action again to switch it back on."
-    else
-      echo "no config copy is active ($(cat "$MODDIR/status" 2>/dev/null)); the device runs stock"
-    fi
+    echo "no config copy is active ($(cat "$MODDIR/status" 2>/dev/null)); the device runs stock"
     return 0
   fi
 
@@ -976,6 +991,8 @@ rv4a_service_check() {
     #    version right and our config what the factory sees?
     if [ "$booted" = yes ] && [ "$checked" = no ] && [ $quiet -ge 15 ]; then
       checked=yes
+      # Action may have switched it off during the last sleep.
+      rv4a_active "$MODDIR" || break
       rv4a_health "$host" || return 0
       rm -f "$MODDIR/.boot_incomplete" "$MODDIR/.boot_strikes"
       rv4a_save_logcat "$MODDIR" "after boot" boot

@@ -35,6 +35,10 @@ elif rv4a_off_by_hand "$MODDIR"; then
   echo
   if rv4a_active "$MODDIR"; then
     echo "On again. Reboot to load it."
+    if [ -f "$MODDIR/disable" ]; then
+      echo "The module is also switched off in the manager. Switch it on"
+      echo "there before you reboot, or nothing loads."
+    fi
     echo "Tap Action again to switch it off."
   else
     echo "Could not switch it back on. Reinstall the module."

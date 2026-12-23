@@ -154,7 +154,8 @@ Boot safety (`post-fs-data.sh`, `service.sh`, `action.sh`):
 - `action.sh` (the manager's Action button) is an on/off switch. Off sets
   the copies aside in `configs.off` and unmounts them; a second tap puts
   them back for the next boot, whose boot check runs as usual. Reboot after
-  each. It never undoes a safety stop: copies set aside for safety need a
+  each. While it is off this way the device runs stock, so unfinished boots
+  are not counted against it. It never undoes a safety stop: copies set aside for safety need a
   reinstall, and a watchdog stop needs the module switched on again in the
   manager. The output starts and ends with the status.
 - The manager's module description shows the last decision.
