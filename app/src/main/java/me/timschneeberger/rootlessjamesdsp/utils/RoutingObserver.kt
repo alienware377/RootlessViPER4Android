@@ -44,14 +44,15 @@ class RoutingObserver(val context: Context) : MediaRouter.Callback(), KoinCompon
      */
     private fun MediaRouter.RouteInfo.findOutputDevice(): Device {
         val sinks = connectedSinks()
-        return chooseOutput(routeGroup(), sinks) { findMediaSink(sinks) }
-            ?.let { Device(it.productName, it.address, it.group) }
-            ?: Device("", "", DeviceGroup.OTHER)
+        val media by lazy { findMediaSink(sinks) }
+        val legacyId = legacyProfileId(routeGroup(::systemRouteNames), sinks) { media }
+        return chooseOutput(routeGroup(::builtInRouteNames), sinks) { media }
+            ?.let { Device(it.productName, it.address, it.group, legacyId) }
+            ?: Device("", "", DeviceGroup.OTHER, legacyId)
     }
 
-    private fun MediaRouter.RouteInfo.routeGroup(): DeviceGroup? =
-        routeGroup(name, router.defaultRoute == this, isBluetooth,
-            Build.VERSION.SDK_INT, ::builtInRouteNames)
+    private fun MediaRouter.RouteInfo.routeGroup(names: (String) -> List<CharSequence>): DeviceGroup? =
+        routeGroup(name, router.defaultRoute == this, isBluetooth, Build.VERSION.SDK_INT, names)
 
     private fun connectedSinks(): List<Sink> =
         context.getSystemService<AudioManager>()!!
@@ -87,6 +88,16 @@ class RoutingObserver(val context: Context) : MediaRouter.Callback(), KoinCompon
             runCatching { context.resources.getText(id) }.getOrNull(),
             runCatching { system.getText(id) }.getOrNull()
         )
+    }
+
+    /** Older versions only knew the system's text for the built-in routes */
+    @SuppressLint("DiscouragedApi")
+    private fun systemRouteNames(key: String): List<CharSequence> {
+        val system = Resources.getSystem()
+        val id = system.getIdentifier(key, "string", "android")
+        if (id == 0)
+            return emptyList()
+        return listOfNotNull(runCatching { system.getText(id) }.getOrNull())
     }
 
     override fun onSharedPreferenceChanged(sharedPreferences: SharedPreferences?, key: String?) {
@@ -229,6 +240,39 @@ class RoutingObserver(val context: Context) : MediaRouter.Callback(), KoinCompon
                 ?.let { m -> matches.find(m::isSame) ?: m }
                 ?: matches[0]
         }
+
+        /** The profile id an output of this kind is saved under */
+        fun profileId(group: DeviceGroup, address: String, productName: String): String =
+            if (group.usesSingleProfile())
+                group.name.lowercase()
+            else
+                "${group.name.lowercase()}_${(if (group == DeviceGroup.BLUETOOTH) address else productName).lowercase().sanitize()}"
+
+        private fun String.sanitize() = this.replace("[ \\;/:*?\"<>|&']".toRegex(), "_")
+
+        /** How older versions grouped an output: hearing aids and LE broadcast were "Unknown" */
+        internal fun legacyGroup(type: Int): DeviceGroup = when (type) {
+            AudioDeviceInfo.TYPE_HEARING_AID,
+            AudioDeviceInfo.TYPE_BLE_BROADCAST -> DeviceGroup.OTHER
+            else -> DeviceGroup.from(type)
+        }
+
+        /**
+         * The profile id older versions gave the same output, so settings saved
+         * there can follow it (see [ProfileCarryOver]). They took the first
+         * connected sink of the route's kind, a route of no known kind matched
+         * the first "Unknown" sink (the earpiece, on phones), and only then the
+         * media target. [routeGroup] has to be worked out from the system's
+         * route names alone, as they did.
+         */
+        fun legacyProfileId(routeGroup: DeviceGroup?, sinks: List<Sink>, mediaTarget: () -> Sink?): String {
+            val wanted = routeGroup ?: DeviceGroup.OTHER
+            sinks.find { legacyGroup(it.type) == wanted }
+                ?.let { return profileId(wanted, it.address, it.productName) }
+            mediaTarget()
+                ?.let { return profileId(legacyGroup(it.type), it.address, it.productName) }
+            return profileId(DeviceGroup.OTHER, "", "")
+        }
     }
 
     interface RoutingChangedCallback {
@@ -239,6 +283,8 @@ class RoutingObserver(val context: Context) : MediaRouter.Callback(), KoinCompon
         private val productName: String,
         private val address: String,
         val group: DeviceGroup,
+        /** The id older versions saved this output under, when known */
+        val legacyId: String? = null,
     ) {
         init {
             // Log unexpected events
@@ -248,10 +294,7 @@ class RoutingObserver(val context: Context) : MediaRouter.Callback(), KoinCompon
         }
 
         val id: String
-            get() = if(group.usesSingleProfile())
-                group.name.lowercase()
-            else
-                "${group.name.lowercase()}_${(if(group == DeviceGroup.BLUETOOTH) address else productName).lowercase().sanitize()}"
+            get() = profileId(group, address, productName)
         val name: String
             // If single profile, only use generic name
             get() = if(group.usesSingleProfile())
@@ -283,7 +326,6 @@ class RoutingObserver(val context: Context) : MediaRouter.Callback(), KoinCompon
             // Special case: you can connect two phones of the same model name via bluetooth
             return (productName != Build.MODEL || group == DeviceGroup.BLUETOOTH) && productName.isNotEmpty()
         }
-        private fun String.sanitize() = this.replace("[ \\;/:*?\"<>|&']".toRegex(),"_")
     }
 
     /** A connected output, as far as choosing between them needs */

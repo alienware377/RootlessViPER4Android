@@ -81,10 +81,11 @@ class ProfileManager : BroadcastReceiver(), RoutingObserver.RoutingChangedCallba
     }
 
     fun rotate(newDevice: RoutingObserver.Device) {
-        rotate(Profile.from(newDevice))
+        rotate(Profile.from(newDevice), newDevice.legacyId)
     }
 
-    fun rotate(newProfile: Profile) {
+    /** [legacyId] is the id older versions saved this output under, if known */
+    fun rotate(newProfile: Profile, legacyId: String? = null) {
         synchronized(lock) {
             Timber.d("Rotating profile from '${activeProfile?.id}' to '${newProfile.id}'")
             if(newProfile.id == activeProfile?.id) {
@@ -92,7 +93,9 @@ class ProfileManager : BroadcastReceiver(), RoutingObserver.RoutingChangedCallba
                 return
             }
 
+            // Stored first, so an old profile that is playing now is carried as it sounds
             storeClearCurrent()
+            carryOver(newProfile, legacyId)
             activeProfile = newProfile.also(::load)
         }
         // Only on a real change of output, and after that output's settings
@@ -278,6 +281,48 @@ class ProfileManager : BroadcastReceiver(), RoutingObserver.RoutingChangedCallba
         loadedFromLink.takeIf { profile.id == activeProfile?.id },
         ProfilePresets.resolve(profile.id)
     )
+
+    /** Anything saved for this output: settings, a processing choice or a linked preset */
+    private fun hasData(id: String): Boolean {
+        val dir = getProfileDirectory(id)
+        return File(dir, FILE_PROFILE).isFile || File(dir, FILE_PROFILE_PRESET).isFile ||
+            !ProfilePower.isOn(id) || ProfilePresets.resolve(id) != PresetLinks.Resolved.Own
+    }
+
+    /**
+     * Give an output what older versions saved for it under another id. See
+     * [ProfileCarryOver]; the old profile is copied, never moved.
+     */
+    private fun carryOver(profile: Profile, legacyId: String?) {
+        val doneFile = File(getProfileDirectory(null), ProfileCarryOver.FILE_DONE)
+        val done = ProfileCarryOver.decodeDone(runCatching { doneFile.readText() }.getOrNull())
+        val step = ProfileCarryOver.decide(
+            profile.id, legacyId, done,
+            newHasData = hasData(profile.id),
+            legacyHasData = legacyId != null && hasData(legacyId)
+        )
+        try {
+            when (step) {
+                ProfileCarryOver.Step.None -> return
+                ProfileCarryOver.Step.MarkDone -> {}
+                is ProfileCarryOver.Step.Copy -> {
+                    Timber.i("Carrying '${step.from}' over to '${profile.id}'")
+                    val srcPreset = File(getProfileDirectory(step.from), FILE_PROFILE_PRESET)
+                    val destDir = getProfileDirectory(profile.id).apply { mkdirs() }
+                    if (srcPreset.isFile)
+                        srcPreset.copyTo(File(destDir, FILE_PROFILE_PRESET), true)
+                    profile.save(File(destDir, FILE_PROFILE))
+                    ProfilePower.copyChoice(step.from, profile.id)
+                    ProfilePresets.copyLink(step.from, listOf(profile.id))
+                }
+            }
+            doneFile.parentFile?.mkdirs()
+            doneFile.writeText(ProfileCarryOver.encodeDone(done + profile.id))
+        } catch (ex: Exception) {
+            // The output then starts blank, as it would have without this
+            Timber.e(ex, "Could not carry '$legacyId' over to '${profile.id}'")
+        }
+    }
 
     private fun store(profile: Profile) {
         Timber.d("Storing current to profile: ${profile.id}")
