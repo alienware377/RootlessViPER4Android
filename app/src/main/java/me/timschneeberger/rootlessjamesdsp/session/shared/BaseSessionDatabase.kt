@@ -4,6 +4,7 @@ import android.content.Context
 import android.os.Process.myUid
 import me.timschneeberger.rootlessjamesdsp.model.AudioSessionDumpEntry
 import me.timschneeberger.rootlessjamesdsp.model.IEffectSession
+import me.timschneeberger.rootlessjamesdsp.session.dump.SessionlessPlayers
 import me.timschneeberger.rootlessjamesdsp.session.dump.data.ISessionInfoDump
 import timber.log.Timber
 
@@ -23,6 +24,19 @@ abstract class BaseSessionDatabase(protected val context: Context) {
     protected abstract fun createSession(id: Int, uid: Int, packageName: String): IEffectSession?
     protected abstract fun onSessionRemoved(item: IEffectSession)
 
+    /**
+     * Whether a player with no session of its own, kept under a placeholder key (see
+     * [SessionlessPlayers]), is tracked. Such an entry has nothing to attach an effect to.
+     */
+    protected open fun shouldAcceptSessionlessPlayer(key: Int, session: AudioSessionDumpEntry) = false
+
+    /** Called with each dump before its sessions are compared with the tracked ones. */
+    protected open fun onDump(dump: ISessionInfoDump) {}
+
+    // The uid lookups go through these so the bookkeeping can run without a device.
+    internal var nameForUid: (Int) -> String? = { context.packageManager.getNameForUid(it) }
+    internal var ownUid: () -> Int = { myUid() }
+
     fun destroy()
     {
         isDisposing = true
@@ -41,6 +55,8 @@ abstract class BaseSessionDatabase(protected val context: Context) {
             return
         }
 
+        onDump(dump)
+
         val removedSessions = sessionList.filter {
             !dump.sessions.contains(it.key)
         }
@@ -52,13 +68,20 @@ abstract class BaseSessionDatabase(protected val context: Context) {
         addedSessions.forEach next@ {
             val sid = it.key
             val data = it.value
-            val name = context.packageManager.getNameForUid(it.value.uid)
-            if (data.uid == myUid() || excludedPackages.contains(name)) {
+            val name = nameForUid(it.value.uid)
+            if (data.uid == ownUid() || excludedPackages.contains(name)) {
                 Timber.d("Skipped session $sid due to package name $name ($data)")
                 return@next
             }
-            if (sid == 0) {
-                Timber.w("Session 0 skipped ($data)")
+            if (SessionlessPlayers.isPlaceholder(sid)) {
+                // Refused ones come back on every poll, so this stays out of the warnings.
+                if (!shouldAcceptSessionlessPlayer(sid, data)) {
+                    Timber.d("Placeholder $sid skipped ($data)")
+                    return@next
+                }
+            }
+            else if (sid <= 0) {
+                Timber.w("Session $sid skipped ($data)")
                 return@next
             }
 

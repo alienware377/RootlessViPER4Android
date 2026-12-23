@@ -12,6 +12,11 @@ class MutedAudioEffectFactory {
     var sessionLossListener: ((sid: Int, packageName: String) -> Unit)? = null
 
     fun make(sid: Int, packageName: String): AudioEffect? {
+        // -1 and 0 are the output stage and the output mix: an effect there would act on every app.
+        if(sid <= 0) {
+            Timber.e("make: refused session $sid ($packageName)")
+            return null
+        }
         if(!isDeviceCompatible())
             return null
 
