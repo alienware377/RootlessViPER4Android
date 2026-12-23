@@ -38,6 +38,7 @@ import me.timschneeberger.rootlessjamesdsp.recording.RecordingState
 import me.timschneeberger.rootlessjamesdsp.recording.RootCaptureFilter
 import me.timschneeberger.rootlessjamesdsp.recording.RootCaptureRate
 import me.timschneeberger.rootlessjamesdsp.recording.SilentCaptureWatch
+import me.timschneeberger.rootlessjamesdsp.recording.StopReason
 import me.timschneeberger.rootlessjamesdsp.utils.extensions.CompatExtensions.getParcelableAs
 import me.timschneeberger.rootlessjamesdsp.utils.Constants
 import me.timschneeberger.rootlessjamesdsp.utils.extensions.ContextExtensions.registerLocalReceiver
@@ -80,6 +81,8 @@ class RootRecordingService : Service() {
     private var recording: ProcessedRecording? = null
 
     @Volatile private var stopRequested = false
+    /** The system ended the screen capture, so the file says that rather than a plain stop. */
+    @Volatile private var captureEnded = false
     private val ended = AtomicBoolean(false)
 
     private val powerListener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
@@ -105,8 +108,12 @@ class RootRecordingService : Service() {
 
     private val projectionCallback = object : MediaProjection.Callback() {
         override fun onStop() {
-            // Revoked from the system's own indicator, or the system took it back
+            // Revoked from the system's own indicator, or the system took it back,
+            // for example because another app started recording the screen
             Timber.i("Capture permission ended while recording")
+            captureEnded = true
+            // The file is finished and kept now; the stop at the end of the capture then has nothing to do
+            recording?.stop(StopReason.CAPTURE_ENDED)
             endSession()
         }
     }
@@ -239,6 +246,8 @@ class RootRecordingService : Service() {
         val rate = RootCaptureRate.pick(audioManager.getProperty(AudioManager.PROPERTY_OUTPUT_SAMPLE_RATE)?.toIntOrNull())
         var mine: JamesDspLocalEngine? = null
         var source: AudioRecord? = null
+        var capturing = false
+        var lost = false
         try {
             try { Process.setThreadPriority(Process.THREAD_PRIORITY_AUDIO) }
             catch (ex: Exception) { Timber.w(ex, "Could not raise the capture thread priority") }
@@ -268,12 +277,18 @@ class RootRecordingService : Service() {
             file.onPipelineStarting(rate)
             file.start()
             if (!awaitFile()) return
+            capturing = true
             source.startRecording()
 
-            runCapture(file, mine, source, float, rate)
+            lost = !runCapture(file, mine, source, float, rate)
         }
         catch (ex: Exception) {
             if (stopRequested) Timber.d(ex, "Capture ended by the stop")
+            else if (capturing) {
+                // A rebuild that failed mid recording: the file has sound, so it is kept and says why it ended
+                Timber.e(ex, "Capture failed while recording")
+                lost = true
+            }
             else {
                 Timber.e(ex, "Capture failed")
                 main.post { toast(getString(R.string.record_failed_start)) }
@@ -287,8 +302,20 @@ class RootRecordingService : Service() {
             try { last?.release() } catch (_: Exception) {}
             engine = null
             try { mine?.close() } catch (ex: Throwable) { Timber.w(ex, "Could not close the engine") }
-            // The file is closed with the recording; the capture is over either way
-            main.post { file.stop(); leave() }
+            // The file is closed with the recording; the capture is over either way.
+            // A capture that broke down may be the projection ending, and that
+            // callback can come a moment after the reads started failing.
+            val ended = lost
+            main.post {
+                file.stop(
+                    when {
+                        captureEnded -> StopReason.CAPTURE_ENDED
+                        ended -> StopReason.CAPTURE_LOST
+                        else -> StopReason.USER
+                    }
+                )
+                leave()
+            }
         }
     }
 
@@ -311,10 +338,11 @@ class RootRecordingService : Service() {
         while (!e.syncIdle && !stopRequested && System.nanoTime() < until) Thread.sleep(10)
     }
 
+    /** False when the capture stopped delivering sound, true when it ended because a stop was asked for. */
     private fun runCapture(
         file: ProcessedRecording, mine: JamesDspLocalEngine, source: AudioRecord,
         float: Boolean, rate: Int,
-    ) {
+    ): Boolean {
         val block = BLOCK_FRAMES * 2
         val inFloat = if (float) FloatArray(block) else FloatArray(0)
         val outFloat = if (float) FloatArray(block) else FloatArray(0)
@@ -358,12 +386,13 @@ class RootRecordingService : Service() {
                     current.startRecording()
                 }
                 CaptureReadGuard.Verdict.GiveUp -> {
+                    // The stop of the file says so, in one message with the save
                     Timber.e("The capture stopped delivering sound")
-                    main.post { toast(getString(R.string.record_root_capture_lost)) }
-                    return
+                    return false
                 }
             }
         }
+        return true
     }
 
     /** Whether any app is playing sound the capture could take, to tell a silent app from a paused one. */

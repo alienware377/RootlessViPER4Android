@@ -231,6 +231,130 @@ modules_with_file() {
 }
 
 # ---------------------------------------------------------------------------
+# Whose file is in place now
+#
+# The config read at install has to be the device's own (or our earlier
+# copy). Another audio mod's copy, still mounted, would be built on and its
+# size recorded, and on the next boot, with that mod gone, the boot check
+# finds the real file different and stops our mount. A module's files stay
+# mounted until the reboot after it is disabled or marked for removal, so
+# its flags alone do not say whether its copy is the one in place.
+# ---------------------------------------------------------------------------
+
+# init's mount table, which is what the audio HAL sees.
+mountinfo_file() {
+  for f in "$RV4A_ROOT/proc/1/mountinfo" "$RV4A_ROOT/proc/self/mountinfo"; do
+    if [ -r "$f" ]; then echo "$f"; return 0; fi
+  done
+  return 1
+}
+
+# The module a path is mounted from, when the mount on top (the last one
+# listed for it) comes from a module folder. Magisk binds each file it
+# replaces straight from the module, so this holds for a module disabled
+# since the boot too. Prints nothing for any other mount, or none.
+mounted_module() {
+  mi="$(mountinfo_file)" || return 0
+  awk -v p="$1" '
+    $5 == p { r = $4 }
+    END {
+      k = index(r, "/modules/"); if (!k) exit
+      id = substr(r, k + 9); sub(/\/.*/, "", id)
+      if (id != "") print id
+    }' "$mi"
+}
+
+# Whether a module's files are mounted in this boot: as the source of a bind
+# (Magisk), or as a layer of an overlay (KernelSU, APatch). Prints yes or no,
+# or nothing when the mount table shows no module folder at all and so
+# cannot tell either way.
+mounted_this_boot() {
+  mi="$(mountinfo_file)" || return 0
+  awk -v id="$1" '
+    # The folder itself, not one whose name merely starts the same way.
+    function has(s, name,   k, c) {
+      while ((k = index(s, name)) > 0) {
+        c = substr(s, k + length(name), 1)
+        if (c == "" || c == "/" || c == ":" || c == ",") return 1
+        s = substr(s, k + 1)
+      }
+      return 0
+    }
+    {
+      opts = ""
+      for (i = 7; i < NF; i++) if ($i == "-") { if ($(i + 1) == "overlay") opts = $(i + 3); break }
+      if (index($4, "/modules/") || index(opts, "/modules/")) seen = 1
+      if (has($4, "/modules/" id) || has(opts, "/modules/" id)) { found = 1; exit }
+    }
+    END { if (found) print "yes"; else if (seen) print "no" }' "$mi"
+}
+
+# When the phone booted, and when a module was last switched off, in seconds
+# since the epoch. Empty when they cannot be read.
+boot_time() { awk '$1 == "btime" { print $2; exit }' "$RV4A_ROOT/proc/stat" 2>/dev/null; }
+flag_time() {
+  t=""
+  for f in "$1/disable" "$1/remove"; do
+    [ -e "$f" ] || continue
+    s="$(stat -c %Y "$f" 2>/dev/null)"
+    case "$s" in ''|*[!0-9]*) continue ;; esac
+    { [ -z "$t" ] || [ "$s" -gt "$t" ]; } && t="$s"
+  done
+  echo "$t"
+}
+
+# Refuses when a file in $CONFIGS is still another module's copy. The mount
+# table answers first. Where it does not (an overlay does not say which
+# layer a file comes from), a module whose copy is byte for byte the file in
+# place counts while it is enabled, or while it is still mounted although
+# switched off. Where even that cannot be told, the switch-off flag is
+# compared with the boot time, and failing that there is only a warning.
+check_live_owner() {
+  for lo_cfg in $CONFIGS; do
+    lo_owner="$(mounted_module "$lo_cfg")"
+    [ "$lo_owner" = rv4a_engine ] && continue
+    lo_unsure=""
+    if [ -z "$lo_owner" ]; then
+      for lo_d in "$RV4A_ROOT"/data/adb/modules/*/; do
+        lo_d="${lo_d%/}"; lo_id="${lo_d##*/}"
+        [ "$lo_id" = rv4a_engine ] && continue
+        lo_same=""
+        for lo_c in "$lo_d/system$lo_cfg" "$lo_d$lo_cfg"; do
+          if [ -f "$lo_c" ] && cmp -s "$lo_c" "$RV4A_ROOT$lo_cfg"; then lo_same=1; break; fi
+        done
+        [ -n "$lo_same" ] || continue
+        if [ ! -f "$lo_d/disable" ] && [ ! -f "$lo_d/remove" ]; then lo_owner="$lo_id"; break; fi
+        case "$(mounted_this_boot "$lo_id")" in
+          yes) lo_owner="$lo_id"; break ;;
+          no) continue ;;
+        esac
+        lo_bt="$(boot_time)"; lo_ft="$(flag_time "$lo_d")"
+        if [ -n "$lo_bt" ] && [ -n "$lo_ft" ]; then
+          if [ "$lo_ft" -gt "$lo_bt" ]; then lo_owner="$lo_id"; break; fi
+        else
+          lo_unsure="$lo_unsure $lo_id"
+        fi
+      done
+    fi
+    if [ -n "$lo_owner" ]; then
+      say " "
+      say "! $lo_cfg is still $lo_owner's copy."
+      say "  It stays in place until a reboot, even once that module"
+      say "  is disabled. Disable or remove $lo_owner, reboot, then"
+      say "  install this again. To keep both mods, install AML first."
+      return 1
+    fi
+    for lo_id in $lo_unsure; do
+      say "! $lo_cfg is the same as the copy in $lo_id, which is"
+      say "  switched off, but not since when. If that was after the"
+      say "  last reboot, its copy is still in place: reboot and install"
+      say "  this again, or the engine will not load."
+    done
+  done
+  return 0
+}
+
+# ---------------------------------------------------------------------------
 # Patching
 # ---------------------------------------------------------------------------
 

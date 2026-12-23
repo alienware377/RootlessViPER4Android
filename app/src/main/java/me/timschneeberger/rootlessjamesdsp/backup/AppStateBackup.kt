@@ -33,7 +33,7 @@ object AppStateBackup {
      * update checks, measured speeds and the backup folder (a folder grant
      * only this install holds).
      */
-    private val localKeys = intArrayOf(
+    internal val localKeys = intArrayOf(
         R.string.key_first_boot,
         R.string.key_snooze_translation_notice,
         R.string.key_assets_installed_version,

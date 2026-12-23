@@ -2,6 +2,7 @@ package me.timschneeberger.rootlessjamesdsp.interop
 
 import androidx.preference.PreferenceFragmentCompat
 import me.timschneeberger.rootlessjamesdsp.R
+import me.timschneeberger.rootlessjamesdsp.interop.JamesDspRemoteEngine.PluginState
 import me.timschneeberger.rootlessjamesdsp.utils.Constants
 import me.timschneeberger.rootlessjamesdsp.utils.isRoot
 
@@ -23,21 +24,39 @@ object OutdatedEngineCardUi {
         Constants.PREF_LOUDNESS to 8,
         Constants.PREF_SMOOTH_VOLUME to 8,
         Constants.PREF_SUBHARMONIC to 8,
+        Constants.PREF_LIVEPROG2 to EngineName.LIVEPROG_SLOTS_VERSION,
+        Constants.PREF_LIVEPROG3 to EngineName.LIVEPROG_SLOTS_VERSION,
+        Constants.PREF_LIVEPROG4 to EngineName.LIVEPROG_SLOTS_VERSION,
     )
 
-    fun apply(fragment: PreferenceFragmentCompat, namespace: String?) {
-        if (!isRoot()) return
-        val needs = needsModuleVersion[namespace] ?: return
-        if (JamesDspRemoteEngine.isPluginInstalled() != JamesDspRemoteEngine.PluginState.Outdated) return
-        if (JamesDspRemoteEngine.installedEngineVersion() >= needs) return
-        val ctx = fragment.context ?: return
-        val screen = fragment.preferenceScreen ?: return
-        if (screen.preferenceCount == 0) return
+    /**
+     * Whether the card for [namespace] does nothing on the installed module.
+     *
+     * Only this fork's engine is judged by its number. A module can be new
+     * enough to count as available and still be older than a card: one at
+     * version 9 runs everything but Liveprog cards 2 to 4, so the state alone
+     * is not enough. Other engines get their own notice elsewhere.
+     */
+    fun isTooOld(namespace: String?, state: PluginState, installedVersion: Int): Boolean {
+        val needs = needsModuleVersion[namespace] ?: return false
+        return state.usable && installedVersion < needs
+    }
+
+    /** Greys the card out when the module is too old for it; returns whether it did. */
+    fun apply(fragment: PreferenceFragmentCompat, namespace: String?): Boolean {
+        if (!isRoot()) return false
+        if (namespace !in needsModuleVersion) return false
+        if (!isTooOld(namespace, JamesDspRemoteEngine.isPluginInstalled(),
+                JamesDspRemoteEngine.installedEngineVersion())) return false
+        val ctx = fragment.context ?: return false
+        val screen = fragment.preferenceScreen ?: return false
+        if (screen.preferenceCount == 0) return false
         // Disabling the header disables its rows with it, and its switch.
         val header = screen.getPreference(0)
         header.isEnabled = false
         header.summaryProvider = null
         header.summary = ctx.getString(R.string.outdated_engine_card)
         for (i in 1 until screen.preferenceCount) screen.getPreference(i).isEnabled = false
+        return true
     }
 }

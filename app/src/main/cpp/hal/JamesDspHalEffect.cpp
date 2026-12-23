@@ -72,8 +72,11 @@ static effect_descriptor_t rv4a_descriptor =
        the app can tell the user to flash the new one. The AIDL plugin
        (magisk/aidl) reads this same name and adds " AIDL" to it.
        v5: the spectral shaper and the binaural upmix.
-       v9: text payloads in slices of any length (id 12003). */
-    "RootfulViPER4Android engine v9",
+       v9: text payloads in slices of any length (id 12003).
+       v10: Liveprog slots 2 to 4 (commits 10012-10014, enables 1214-1216,
+       hashes 25005-25007 / 30005-30007) and the parser's result for each
+       slot (30010-30013). */
+    "RootfulViPER4Android engine v10",
     "alienware377"
 };
 
@@ -90,8 +93,10 @@ struct rv4a_context
 
     /* The app writes a checksum of each large payload it pushes (DDC,
        convolver, GraphicEQ, liveprog) and reads it back before deciding to
-       push again. Storing them here is what makes that skip work. */
-    int32_t hashSlot[5];
+       push again. Storing them here is what makes that skip work.
+       0-4: GraphicEQ, DDC, Liveprog, convolver, head set; 5-7: Liveprog
+       slots 2 to 4. */
+    int32_t hashSlot[8];
     uint32_t paramCommits;
 
     /* Payloads too big for one call arrive as a geometry header, then a run of
@@ -121,6 +126,17 @@ struct rv4a_context
        older set is still loaded, but the hash that follows a refused set must
        not be kept, or the app would never send a corrected one. */
     bool hrirLastOk;
+
+    /* Liveprog, one entry per slot (0 is the first card, 1-3 the chained
+       ones). haveLiveprogSlot gates the enable of slots 1-3 as haveLiveprog
+       does for slot 0. liveprogLastOk says whether the last script committed
+       to the slot compiled, which is what its hash may be kept for; a script
+       that never arrived counts as not compiled. lastLiveprogRc is what the
+       parser returned for it (1 compiled; 0, -1, -2, -3 its error codes), so
+       the app can say why a script was refused. */
+    bool haveLiveprogSlot[3];
+    bool liveprogLastOk[4];
+    int32_t lastLiveprogRc[4];
 
     /* Only used when the server asks us to add to its buffer rather than
        overwrite it. Per context, never shared: a buffer shared between effects
@@ -228,6 +244,11 @@ static int32_t rv4a_process(effect_handle_t self, audio_buffer_t *in, audio_buff
              accumulate ? "accumulate" : "write");
     return 0;
 }
+
+/* What 30010-30013 report for a slot whose last commit found no script (its
+   header was refused). Outside the parser's own codes, so the app does not
+   take it for a syntax error. */
+#define RV4A_LIVEPROG_NOT_RECEIVED (-100)
 
 /*
  * The parts of a large payload, and the commit that installs it.
@@ -454,9 +475,51 @@ static bool handleBufferedPayload(rv4a_context *c, int32_t id,
         }
         return true;
 
+    case 10012:     /* engine v10: commit a script to Liveprog slot 2 */
+    case 10013:     /* slot 3 */
+    case 10014:     /* slot 4 */
+    {
+        const int slot = id - 10011;
+        if (c->stringBuf)
+        {
+            c->stringBuf[c->stringCapacity] = '\0';
+            const int rc = LiveProgStringParserSlot(&c->dsp, slot, c->stringBuf);
+            c->haveLiveprogSlot[slot - 1] = rc > 0;
+            c->liveprogLastOk[slot] = rc > 0;
+            c->lastLiveprogRc[slot] = rc;
+            if (rc <= 0)
+            {
+                /* With no @init or no @sample (0, -2) the parser returns
+                   before touching the slot, so the previous script would go
+                   on running under the refused one's name. Rootless switches
+                   the slot off before parsing; do the same here. */
+                LiveProgDisableSlot(&c->dsp, slot);
+                LOGE("liveprog slot %d rejected the script (%d)", slot + 1, rc);
+            }
+            free(c->stringBuf);
+            c->stringBuf = nullptr;
+            c->stringCapacity = 0;
+        }
+        else
+        {
+            /* The header was refused or nothing could be allocated, so no
+               script came. Whatever the slot ran before keeps running, but
+               the hash that follows must not say this one did. */
+            c->liveprogLastOk[slot] = false;
+            c->lastLiveprogRc[slot] = RV4A_LIVEPROG_NOT_RECEIVED;
+        }
+        c->stringFilled = 0;
+        return true;
+    }
+
     case 10006:     /* commit: GraphicEQ / AutoEq curve */
     case 10009:     /* commit: DDC */
     case 10010:     /* commit: liveprog script */
+        if (!c->stringBuf && id == 10010)
+        {
+            c->liveprogLastOk[0] = false;
+            c->lastLiveprogRc[0] = RV4A_LIVEPROG_NOT_RECEIVED;
+        }
         if (c->stringBuf)
         {
             c->stringBuf[c->stringCapacity] = '\0';
@@ -482,7 +545,15 @@ static bool handleBufferedPayload(rv4a_context *c, int32_t id,
                    positive result is a usable script. */
                 const int rc = LiveProgStringParser(&c->dsp, c->stringBuf);
                 c->haveLiveprog = rc > 0;
-                if (rc <= 0) LOGE("liveprog rejected the script (%d)", rc);
+                c->liveprogLastOk[0] = rc > 0;
+                c->lastLiveprogRc[0] = rc;
+                if (rc <= 0)
+                {
+                    /* As for cards 2 to 4: a refused script must not leave
+                       the previous one running. */
+                    LiveProgDisable(&c->dsp);
+                    LOGE("liveprog rejected the script (%d)", rc);
+                }
             }
             free(c->stringBuf);
             c->stringBuf = nullptr;
@@ -682,6 +753,7 @@ static int32_t rv4a_command(effect_handle_t self, uint32_t cmdCode, uint32_t cmd
            run before - or without - the payload ever arriving. */
         if ((id == 1205 && !c->haveIr) || (id == 1210 && !c->haveGraphicEq) ||
             (id == 1212 && !c->haveDdc) || (id == 1213 && !c->haveLiveprog) ||
+            (id >= 1214 && id <= 1216 && !c->haveLiveprogSlot[id - 1214]) ||
             (id == 26124 && !c->haveHrir))
         {
             if (on)
@@ -697,13 +769,15 @@ static int32_t rv4a_command(effect_handle_t self, uint32_t cmdCode, uint32_t cmd
            writes one after pushing a payload and reads it back next time to
            decide whether the push can be skipped. Storing them here rather
            than passing them to the engine keeps that round trip honest. */
-        if (id >= 25000 && id <= 25004)
+        if (id >= 25000 && id <= 25007)
         {
             /* Kept only when the payload it describes actually loaded. The
                app sends the hash straight after the payload whether or not it
                took, and next time skips the payload when the hash matches, so
                keeping it for a rejected payload meant never trying again. */
-            const bool loaded[5] = { c->haveGraphicEq, c->haveDdc, c->haveLiveprog, c->haveIr, c->hrirLastOk };
+            const bool loaded[8] = { c->haveGraphicEq, c->haveDdc, c->liveprogLastOk[0], c->haveIr,
+                                     c->hrirLastOk, c->liveprogLastOk[1], c->liveprogLastOk[2],
+                                     c->liveprogLastOk[3] };
             if (p->vsize >= sizeof(int32_t))
                 c->hashSlot[id - 25000] = loaded[id - 25000] ? *(const int32_t *)val : 0;
             if (pReplyData && replySize && *replySize == sizeof(int))
@@ -767,7 +841,16 @@ static int32_t rv4a_command(effect_handle_t self, uint32_t cmdCode, uint32_t cmd
         case 30001:
         case 30002:
         case 30003:
-        case 30004: data = c->hashSlot[cmd - 30000]; break;
+        case 30004:
+        case 30005:
+        case 30006:
+        case 30007: data = c->hashSlot[cmd - 30000]; break;
+        /* engine v10: what the parser said about the last script committed
+           to each Liveprog slot. */
+        case 30010:
+        case 30011:
+        case 30012:
+        case 30013: data = c->lastLiveprogRc[cmd - 30010]; break;
         default:
             LOGD("GET_PARAM %d not handled", cmd);
             return -EINVAL;
@@ -831,6 +914,8 @@ HAL_EXPORT int32_t EffectCreate(const effect_uuid_t *uuid, int32_t sessionId, in
     c->active = false;
     c->configured = false;
     c->outAccessMode = EFFECT_BUFFER_ACCESS_WRITE;
+    /* Nothing committed yet: not an error code. */
+    for (int i = 0; i < 4; i++) c->lastLiveprogRc[i] = 1;
 
     /* Shared tables, allocated once for the process rather than per effect.
        A plain bool was only safe because the legacy factory happens to

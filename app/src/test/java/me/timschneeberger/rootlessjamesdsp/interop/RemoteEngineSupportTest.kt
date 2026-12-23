@@ -185,3 +185,38 @@ class RemoteEngineSupportTest {
         }
     }
 }
+
+class LiveprogResultFilterTest {
+    @Test
+    fun `a refused script is reported once, however many sessions refuse it`() {
+        val f = LiveprogResultFilter()
+        assertTrue(f.shouldReportRefusal(1, 42))
+        repeat(5) { assertFalse(f.shouldReportRefusal(1, 42)) }
+    }
+
+    @Test
+    fun `a different script on the card, or another card, is new`() {
+        val f = LiveprogResultFilter()
+        assertTrue(f.shouldReportRefusal(0, 42))
+        assertTrue(f.shouldReportRefusal(2, 42))
+        assertTrue(f.shouldReportRefusal(0, 43))
+        // Back to the first one: the card has shown another error since.
+        assertTrue(f.shouldReportRefusal(0, 42))
+    }
+
+    @Test
+    fun `a compile after a refusal is news once, and lets the refusal show again`() {
+        val f = LiveprogResultFilter()
+        assertFalse(f.compiled(1))
+        assertTrue(f.shouldReportRefusal(1, 42))
+        assertTrue(f.compiled(1))
+        assertFalse(f.compiled(1))
+        assertTrue(f.shouldReportRefusal(1, 42))
+    }
+
+    @Test
+    fun `only the parser's own codes are errors to show`() {
+        for (rc in listOf(0, -1, -2, -3)) assertTrue(LiveprogResultFilter.isParseError(rc))
+        for (rc in listOf(1, 2, -4, -100)) assertFalse(LiveprogResultFilter.isParseError(rc))
+    }
+}

@@ -45,6 +45,13 @@
 
     </PreferenceCategory>
     <Preference
+        app:key="app_language_open"
+        app:title="@string/appearance_app_language"
+        app:summary="@string/appearance_app_language_summary"
+        app:icon="@drawable/ic_twotone_translate_24dp"
+        app:isPreferenceVisible="false"
+        app:iconSpaceReserved="false" />
+    <Preference
         app:key="theme_builder_open"
         app:title="@string/theme_builder"
         app:summary="@string/theme_builder_summary"

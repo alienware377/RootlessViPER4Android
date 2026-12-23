@@ -6,6 +6,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.SharedPreferences
+import android.content.res.Configuration
 import android.os.Build
 import android.os.StrictMode
 import androidx.appcompat.app.AppCompatDelegate
@@ -182,6 +183,7 @@ open class MainApplication : Application(), SharedPreferences.OnSharedPreference
         }
 
         Notifications.createChannels(this)
+        channelLocales = resources.configuration.locales.toLanguageTags()
 
         val appModule = module {
             single { RoutingObserver(androidContext()) }
@@ -279,6 +281,19 @@ open class MainApplication : Application(), SharedPreferences.OnSharedPreference
         prefs.unregisterOnSharedPreferenceChangeListener(this)
         unregisterReceiver(receiver)
         super.onTerminate()
+    }
+
+    // The system keeps the channel names it was given, so they stay in the old
+    // language until the channels are created again.
+    private var channelLocales: String? = null
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        val locales = newConfig.locales.toLanguageTags()
+        if (channelLocales != null && locales != channelLocales) {
+            channelLocales = locales
+            Notifications.createChannels(this)
+        }
     }
 
     override fun onLowMemory() {

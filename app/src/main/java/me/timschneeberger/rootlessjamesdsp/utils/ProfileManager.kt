@@ -27,8 +27,24 @@ class ProfileManager : BroadcastReceiver(), RoutingObserver.RoutingChangedCallba
     private val prefs: Preferences.App by inject()
     private val routingObserver: RoutingObserver by inject()
     private val lock = Any()
+    // Declared before init, which needs it
+    private val carryOverStore by lazy {
+        ProfileCarryOver.Files(
+            getProfileDirectory(null),
+            object : ProfileCarryOver.Power {
+                override fun isOn(id: String) = ProfilePower.isOn(id)
+                override fun copyChoice(from: String, to: String) = ProfilePower.copyChoice(from, to)
+            },
+            object : ProfileCarryOver.Links {
+                override fun isLinked(id: String) = ProfilePresets.resolve(id) != PresetLinks.Resolved.Own
+                override fun copyLink(from: String, to: String) = ProfilePresets.copyLink(from, listOf(to))
+            }
+        )
+    }
 
     private var activeProfile: Profile? = null
+    /** Whether the settings playing came from the active output's linked preset; null when not known */
+    private var loadedFromLink: Boolean? = null
 
     val allProfiles: Array<Profile>
         get() = getProfileDirectory(null)
@@ -64,6 +80,10 @@ class ProfileManager : BroadcastReceiver(), RoutingObserver.RoutingChangedCallba
 
     private fun resetState() {
         Timber.d("activeProfile reset")
+        // Before any output comes on and saves anything under "Unknown"
+        runCatching { ProfileCarryOver.settle(carryOverStore) }
+            .onFailure { Timber.e(it, "Could not look at profiles to carry over") }
+        loadedFromLink = null
         activeProfile = getProfileDirectory(null).ensureIsDirectory()?.let {
             File(it, FILE_PROFILE).ensureIsFile()?.let { file -> Profile.from(file) }
         }
@@ -78,10 +98,11 @@ class ProfileManager : BroadcastReceiver(), RoutingObserver.RoutingChangedCallba
     }
 
     fun rotate(newDevice: RoutingObserver.Device) {
-        rotate(Profile.from(newDevice))
+        rotate(Profile.from(newDevice), newDevice.legacyId)
     }
 
-    fun rotate(newProfile: Profile) {
+    /** [legacyId] is the id older versions saved this output under, if known */
+    fun rotate(newProfile: Profile, legacyId: String? = null) {
         synchronized(lock) {
             Timber.d("Rotating profile from '${activeProfile?.id}' to '${newProfile.id}'")
             if(newProfile.id == activeProfile?.id) {
@@ -89,7 +110,9 @@ class ProfileManager : BroadcastReceiver(), RoutingObserver.RoutingChangedCallba
                 return
             }
 
+            // Stored first, so an old profile that is playing now is carried as it sounds
             storeClearCurrent()
+            carryOver(newProfile, legacyId)
             activeProfile = newProfile.also(::load)
         }
         // Only on a real change of output, and after that output's settings
@@ -102,39 +125,65 @@ class ProfileManager : BroadcastReceiver(), RoutingObserver.RoutingChangedCallba
     fun currentProfileId(): String? =
         activeProfile?.id ?: routingObserver.currentDevice?.let { Profile.from(it).id }
 
+    /**
+     * The link of [profileId] was just changed. If it is the output playing,
+     * load its new preset now, or its own settings when it has no link any
+     * more, instead of waiting for the next change of output. [wasLinked] says
+     * whether its old link was in use. True when a linked preset was loaded.
+     */
+    fun onLinkChanged(profileId: String, wasLinked: Boolean): Boolean {
+        if(!prefs.get<Boolean>(R.string.key_device_profiles_enable))
+            return false
+        synchronized(lock) {
+            val profile = activeProfile ?: return false
+            if (profile.id != profileId)
+                return false
+
+            // Keep the output's own settings before a preset replaces them
+            if (!(loadedFromLink ?: wasLinked))
+                store(profile)
+
+            val linked = loadLinkedPreset(profile)
+            if (!linked)
+                loadOwn(profile)
+            loadedFromLink = linked
+            return linked
+        }
+    }
+
     fun copy(source: Profile, destinations: Array<Profile>) {
         synchronized(lock) {
-            if (source == activeProfile) {
+            // The destinations load what the source loads: its preset, or its own settings
+            ProfilePresets.copyLink(source.id, destinations.map { it.id })
+
+            if (source == activeProfile && !playingFromLink(source)) {
                 // If source is active, store current settings in destination
                 destinations.forEach(::store)
             } else {
-                // If source is inactive, load from storage
+                // If source is inactive, or plays its linked preset, copy its
+                // own settings from storage
                 val srcDir = getProfileDirectory(source.id)
                 destinations.forEach { dest ->
                     // Copy within storage
                     Timber.d("Copying '${source.id}' to '${dest.id}'")
 
                     val destDir = getProfileDirectory(dest.id).apply { mkdirs() }
-                    File(srcDir, FILE_PROFILE_PRESET).copyTo(File(destDir, FILE_PROFILE_PRESET), true)
+                    val srcPreset = File(srcDir, FILE_PROFILE_PRESET)
+                    val destPreset = File(destDir, FILE_PROFILE_PRESET)
+                    // A linked output that never had settings of its own has
+                    // nothing stored, and the copy starts blank as well
+                    if (srcPreset.isFile)
+                        srcPreset.copyTo(destPreset, true)
+                    else
+                        destPreset.delete()
                     dest.save(File(destDir, FILE_PROFILE))
 
                     if (dest == activeProfile) {
                         Timber.d("Destination is active")
-
-                        // If destination is active, overwrite & load current settings
-                        try {
-                            Preset(
-                                FILE_PROFILE_PRESET,
-                                destDir
-                            ).load(openFoldedGroups = false)
-                        } catch (ex: FileNotFoundException) {
-                            Timber.e("Illegal state: preset does not exist")
-                            Timber.i(ex)
-                        }
-                        catch (ex: Exception) {
-                            Timber.e("Preset is corrupted")
-                            Timber.i(ex)
-                        }
+                        val linked = loadLinkedPreset(dest)
+                        if (!linked)
+                            loadOwn(dest)
+                        loadedFromLink = linked
                     }
                 }
             }
@@ -143,6 +192,7 @@ class ProfileManager : BroadcastReceiver(), RoutingObserver.RoutingChangedCallba
 
     fun delete(profiles: Array<Profile>) {
         synchronized(lock) {
+            ProfilePresets.dropProfiles(profiles.map { it.id })
             profiles.forEach { profile ->
                 Timber.d("Deleting profile '${profile.id}'")
 
@@ -152,30 +202,65 @@ class ProfileManager : BroadcastReceiver(), RoutingObserver.RoutingChangedCallba
                 if (profile.id == activeProfile?.id) {
                     // If profile is active, we need to reset current config to defaults
                     context.restoreDspSettings()
+                    loadedFromLink = false
                 }
             }
         }
     }
 
     private fun load(profile: Profile) {
-        getProfileDirectory(profile.id).apply { mkdirs() }.let { srcDir ->
-            try {
-                // A profile changes effect settings, not how the effects
-                // screen is folded, so it leaves folded groups alone.
-                Preset(FILE_PROFILE_PRESET, srcDir).load(openFoldedGroups = false)
-            }
-            catch (ex: FileNotFoundException) {
-                Timber.w("load: preset does not exist yet")
-                Timber.i(ex)
-                context.restoreDspSettings()
-            }
-            catch (ex: Exception) {
-                Timber.e("Profile is corrupted")
-                Timber.i(ex)
-                context.restoreDspSettings()
-            }
+        val linked = loadLinkedPreset(profile)
+        if (!linked)
+            loadOwn(profile)
+        loadedFromLink = linked
+        profile.save(File(getProfileDirectory(null), FILE_PROFILE))
+    }
 
-            profile.save(File(getProfileDirectory(null), FILE_PROFILE))
+    /** Load the settings this output remembers for itself, or defaults when it has none yet */
+    private fun loadOwn(profile: Profile) {
+        val srcDir = getProfileDirectory(profile.id).apply { mkdirs() }
+        clearCurrent()
+        try {
+            // A profile changes effect settings, not how the effects
+            // screen is folded, so it leaves folded groups alone.
+            Preset(FILE_PROFILE_PRESET, srcDir).load(openFoldedGroups = false)
+        }
+        catch (ex: FileNotFoundException) {
+            Timber.w("load: preset does not exist yet")
+            Timber.i(ex)
+            context.restoreDspSettings()
+        }
+        catch (ex: Exception) {
+            Timber.e("Profile is corrupted")
+            Timber.i(ex)
+            context.restoreDspSettings()
+        }
+    }
+
+    /**
+     * Load the preset this output is linked to. False when it has none, or it
+     * is missing or unreadable; the output then gets its own settings, and the
+     * link is kept for when the file is back.
+     */
+    private fun loadLinkedPreset(profile: Profile): Boolean {
+        val name = when (val r = ProfilePresets.resolve(profile.id)) {
+            is PresetLinks.Resolved.Linked -> r.name
+            is PresetLinks.Resolved.Missing -> {
+                Timber.w("Linked preset '${r.name}' of '${profile.id}' is missing")
+                return false
+            }
+            PresetLinks.Resolved.Own -> return false
+        }
+        return try {
+            // A preset only holds the effects it was saved with. Starting from
+            // cleared settings makes it sound the same however it was reached.
+            clearCurrent()
+            Preset(name).load(openFoldedGroups = false)
+            Timber.d("Loaded linked preset '$name' for '${profile.id}'")
+            true
+        } catch (ex: Exception) {
+            Timber.e(ex, "Linked preset '$name' of '${profile.id}' could not be loaded")
+            false
         }
     }
 
@@ -184,18 +269,44 @@ class ProfileManager : BroadcastReceiver(), RoutingObserver.RoutingChangedCallba
         val profile = activeProfile ?: routingObserver.currentDevice?.let { Profile.from(it) }
         profile ?: return
 
+        if (playingFromLink(profile)) {
+            // The settings playing are the linked preset, not this output's
+            // own, so its own snapshot stays as it was
+            val dir = getProfileDirectory(profile.id).also { it.mkdirs() }
+            profile.save(File(dir, FILE_PROFILE))
+        } else {
+            store(profile)
+        }
+
+        clearCurrent()
+    }
+
+    /** Delete the current sound settings files */
+    private fun clearCurrent() {
         // Download sources an older version kept in dsp_filelibrary would
-        // otherwise survive only inside this profile's preset once the dsp_*
-        // files below are deleted.
+        // otherwise survive only inside a saved profile once the dsp_* files
+        // are deleted.
         me.timschneeberger.rootlessjamesdsp.utils.github.LibrarySources.absorbLegacy(context)
 
-        store(profile)
-
-        // Clear old current files
         getPrefsDirectory().listFiles()
             ?.filter { Preset.isSoundFile(it.name) }
             ?.filter { it.extension == "xml" }
             ?.forEach { it.delete() }
+    }
+
+    private fun playingFromLink(profile: Profile): Boolean = PresetLinks.playingFromLink(
+        loadedFromLink.takeIf { profile.id == activeProfile?.id },
+        ProfilePresets.resolve(profile.id)
+    )
+
+    /** Give an output what older versions saved for it under another id. See [ProfileCarryOver]. */
+    private fun carryOver(profile: Profile, legacyId: String?) {
+        try {
+            ProfileCarryOver.run(carryOverStore, profile, legacyId)
+        } catch (ex: Exception) {
+            // The output then starts blank, as it would have without this
+            Timber.e(ex, "Could not carry '$legacyId' over to '${profile.id}'")
+        }
     }
 
     private fun store(profile: Profile) {

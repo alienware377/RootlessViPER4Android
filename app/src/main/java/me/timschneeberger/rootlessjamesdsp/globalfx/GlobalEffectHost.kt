@@ -2,6 +2,7 @@ package me.timschneeberger.rootlessjamesdsp.globalfx
 
 import android.content.Context
 import android.media.AudioManager
+import android.media.AudioPlaybackConfiguration
 import android.media.audiofx.AudioEffect
 import android.media.audiofx.DynamicsProcessing
 import android.os.Handler
@@ -24,6 +25,12 @@ import kotlin.math.abs
  * Android fixes an effect's band count and block length when it is created,
  * so a change of precision or of the output's sample rate means releasing the
  * effect and making a new one; everything else is sent as changes only.
+ *
+ * An audio server restart kills every effect without a word to the app, so
+ * whenever playback changes, and every few seconds while any player exists
+ * (Android lists paused players too), each effect is asked a question it can
+ * always answer. One that cannot is made
+ * again, within the limits EffectRecovery sets.
  */
 class GlobalEffectHost(
     private val context: Context,
@@ -34,6 +41,8 @@ class GlobalEffectHost(
         fun onGlobalSessionRefused(reason: String)
         /** Another app took an effect over. Not retaken automatically. */
         fun onControlLost(sessionId: Int)
+        /** The audio server kept dropping an effect, so it is no longer made again. */
+        fun onRecoveryStopped(sessionId: Int)
     }
 
     /** What the check screen shows per effect. */
@@ -42,6 +51,10 @@ class GlobalEffectHost(
         val packageName: String?,
         val created: Boolean,
         val error: String?,
+        /** Whether the effect still answers, null when there is none. */
+        val alive: Boolean?,
+        /** What a call into a dead effect threw. */
+        val probeError: String?,
         val hasControl: Boolean,
         val enabled: Boolean,
         val channels: Int,
@@ -51,6 +64,8 @@ class GlobalEffectHost(
         val sampleRate: Int,
         val lastUpdateMs: Long,
         val controlChanges: Int,
+        val recoveries: Int,
+        val lastDropMs: Long,
     )
 
     private class Slot(val sessionId: Int, var packageName: String?) {
@@ -65,6 +80,8 @@ class GlobalEffectHost(
         var reenableTried = false
         var lostReported = false
         val sources = HashSet<Source>()
+        val recovery = EffectRecovery()
+        var recreatePending = false
     }
 
     private val thread = HandlerThread("GlobalFx").apply { start() }
@@ -75,6 +92,26 @@ class GlobalEffectHost(
     @Volatile private var released = false
 
     private val syncRunnable = Runnable { syncNow() }
+
+    private val audioManager = context.getSystemService<AudioManager>()
+    private var playersPresent = false
+    private val healthRunnable = Runnable { checkHealth(); scheduleHealthCheck() }
+    private val playbackCallback = object : AudioManager.AudioPlaybackCallback() {
+        override fun onPlaybackConfigChanged(configs: MutableList<AudioPlaybackConfiguration>?) {
+            playersPresent = !configs.isNullOrEmpty()
+            checkHealth()
+            scheduleHealthCheck()
+        }
+    }
+
+    init {
+        handler.post {
+            playersPresent = runCatching { audioManager?.activePlaybackConfigurations?.isNotEmpty() }
+                .getOrNull() == true
+            try { audioManager?.registerAudioPlaybackCallback(playbackCallback, handler) }
+            catch (ex: Exception) { Timber.w(ex, "GlobalFx could not watch playback") }
+        }
+    }
 
     // ---- public API, safe from any thread ------------------------------------
 
@@ -93,6 +130,7 @@ class GlobalEffectHost(
         slot.sources.add(source)
         slots[sessionId] = slot
         create(slot)
+        scheduleHealthCheck()
     }
 
     fun detach(sessionId: Int, source: Source) = handler.post {
@@ -101,12 +139,14 @@ class GlobalEffectHost(
         if (slot.sources.isEmpty()) {
             slots.remove(sessionId)
             release(slot)
+            scheduleHealthCheck()
         }
     }
 
     fun detachAll() = handler.post {
         slots.values.forEach(::release)
         slots.clear()
+        scheduleHealthCheck()
     }
 
     /** Settings changed: gather for a moment, then send what differs. */
@@ -118,8 +158,14 @@ class GlobalEffectHost(
     /** Release every effect and make it again, taking control back. */
     fun recreateAll() = handler.post {
         plan = null
-        slots.values.forEach { release(it); it.error = null; it.lostReported = false }
-        slots.values.forEach(::create)
+        slots.values.forEach {
+            release(it)
+            it.error = null
+            it.lostReported = false
+            it.recovery.reset()
+            it.recreatePending = false
+        }
+        slots.values.forEach { create(it) }
     }
 
     /** Device profile asked for processing off (or back on) on this output. */
@@ -139,20 +185,26 @@ class GlobalEffectHost(
             slots.values.forEach { s ->
                 val dp = s.dp
                 val p = s.sentPlan
+                val probe = dp?.let { runCatching { it.channelCount } }
                 out.add(SlotStatus(
                     sessionId = s.sessionId,
                     packageName = s.packageName,
                     created = dp != null,
                     error = s.error,
+                    alive = probe?.let { !EffectRecovery.isDead(it.exceptionOrNull()) },
+                    probeError = probe?.exceptionOrNull()?.takeIf { EffectRecovery.isDead(it) }
+                        ?.let { "${it.javaClass.simpleName}: ${it.message}" },
                     hasControl = dp?.let { runCatching { it.hasControl() }.getOrDefault(false) } ?: false,
                     enabled = dp?.let { runCatching { it.enabled }.getOrDefault(false) } ?: false,
-                    channels = dp?.let { runCatching { it.channelCount }.getOrDefault(0) } ?: 0,
+                    channels = probe?.getOrNull() ?: 0,
                     bands = p?.bandCount ?: 0,
                     fitMaxErrorDb = p?.fitMaxErrorDb ?: Double.NaN,
                     blockSize = p?.blockSize ?: 0,
                     sampleRate = p?.sampleRate ?: 0,
                     lastUpdateMs = s.lastUpdateMs,
                     controlChanges = s.controlChanges,
+                    recoveries = s.recovery.recoveries,
+                    lastDropMs = s.recovery.lastDropMs,
                 ))
             }
             synchronized(done) { result = out; done.notifyAll() }
@@ -170,7 +222,10 @@ class GlobalEffectHost(
     fun release() {
         released = true
         handler.removeCallbacks(syncRunnable)
+        handler.removeCallbacks(healthRunnable)
         handler.post {
+            handler.removeCallbacks(healthRunnable)
+            try { audioManager?.unregisterAudioPlaybackCallback(playbackCallback) } catch (_: Exception) {}
             slots.values.forEach(::release)
             slots.clear()
             thread.quitSafely()
@@ -226,7 +281,12 @@ class GlobalEffectHost(
         }
     }
 
-    private fun create(slot: Slot) {
+    /**
+     * Makes the slot's effect and sends it the plan. Returns whether Android
+     * accepted the effect. A refusal while recovering from a drop is left to
+     * the next health check rather than ending global mode.
+     */
+    private fun create(slot: Slot, recovering: Boolean = false): Boolean {
         val p = plan ?: buildPlan().also { plan = it }
         val cfg = DynamicsProcessing.Config.Builder(
             DynamicsProcessing.VARIANT_FAVOR_FREQUENCY_RESOLUTION,
@@ -242,8 +302,8 @@ class GlobalEffectHost(
         } catch (ex: Throwable) {
             slot.error = "${ex.javaClass.simpleName}: ${ex.message}"
             Timber.w("GlobalFx attach session=${slot.sessionId} dp=refused error=${slot.error}")
-            if (slot.sessionId == 0) listener.onGlobalSessionRefused(slot.error ?: "")
-            return
+            if (slot.sessionId == 0 && !recovering) listener.onGlobalSessionRefused(slot.error ?: "")
+            return false
         }
         slot.dp = dp
         slot.error = null
@@ -256,9 +316,9 @@ class GlobalEffectHost(
         dp.setEnableStatusListener { _, enabled -> handler.post { onEnable(slot, dp, enabled) } }
 
         if (!slot.hasControl) {
-            slot.error = "Another app controls the effects here"
+            slot.error = "No control: another effect on this session has it"
             Timber.w("GlobalFx attach session=${slot.sessionId} dp=accepted control=false")
-            return
+            return true
         }
         push(slot, p)
         trySet(slot) { dp.enabled = !softOff }
@@ -266,6 +326,7 @@ class GlobalEffectHost(
             "control=${slot.hasControl} enabled=${runCatching { dp.enabled }.getOrDefault(false)} " +
             "bands=${p.bandCount} fitMaxDb=${"%.2f".format(java.util.Locale.ROOT, p.fitMaxErrorDb)} " +
             "N=${p.blockSize} fs=${p.sampleRate}")
+        return true
     }
 
     private fun push(slot: Slot, p: DpPlan) {
@@ -331,7 +392,7 @@ class GlobalEffectHost(
         slot.hasControl = granted
         Timber.i("GlobalFx control session=${slot.sessionId} control=$granted")
         if (!granted) {
-            slot.error = "Taken over by another app"
+            slot.error = "Android reported control passed to another effect on this session"
             if (!slot.lostReported) {
                 slot.lostReported = true
                 listener.onControlLost(slot.sessionId)
@@ -371,6 +432,60 @@ class GlobalEffectHost(
         Timber.i("GlobalFx release session=${slot.sessionId}")
     }
 
+    // ---- noticing effects the audio server dropped ----------------------------
+
+    private fun scheduleHealthCheck() {
+        handler.removeCallbacks(healthRunnable)
+        if (!released && playersPresent && slots.isNotEmpty())
+            handler.postDelayed(healthRunnable, HEALTH_CHECK_MS)
+    }
+
+    private fun checkHealth() {
+        if (released) return
+        val now = SystemClock.elapsedRealtime()
+        slots.values.toList().forEach { s ->
+            if (s.recovery.gaveUp) return@forEach
+            val dp = s.dp
+            if (dp == null) {
+                if (s.recreatePending) recreateAfterDrop(s, now)
+                return@forEach
+            }
+            // An effect we never had control of, or lost to someone else, is
+            // left alone: making it again would take control back unasked.
+            if (!s.hasControl) return@forEach
+            val error = runCatching { dp.channelCount }.exceptionOrNull()
+            if (!EffectRecovery.isDead(error)) return@forEach
+
+            Timber.w("GlobalFx session=${s.sessionId} dropped by the audio server: ${error?.message}")
+            release(s)
+            when (s.recovery.onDropped(now)) {
+                EffectRecovery.Decision.RECREATE -> recreateAfterDrop(s, now)
+                EffectRecovery.Decision.GIVE_UP -> stopRecovering(s)
+            }
+        }
+    }
+
+    private fun recreateAfterDrop(s: Slot, now: Long) {
+        s.recreatePending = false
+        if (create(s, recovering = true)) {
+            s.recovery.onRecreated(now)
+            Timber.i("GlobalFx session=${s.sessionId} set up again (recoveries=${s.recovery.recoveries})")
+            return
+        }
+        s.error = "Dropped by the audio server, and setting it up again failed: ${s.error}"
+        when (s.recovery.onRecreateFailed()) {
+            EffectRecovery.Decision.RECREATE -> s.recreatePending = true
+            EffectRecovery.Decision.GIVE_UP -> stopRecovering(s)
+        }
+    }
+
+    private fun stopRecovering(s: Slot) {
+        s.recreatePending = false
+        s.error = s.recovery.gaveUpReason
+        Timber.w("GlobalFx session=${s.sessionId} not set up again: ${s.error}")
+        listener.onRecoveryStopped(s.sessionId)
+    }
+
     private fun evictOverCap() {
         val apps = slots.values.filter { it.sessionId != 0 }
         if (apps.size < MAX_APP_SESSIONS) return
@@ -407,6 +522,8 @@ class GlobalEffectHost(
         const val DEBOUNCE_MS = 150L
         /** Players that never say goodbye would otherwise collect effects forever. */
         const val MAX_APP_SESSIONS = 8
+        /** How often effects are checked while any player exists, paused ones included. */
+        const val HEALTH_CHECK_MS = 10_000L
 
         /** Android's AudioEffect type for DynamicsProcessing, for the check screen. */
         val DP_TYPE: java.util.UUID get() = AudioEffect.EFFECT_TYPE_DYNAMICS_PROCESSING

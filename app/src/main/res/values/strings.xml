@@ -45,6 +45,9 @@
     <string name="record_root_needs_microphone">Recording needs the audio recording permission. It is only used to take the sound that is playing, never the microphone.</string>
     <string name="record_root_silent_hint">No sound has come in for a few seconds, although something is playing. Some apps, such as Spotify, do not let their sound be recorded this way, so the file may stay silent.</string>
     <string name="record_root_capture_lost">The recording stopped because the sound could not be captured any more.</string>
+    <string name="record_stopped_capture_lost">Recording saved. It stopped because the sound could not be captured any more.</string>
+    <string name="record_stopped_capture_ended">Recording saved. It stopped because screen capture ended, for example when another app started recording the screen.</string>
+    <string name="record_nothing_capture_ended">Nothing was recorded. Screen capture ended, for example when another app started recording the screen.</string>
     <string name="notification_recording_root_text">Saving the sound with your effects on.</string>
 
     <!-- Permission request notifications -->
@@ -335,7 +338,7 @@
     <string name="hpsurround_room">Room reflections</string>
     <string name="about_version_summary">%1$s (based on RootlessJamesDSP %2$s)</string>
     <string name="chain_order_title">Processing order</string>
-    <string name="chain_order_explainer">This is the order effects are applied to the audio, not the card order on screen. The output limiter always runs last.</string>
+    <string name="chain_order_explainer">This is the order effects are applied to the audio, not the card order on screen. The output limiter always runs last. The parametric equalizer runs in the same slot as the arbitrary response equalizer, so moving that row moves both.</string>
     <string name="chain_order_reset">Reset</string>
     <string name="chain_order_button">Processing order...</string>
     <string name="liveprog_slot_2">Liveprog script 2</string>
@@ -834,6 +837,7 @@
     <string name="profiles_info_title">What are per-device profiles?</string>
     <string name="profiles_info">Tap to view documentation</string>
     <string name="profiles_info_content">While this setting is enabled, each audio device is assigned a separate audio configuration. This app will automatically switch between device profiles when the output device changes. \n\nEach new device that is connected starts with a blank profile. You can then configure it or copy settings from another device profile.\n\nNote: Presets are only applied to the active profile while this feature is enabled. Inactive profiles remain untouched.</string>
+    <string name="profiles_info_links">Preset per output: instead of remembering its last settings, an output can load a saved preset every time you switch to it, for example Speaker with one preset and headphones with another. Changes you make while a linked output plays are not kept when you switch away. To keep them, use \'Save changes to linked preset\'. The output\'s own settings stay as they were, and come back if you remove the link.</string>
     <string name="profiles_manage_hint">Tap the \'Active device profile\' button on the main screen to copy or delete profiles.</string>
     <string name="app_behavior">App behavior</string>
     <string name="exclude_app_from_recents">Exclude app from recents</string>
@@ -910,6 +914,9 @@
     <string name="appearance_navigation_title">Navigation</string>
     <string name="appearance_nav_hide">Hide navigation bar on scroll</string>
     <string name="appearance_show_icons">Show category icons</string>
+    <string name="appearance_app_language">Language</string>
+    <string name="appearance_app_language_summary">Use a different language for this app than for the rest of the device</string>
+    <string name="appearance_app_language_unavailable">This device has no language setting for single apps</string>
     <string name="backup_settings">Backup and restore</string>
     <string name="backup_settings_summary">Automatic &amp; manual backups</string>
     <string name="backup_frequency">Backup frequency</string>
@@ -1213,6 +1220,18 @@
     <string name="device_profile_manage_delete">Delete profiles...</string>
     <string name="profile_power_outputs_menu">Processing per output...</string>
     <string name="device_profile_processing_off">%1$s, processing off</string>
+    <string name="device_profile_linked_preset">%1$s, preset %2$s</string>
+    <string name="profile_presets_menu">Preset per output...</string>
+    <string name="profile_presets_save_menu">Save changes to linked preset</string>
+    <string name="profile_presets_title">Preset per output</string>
+    <string name="profile_presets_summary">Pick a saved preset for each output. It loads every time you switch to that output.</string>
+    <string name="profile_presets_own">Own settings (remembered automatically)</string>
+    <string name="profile_presets_own_short">own settings</string>
+    <string name="profile_presets_item">%1$s: %2$s</string>
+    <string name="profile_presets_now_playing">%1$s (playing now)</string>
+    <string name="profile_presets_missing">%1$s (missing)</string>
+    <string name="profile_presets_none_saved">No presets saved yet. Save one in the Presets library first, then link it here.</string>
+    <string name="profile_presets_save_none">This output has no linked preset. Link one with Preset per output first.</string>
     <string name="profile_power_follow">Switch processing by output</string>
     <string name="profile_power_follow_summary">Each output remembers whether processing runs on it, and changing output turns processing on or off to match. If Android closes the app while processing is off, it cannot notice a new output until the app is opened again.</string>
     <string name="profile_power_follow_unavailable">Not available yet: processing could not come back on without asking you. Grant the capture permission once through Shizuku or ADB, as in the setup guide, and allow Display over other apps.</string>

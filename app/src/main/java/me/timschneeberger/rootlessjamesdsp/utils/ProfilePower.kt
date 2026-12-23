@@ -75,6 +75,14 @@ object ProfilePower : KoinComponent {
 
     fun isOn(profileId: String): Boolean = profileId !in offIds()
 
+    /** [to] gets the processing choice of [from] */
+    fun copyChoice(from: String, to: String) {
+        val off = offIds()
+        val next = ProfileCarryOver.offAfterCopy(off, from, to)
+        if (next != off)
+            setOffIds(next)
+    }
+
     /** Bring processing into line with what this output asks for */
     fun apply(context: Context, profileId: String?) {
         if (profileId == null || !isEnabled())

@@ -8,6 +8,7 @@ import android.content.Intent
 import android.graphics.Typeface
 import android.os.Bundle
 import android.os.PowerManager
+import android.os.Process
 import android.os.SystemClock
 import android.provider.Settings
 import android.widget.ScrollView
@@ -118,11 +119,15 @@ class GlobalCheckDialog : DialogFragment() {
             if (slots.isEmpty()) appendLine("  none")
             val now = SystemClock.elapsedRealtime()
             slots.forEach { s ->
+                val alive = when (s.alive) { true -> "yes"; false -> "no"; null -> "-" }
                 appendLine("  session=${s.sessionId} pkg=${s.packageName ?: "-"} " +
-                    "created=${s.created} control=${s.hasControl} enabled=${s.enabled} channels=${s.channels}")
+                    "created=${s.created} alive=$alive control=${s.hasControl} enabled=${s.enabled} channels=${s.channels}")
                 appendLine("    bands=${s.bands} fitMaxDb=${"%.2f".format(Locale.ROOT, s.fitMaxErrorDb)} " +
                     "N=${s.blockSize} fs=${s.sampleRate} controlChanges=${s.controlChanges} " +
                     "updated=${if (s.lastUpdateMs > 0) "${(now - s.lastUpdateMs) / 1000}s ago" else "never"}")
+                appendLine("    recovered=${s.recoveries} lastDropped=" +
+                    if (s.lastDropMs > 0) "${(now - s.lastDropMs) / 1000}s ago" else "never")
+                s.probeError?.let { appendLine("    calls into the effect fail: $it") }
                 s.error?.let { appendLine("    problem: $it") }
             }
             appendLine()
@@ -150,32 +155,21 @@ class GlobalCheckDialog : DialogFragment() {
             if (!ctx.hasDumpPermission()) {
                 appendLine("AudioFlinger: no DUMP permission, so its own view is not shown")
             } else {
-                appendLine("AudioFlinger:")
+                appendLine("AudioFlinger (this app is pid ${Process.myPid()}):")
                 val lines = DumpUtils.dumpLines(ctx, "media.audio_flinger").orEmpty()
-                appendLine(audioFlingerExcerpt(lines).ifBlank { "  no Dynamics Processing effect listed" })
+                if (lines.isEmpty()) {
+                    appendLine("  the dump came back empty")
+                } else {
+                    // Every session in the report: the effects' and the
+                    // announced players', so their tracks show which output
+                    // each one plays on.
+                    val sessions = slots.map { it.sessionId }.toSet() + b.filter { it.open }.map { it.session }
+                    val excerpt = AudioFlingerExcerpt.build(lines, d?.uuid?.toString(), sessions,
+                        GlobalEffectHost.DP_TYPE.toString())
+                    if (!excerpt.effectListed) appendLine("  no DynamicsProcessing effect is in its list")
+                    append(excerpt.text)
+                }
             }
-        }
-
-        /**
-         * The lines around each Dynamics Processing entry in AudioFlinger's
-         * dump: which output thread holds it, its state, and the handle table
-         * that says which process has control. Pure, so it can be tested.
-         */
-        fun audioFlingerExcerpt(lines: List<String>, before: Int = 6, after: Int = 14): String {
-            val keep = sortedSetOf<Int>()
-            lines.forEachIndexed { i, l ->
-                if (l.contains("Dynamics Processing", ignoreCase = true) ||
-                    l.contains("effects for session", ignoreCase = true) && l.contains(" 0"))
-                    for (k in (i - before).coerceAtLeast(0)..(i + after).coerceAtMost(lines.size - 1)) keep.add(k)
-            }
-            val out = StringBuilder()
-            var last = -2
-            for (k in keep) {
-                if (k != last + 1) out.appendLine("  ...")
-                out.appendLine("  " + lines[k].trimEnd())
-                last = k
-            }
-            return out.toString()
         }
     }
 }

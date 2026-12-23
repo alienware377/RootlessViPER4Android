@@ -196,6 +196,17 @@ for x in $LOADER_EXTRA; do
   fi
 done
 
+# With AML the list we read is its merge, which it rebuilds with us in it.
+# Without it, our copy is made from the list in place now, so that must not
+# be another mod's copy that goes away at the next reboot.
+AML=0
+for m in aml AML pixaml PIXAML; do
+  [ -d "$RV4A_ROOT/data/adb/modules/$m" ] && AML=1
+done
+if [ "$AML" = 0 ]; then
+  check_live_owner || abort "! Aborting rather than copying another mod's list"
+fi
+
 say "- Architecture: $ARCH ($ABI_DIR)"
 
 [ -f "$MODPATH/libs/$ABI_DIR/libjamesdsp.so" ] || abort "! No engine build for $ABI_DIR in this package"
@@ -230,10 +241,6 @@ else
 fi
 rm -rf "$MODPATH/libs"
 
-AML=0
-for m in aml AML pixaml PIXAML; do
-  [ -d "$RV4A_ROOT/data/adb/modules/$m" ] && AML=1
-done
 if [ "$AML" = 1 ]; then
   # AML sweeps modules for audio config files and merges them into one set,
   # so leaving ours to it is exactly what it expects. Patching /vendor

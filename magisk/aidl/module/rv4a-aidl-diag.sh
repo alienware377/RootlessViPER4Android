@@ -213,6 +213,7 @@ if [ -d "$MOD" ]; then
   say "status: $(cat $MOD/status 2>/dev/null)"
   [ -f "$MOD/disable" ] && say "flag: disabled"
   [ -f "$MOD/remove" ] && say "flag: to be removed"
+  [ -f "$MOD/.off_by_hand" ] && say "flag: switched off with the Action button"
   run "sed -n 's/^version=//p' $MOD/module.prop"
   run "cat $MOD/install.prop"
   run "cat $MOD/boot.log.1"

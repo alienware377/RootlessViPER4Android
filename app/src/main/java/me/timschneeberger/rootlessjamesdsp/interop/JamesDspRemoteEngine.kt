@@ -626,19 +626,58 @@ class JamesDspRemoteEngine(
         return setGraphicEqInternal(enable, bandsLeft)
     }
 
-    override fun setLiveprogSlotInternal(slot: Int, enable: Boolean, name: String, script: String): Boolean = true
+    override fun setLiveprogSlotInternal(slot: Int, enable: Boolean, name: String, script: String): Boolean {
+        if (slot !in 1..LiveprogIds.EXTRA_SLOTS) return false
+        // A module before engine v10 has no ids for cards 2 to 4. Their cards
+        // are greyed out with a note to flash the module, and anything sent
+        // would be dropped without a word.
+        if (!EngineName.takesLiveprogSlots(installedEngineName())) return true
+        if (enable) sendLiveprog(slot, name, script)
+        return effect.setParameter(LiveprogIds.enable(slot), enable.toShort()) == AudioEffect.SUCCESS
+    }
 
     override fun setLiveprogInternal(enable: Boolean, name: String, script: String): Boolean {
-        val prevCrc = this.liveprogHash
+        if (enable) sendLiveprog(0, name, script)
+        return effect.setParameter(LiveprogIds.enable(0), enable.toShort()) == AudioEffect.SUCCESS
+    }
+
+    /**
+     * Sends a script to Liveprog [slot] (0 is the first card) unless the
+     * module already holds it, then the hash the module keeps for it.
+     */
+    private fun sendLiveprog(slot: Int, name: String, script: String) {
+        val prevCrc = liveprogHash(slot)
         val currentCrc = script.crc()
+        Timber.i("Liveprog ${slot + 1} hash before: $prevCrc, current: $currentCrc")
+        if (prevCrc == currentCrc) return
+        effect.setParameterCharBuffer(12001, LiveprogIds.commit(slot), script, textSliceParameter())
+        effect.setParameter(LiveprogIds.hashWrite(slot), currentCrc)
+        reportLiveprogResult(slot, name, currentCrc)
+    }
 
-        Timber.i("Liveprog hash before: $prevCrc, current: $currentCrc")
-        if (prevCrc != currentCrc && enable) {
-            effect.setParameterCharBuffer(12001, 10010, script, textSliceParameter())
-            effect.setParameter(25002, currentCrc) // Commit hash
+    /**
+     * Tells the screen when the module refused a script, as the rootless
+     * engine does with every compile. The module keeps the hash only for a
+     * script that compiled, so a different one read back means it was
+     * refused, and from engine v10 the module says why.
+     *
+     * The parser's message with the line number stays inside the audio
+     * server (a reply carries four bytes), so the editor gets the kind of
+     * error but cannot mark the line. Older modules cannot say why, and
+     * guessing a code would point the editor at the wrong section, so they
+     * report nothing.
+     */
+    private fun reportLiveprogResult(slot: Int, name: String, crc: Int) {
+        if (!EngineName.takesLiveprogSlots(installedEngineName())) return
+        if (liveprogHash(slot) == crc) {
+            // Clears what the editor marked for an earlier refusal.
+            if (liveprogResults.compiled(slot)) callbacks?.onLiveprogResult(1, name, null)
+            return
         }
-
-        return effect.setParameter(1213, enable.toShort()) == AudioEffect.SUCCESS
+        val rc = effect.getParameterInt(LiveprogIds.result(slot)) ?: return
+        Timber.w("Liveprog ${slot + 1}: the module refused '$name' ($rc)")
+        if (LiveprogResultFilter.isParseError(rc) && liveprogResults.shouldReportRefusal(slot, crc))
+            callbacks?.onLiveprogResult(rc, name, null)
     }
 
     /**
@@ -678,8 +717,9 @@ class JamesDspRemoteEngine(
         get() = effect.getParameterInt(30000) ?: -1
     val ddcHash: Int
         get() = effect.getParameterInt(30001) ?: -1
-    val liveprogHash: Int
-        get() = effect.getParameterInt(30002) ?: -1
+    /** The hash the module keeps for Liveprog [slot]; slots 1 to 3 need engine v10. */
+    fun liveprogHash(slot: Int): Int =
+        effect.getParameterInt(LiveprogIds.hashRead(slot)) ?: -1
     val convolverHash: Int
         get() = effect.getParameterInt(30003) ?: -1
     val binauralHash: Int
@@ -751,6 +791,8 @@ class JamesDspRemoteEngine(
         private const val PARAM_HRIR_PART = 12002
         private const val PARAM_HRIR_COMMIT = 10011
         private const val PARAM_HRIR_HASH = 25004
+        /** Which refusals have been shown, for every session's engine at once. */
+        private val liveprogResults = LiveprogResultFilter()
         /** A text part of any length up to 16 KB, for modules from engine v9. */
         private const val PARAM_TEXT_SLICE = 12003
         private fun partitionsFor(floats: Int) = (floats + 4095) / 4096

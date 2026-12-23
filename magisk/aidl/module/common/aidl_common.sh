@@ -137,6 +137,8 @@ rv4a_vintf_effect_version() {
 # The factory's process. It registers IFactory/default, and on Qualcomm,
 # MediaTek and Pixel it is the same process as the core audio HAL, so if our
 # library takes it down every sound on the device stops with it.
+#
+# rv4a_factory_pid [exe]: the exe, when known, is the factory's executable.
 # ---------------------------------------------------------------------------
 rv4a_factory_pid() {
   # Tests set this; "none" stands for a factory that could not be found.
@@ -146,15 +148,22 @@ rv4a_factory_pid() {
   fi
   p="$(dumpsys --pid "$RV4A_FACTORY" 2>/dev/null | tr -dc '0-9')"
   if [ -n "$p" ] && [ -d "$RV4A_PROC/$p" ]; then echo "$p"; return; fi
-  # Older dumpsys without --pid: a process that maps an effect HAL interface
+  # Last resort, for an older dumpsys without --pid and for the moment the
+  # factory is not registered: a process that maps an effect HAL interface
   # library. audioserver maps one too (it is the client), so it is skipped.
+  # Other vendor processes can map one as well, and /proc is listed by name,
+  # not by age, so a process running the given exe is preferred.
+  p=""
   for m in "$RV4A_PROC"/[0-9]*/maps; do
     d="${m%/maps}"
-    case "$(readlink "$d/exe" 2>/dev/null)" in */audioserver) continue ;; esac
+    e="$(readlink "$d/exe" 2>/dev/null)"
+    case "$e" in */audioserver) continue ;; esac
     if grep -q "android\.hardware\.audio\.effect-V[0-9]*-ndk" "$m" 2>/dev/null; then
-      echo "${d##*/}"; return
+      if [ -z "$1" ] || [ "$e" = "$1" ]; then echo "${d##*/}"; return; fi
+      [ -n "$p" ] || p="${d##*/}"
     fi
   done
+  [ -z "$p" ] || echo "$p"
 }
 
 # Interface library versions mapped by a process, e.g. "3". Empty when the
@@ -606,9 +615,13 @@ rv4a_set_status() {
   fi
 }
 
+# The config this module made itself, on phones that have none (Pixel). It
+# is mounted by the root manager like the library.
+rv4a_created_config() { echo "$1/system/vendor/etc/audio_effects_config.xml"; }
+
 # Is there a config copy that would be used on this boot?
 rv4a_active() {
-  [ -d "$1/configs" ] || [ -f "$1/system/vendor/etc/audio_effects_config.xml" ]
+  [ -d "$1/configs" ] || [ -f "$(rv4a_created_config "$1")" ]
 }
 
 # Sets our config copies aside for good. Without them the factory reads only
@@ -619,14 +632,77 @@ rv4a_quarantine() {
     rm -rf "$1/configs.rejected"
     mv -f "$1/configs" "$1/configs.rejected" && echo "set our config copies aside: $2"
   fi
-  if [ -f "$1/system/vendor/etc/audio_effects_config.xml" ]; then
-    mv -f "$1/system/vendor/etc/audio_effects_config.xml" "$1/created_config.rejected" &&
+  cc="$(rv4a_created_config "$1")"
+  if [ -f "$cc" ]; then
+    mv -f "$cc" "$1/created_config.rejected" &&
       echo "set the created config aside: $2"
     # A metamodule mounts its own copy of this file, so the rename above does
     # not reach it. skip_mount does, from the next boot; a reinstall clears it.
     touch "$1/skip_mount"
   fi
-  rv4a_set_status "$1" "switched off ($2). Reinstall to try again."
+  rv4a_set_status "$1" "switched off for safety ($2). Reinstall to try again."
+}
+
+# The Action button is an on/off switch. Off keeps our copies in configs.off
+# (or created_config.off) and leaves .off_by_hand behind; a second tap puts
+# them back. Safety stops (.rejected, .disabled) are never undone here.
+rv4a_off_by_hand() { [ -f "$1/.off_by_hand" ]; }
+
+RV4A_HAND_OFF_STATUS="switched off with the Action button. Tap Action again to switch it back on, then reboot."
+
+rv4a_hand_off() {
+  : > "$1/.off_by_hand"
+  moved_cfg=no; moved_cc=no
+  if [ -d "$1/configs" ]; then
+    rm -rf "$1/configs.off"
+    mv -f "$1/configs" "$1/configs.off" && moved_cfg=yes && echo "set our config copies aside"
+  fi
+  cc="$(rv4a_created_config "$1")"
+  if [ -f "$cc" ] && mv -f "$cc" "$1/created_config.off"; then
+    moved_cc=yes
+    echo "set the created config aside"
+    # As in rv4a_quarantine. Only a skip_mount made here is taken away again.
+    if [ ! -f "$1/skip_mount" ]; then
+      touch "$1/skip_mount" && echo skip_mount > "$1/.off_by_hand"
+    fi
+  fi
+  if rv4a_active "$1"; then
+    # Half off is worse than on: put back whatever did move.
+    [ $moved_cfg = yes ] && mv "$1/configs.off" "$1/configs"
+    [ $moved_cc = yes ] && mv "$1/created_config.off" "$cc"
+    grep -q skip_mount "$1/.off_by_hand" 2>/dev/null && rm -f "$1/skip_mount"
+    rm -f "$1/.off_by_hand"
+    echo "could not move our config copies aside, so nothing was changed"
+    return 1
+  fi
+  rv4a_unmount_configs "$1"
+  # The watch in service.sh stops once nothing is active, so it would not
+  # clear the boot marker any more.
+  [ "$(rv4a_getprop sys.boot_completed)" = 1 ] && rm -f "$1/.boot_incomplete" "$1/.boot_strikes"
+  rv4a_set_status "$1" "$RV4A_HAND_OFF_STATUS"
+}
+
+# No drift checks here: other modules' mounts are visible this late, and the
+# next post-fs-data runs all of them against the stock files anyway.
+rv4a_hand_on() {
+  rv4a_off_by_hand "$1" || return 1
+  if [ -d "$1/configs.off" ] && [ ! -d "$1/configs" ]; then
+    mv "$1/configs.off" "$1/configs" && echo "put our config copies back"
+  fi
+  cc="$(rv4a_created_config "$1")"
+  if [ -f "$1/created_config.off" ] && [ ! -f "$cc" ]; then
+    mkdir -p "${cc%/*}"
+    mv "$1/created_config.off" "$cc" && echo "put the created config back"
+  fi
+  if ! rv4a_active "$1"; then
+    echo "nothing to put back"
+    rm -f "$1/.off_by_hand"
+    rv4a_set_status "$1" "switched off, and the copies the Action button set aside are gone. Reinstall to try again."
+    return 1
+  fi
+  grep -q skip_mount "$1/.off_by_hand" 2>/dev/null && rm -f "$1/skip_mount"
+  rm -f "$1/.off_by_hand"
+  rv4a_set_status "$1" "switched on again with the Action button. Reboot to load it."
 }
 
 rv4a_notify() {
@@ -667,15 +743,32 @@ rv4a_boot_check_body() {
   if [ -d "$MODDIR/configs.disabled" ] && [ ! -d "$MODDIR/configs" ]; then
     mv "$MODDIR/configs.disabled" "$MODDIR/configs" && echo "restored our configs after a watchdog stop"
   fi
+  CC="$(rv4a_created_config "$MODDIR")"
   if [ -f "$MODDIR/created_config.disabled" ]; then
-    mkdir -p "$MODDIR/system/vendor/etc"
-    mv "$MODDIR/created_config.disabled" "$MODDIR/system/vendor/etc/audio_effects_config.xml" &&
+    mkdir -p "${CC%/*}"
+    mv "$MODDIR/created_config.disabled" "$CC" &&
       echo "restored the created config after a watchdog stop"
   fi
 
+  # Off with the Action button: the device runs stock, so a boot that does
+  # not complete is not ours to count. The status is set again because
+  # anything that ran before the tap took effect may have written over it.
+  if rv4a_off_by_hand "$MODDIR" && ! rv4a_active "$MODDIR"; then
+    rm -f "$MARK" "$STRIKES"
+    rv4a_set_status "$MODDIR" "$RV4A_HAND_OFF_STATUS"
+    echo "switched off with the Action button; the device runs stock. Tap Action again to switch it back on."
+    return 0
+  fi
+
   # 2. Two strikes, as in the legacy module: one unfinished boot can be a
-  #    power cut or a long first boot after an update.
-  if [ -f "$MARK" ]; then
+  #    power cut or a long first boot after an update. When this boot has
+  #    completed already, root was loaded after it (late-load) or a second
+  #    time, so there is no boot left to watch, and a marker left by the
+  #    first run in this boot is not an unfinished boot.
+  bc="$(rv4a_getprop sys.boot_completed)"
+  if [ "$bc" = 1 ]; then
+    echo "boot has completed already (root loaded after boot); no boot watchdog"
+  elif [ -f "$MARK" ]; then
     n="$(cat "$STRIKES" 2>/dev/null)"
     case "$n" in ''|*[!0-9]*) n=0 ;; esac
     n=$((n + 1))
@@ -684,8 +777,8 @@ rv4a_boot_check_body() {
     if [ "$n" -ge 2 ]; then
       touch "$MODDIR/disable" || echo "WARNING: could not create the disable flag"
       [ -d "$MODDIR/configs" ] && mv "$MODDIR/configs" "$MODDIR/configs.disabled" && echo "set our configs aside (watchdog)"
-      [ -f "$MODDIR/system/vendor/etc/audio_effects_config.xml" ] &&
-        mv "$MODDIR/system/vendor/etc/audio_effects_config.xml" "$MODDIR/created_config.disabled" &&
+      [ -f "$CC" ] &&
+        mv "$CC" "$MODDIR/created_config.disabled" &&
         echo "set the created config aside (watchdog)"
       rm -f "$MARK" "$STRIKES"
       rv4a_set_status "$MODDIR" "switched off after $n boots that did not complete. Re-enable it to try again"
@@ -695,7 +788,9 @@ rv4a_boot_check_body() {
   else
     rm -f "$STRIKES"
   fi
-  touch "$MARK" || echo "WARNING: could not write the boot marker; watchdog is off"
+  if [ "$bc" != 1 ]; then
+    touch "$MARK" || echo "WARNING: could not write the boot marker; watchdog is off"
+  fi
 
   if ! rv4a_active "$MODDIR"; then
     echo "no config copy is active ($(cat "$MODDIR/status" 2>/dev/null)); the device runs stock"
@@ -830,12 +925,27 @@ rv4a_restart_window() {
   echo $n
 }
 
+# Only the newest service.sh watches. Root that is loaded a second time in
+# the same boot runs it again, and the older one would count the newer one's
+# late-load restart as a crash, give up and switch the module off. Builtins
+# only, so it can run on every pass of the watch.
+rv4a_newer_watcher() {
+  [ -f "$MODDIR/.watcher" ] || return 1
+  read -r w 2>/dev/null < "$MODDIR/.watcher" || return 1
+  if [ "$w" != "$$" ]; then
+    rv4a_log "a newer service.sh (pid $w) is watching now; this one ($$) stops"
+    return 0
+  fi
+  return 1
+}
+
 rv4a_service_check() {
   MODDIR="$1"
   P="$MODDIR/install.prop"
   LIB="$(rv4a_prop lib "$P")"
   VER="$(rv4a_prop hal_version "$P")"
   STEP="${RV4A_STEP:-3}"
+  echo "$$" > "$MODDIR/.watcher" 2>/dev/null
 
   if ! rv4a_active "$MODDIR"; then
     i=0
@@ -853,17 +963,19 @@ rv4a_service_check() {
     sleep 1; j=$((j + 1))
   done
   if [ $j -ge 120 ]; then
+    rv4a_newer_watcher && return 0
     rv4a_give_up "$RV4A_FACTORY did not register within 120s of late_start" "the effect factory did not start"
     return 0
   fi
 
-  host="$(rv4a_factory_pid)"
+  # The executable seen at install time helps when dumpsys cannot say.
+  host="$(rv4a_factory_pid "$(rv4a_prop factory_exe "$P")")"
   exe="$(rv4a_factory_exe "$host")"
   as="$(pidof audioserver 2>/dev/null | awk '{ print $1 }')"
   rv4a_log "factory registered after ${j}s: pid $host ($exe), audioserver pid $as"
 
   if [ -f "$MODDIR/.late_load" ] && [ -n "$host" ]; then
-    rv4a_late_load_restart
+    rv4a_late_load_restart || return 0
   fi
 
   # 2. Watch from now on. Three restarts of the factory's process or of
@@ -874,6 +986,7 @@ rv4a_service_check() {
   while rv4a_active "$MODDIR"; do
     if [ -n "$RV4A_MONITOR_LIMIT" ] && [ $t -ge "$RV4A_MONITOR_LIMIT" ]; then break; fi
     sleep "$STEP"; t=$((t + 1)); quiet=$((quiet + STEP))
+    rv4a_newer_watcher && return 0
     # Both processes still there: nothing to learn, and this runs every few
     # seconds for as long as the phone is awake, so it must not fork. pidof
     # walks all of /proc and dumpsys is a binder call. They only run once a
@@ -881,7 +994,22 @@ rv4a_service_check() {
     if [ -n "$host" ] && [ -n "$as" ] && [ -d "$RV4A_PROC/$host" ] && [ -d "$RV4A_PROC/$as" ]; then
       h="$host"; a="$as"
     else
-      h="$(rv4a_pid_of_exe "$exe")"; [ -n "$h" ] || h="$(rv4a_factory_pid)"
+      # By its executable when that is known: right after a crash the new
+      # process may not be up yet, and the fallback search in
+      # rv4a_factory_pid could then name another vendor process. An empty
+      # answer just means "not back yet". pidof goes by the process name,
+      # which a symlinked or renamed executable does not share, so once the
+      # factory is registered it is asked for too, and only a process running
+      # that executable is taken.
+      if [ -n "$exe" ]; then
+        h="$(rv4a_pid_of_exe "$exe")"
+        if [ -z "$h" ] && rv4a_service_registered "$RV4A_FACTORY"; then
+          h="$(rv4a_factory_pid "$exe")"
+          [ -n "$h" ] && [ "$(rv4a_factory_exe "$h")" = "$exe" ] || h=""
+        fi
+      else
+        h="$(rv4a_factory_pid)"
+      fi
       a="$(pidof audioserver 2>/dev/null | awk '{ print $1 }')"
     fi
     # A process that was not up yet at the first look is not a restart.
@@ -895,6 +1023,7 @@ rv4a_service_check() {
       if [ $snaps -lt 5 ]; then snaps=$((snaps + 1)); rv4a_save_logcat "$MODDIR" "after a restart" "restart$snaps"; fi
       n="$(rv4a_restart_window "$now" "$restarts")"
       if [ "$n" -ge 3 ]; then
+        rv4a_newer_watcher && return 0
         rv4a_give_up "$n restarts within 180s" "the audio HAL kept restarting"
         return 0
       fi
@@ -913,6 +1042,9 @@ rv4a_service_check() {
     #    version right and our config what the factory sees?
     if [ "$booted" = yes ] && [ "$checked" = no ] && [ $quiet -ge 15 ]; then
       checked=yes
+      rv4a_newer_watcher && return 0
+      # Action may have switched it off during the last sleep.
+      rv4a_active "$MODDIR" || break
       rv4a_health "$host" || return 0
       rm -f "$MODDIR/.boot_incomplete" "$MODDIR/.boot_strikes"
       rv4a_save_logcat "$MODDIR" "after boot" boot
@@ -927,7 +1059,7 @@ rv4a_service_check() {
 # init brings it back within a few seconds and audioserver follows. Uses and
 # updates $host and $as from rv4a_service_check, so the restart made here is
 # not counted by the watch. A late-load root is gone after a reboot, and so
-# is everything this does.
+# is everything this does. Returns 1 when a newer service.sh has taken over.
 rv4a_late_load_restart() {
   if grep -q "$LIB" "$RV4A_PROC/$host/maps" 2>/dev/null; then
     rv4a_log "late-load: $LIB is already loaded, nothing to restart"
@@ -941,14 +1073,19 @@ rv4a_late_load_restart() {
     rv4a_log "late-load: none of our config copies is visible, so the audio HAL is left alone"
     return 0
   fi
+  rv4a_newer_watcher && return 1
   old="$host"
   rv4a_log "late-load: restarting the factory's process (pid $old) so it reads its config again"
   kill -9 "$old" 2>/dev/null
   k=0; new=""
   while [ $k -lt 30 ]; do
     sleep 1; k=$((k + 1))
-    new="$(rv4a_factory_pid)"
-    [ -n "$new" ] && [ "$new" != "$old" ] && rv4a_service_registered "$RV4A_FACTORY" && break
+    # Registered first: until then dumpsys has no pid to give, and the
+    # fallback search can name another process that maps the same library.
+    rv4a_service_registered "$RV4A_FACTORY" || continue
+    new="$(rv4a_factory_pid "$exe")"
+    if [ -n "$exe" ] && [ "$(rv4a_factory_exe "$new")" != "$exe" ]; then new="$(rv4a_pid_of_exe "$exe")"; fi
+    [ -n "$new" ] && [ "$new" != "$old" ] && [ -d "$RV4A_PROC/$new" ] && break
     new=""
   done
   if [ -z "$new" ]; then

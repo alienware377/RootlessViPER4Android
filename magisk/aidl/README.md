@@ -61,7 +61,7 @@ fmq/, compat/            libfmq and the platform headers the NDK lacks
   and `IEffect` gained `reopen()` in V2. V2 is Android 15, V3 is 16, V4 is 17.
   A phone runs its vendor's version, which can be older than its Android.
 - **The same name.** The descriptor's name is the legacy effect's own
-  (`RootfulViPER4Android engine v9` today) with ` AIDL` after it, read from the
+  (`RootfulViPER4Android engine v10` today) with ` AIDL` after it, read from the
   legacy descriptor at run time, so the app's engine version check treats
   both paths alike and they cannot drift apart.
 - **Linking.** Only `createEffect`, `queryEffect` and `destroyEffect` are
@@ -135,6 +135,8 @@ on every manager, which an overlay of the whole partition does not allow.
 Boot safety (`post-fs-data.sh`, `service.sh`, `action.sh`):
 
 - Two boots that do not complete switch the module off (as the legacy one).
+  When boot has completed already at that point (late-load root, or root
+  loaded a second time), there is no boot to watch and nothing is counted.
 - Before mounting: if the vendor build, the declared effect HAL version or a
   stock config changed since install, or a copy or the library fail a check,
   the copies are set aside for good. The device is stock whenever they are
@@ -144,14 +146,23 @@ Boot safety (`post-fs-data.sh`, `service.sh`, `action.sh`):
   audioserver within three minutes count as a crash loop, for the whole
   boot. Either way the copies are set aside, our mounts are taken away (so
   the HAL's next start reads the stock files and sound comes back without a
-  reboot) and a notification is posted.
+  reboot) and a notification is posted. After a restart the factory's new
+  process is found by its executable, since other vendor processes can map
+  the same effect interface library. Only the newest `service.sh` watches:
+  one started earlier in the same boot stops when a newer one starts.
 - Once boot completed and things are quiet for 15 s: our library must be in
   the factory's memory with the matching version (binder answer or loaded
   library); otherwise the status says what is missing.
 - A filtered logcat is kept in the module folder after boot, after each
   restart and when the module gives up, since the factory's start-up lines
   rotate out quickly.
-- `action.sh` (the manager's Action button) switches it off by hand.
+- `action.sh` (the manager's Action button) is an on/off switch. Off sets
+  the copies aside in `configs.off` and unmounts them; a second tap puts
+  them back for the next boot, whose boot check runs as usual. Reboot after
+  each. While it is off this way the device runs stock, so unfinished boots
+  are not counted against it. It never undoes a safety stop: copies set aside for safety need a
+  reinstall, and a watchdog stop needs the module switched on again in the
+  manager. The output starts and ends with the status.
 - The manager's module description shows the last decision.
 
 `rv4a-aidl-diag.sh` is read-only and writes one text file with everything a

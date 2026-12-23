@@ -34,6 +34,7 @@ import me.timschneeberger.rootlessjamesdsp.editor.widget.SymbolInputView
 import me.timschneeberger.rootlessjamesdsp.interop.JamesDspWrapper
 import me.timschneeberger.rootlessjamesdsp.interop.LiveprogReload
 import me.timschneeberger.rootlessjamesdsp.liveprog.EelParser
+import me.timschneeberger.rootlessjamesdsp.liveprog.LiveprogResultTarget
 import me.timschneeberger.rootlessjamesdsp.model.ProcessorMessage
 import me.timschneeberger.rootlessjamesdsp.service.BaseAudioProcessorService
 import me.timschneeberger.rootlessjamesdsp.utils.Constants
@@ -137,6 +138,10 @@ class LiveprogEditorActivity : BaseActivity() {
     private fun handleProcessorMessage(intent: Intent) {
         when (ProcessorMessage.Type.fromInt(intent.getIntExtra(ProcessorMessage.TYPE, 0))) {
             ProcessorMessage.Type.LiveprogResult -> {
+                val fileId = intent.getStringExtra(ProcessorMessage.Param.LiveprogFileId.name)
+                if (!LiveprogResultTarget.concerns(fileId, parser.path))
+                    return
+
                 codeView.removeAllErrorLines()
 
                 val ret = intent.getIntExtra(ProcessorMessage.Param.LiveprogResultCode.name, 1)
