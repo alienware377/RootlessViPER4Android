@@ -102,8 +102,26 @@ class ProfileManager : BroadcastReceiver(), RoutingObserver.RoutingChangedCallba
     fun currentProfileId(): String? =
         activeProfile?.id ?: routingObserver.currentDevice?.let { Profile.from(it).id }
 
+    /**
+     * Load the linked preset now if [profileId] is the output playing. A link
+     * set for it would otherwise wait for the next change of output.
+     */
+    fun applyLinkNow(profileId: String): Boolean {
+        if(!prefs.get<Boolean>(R.string.key_device_profiles_enable))
+            return false
+        synchronized(lock) {
+            val profile = activeProfile ?: return false
+            if (profile.id != profileId)
+                return false
+            return loadLinkedPreset(profile)
+        }
+    }
+
     fun copy(source: Profile, destinations: Array<Profile>) {
         synchronized(lock) {
+            // The destinations load what the source loads: its preset, or its own settings
+            ProfilePresets.copyLink(source.id, destinations.map { it.id })
+
             if (source == activeProfile) {
                 // If source is active, store current settings in destination
                 destinations.forEach(::store)
@@ -118,7 +136,7 @@ class ProfileManager : BroadcastReceiver(), RoutingObserver.RoutingChangedCallba
                     File(srcDir, FILE_PROFILE_PRESET).copyTo(File(destDir, FILE_PROFILE_PRESET), true)
                     dest.save(File(destDir, FILE_PROFILE))
 
-                    if (dest == activeProfile) {
+                    if (dest == activeProfile && !loadLinkedPreset(dest)) {
                         Timber.d("Destination is active")
 
                         // If destination is active, overwrite & load current settings
@@ -143,6 +161,7 @@ class ProfileManager : BroadcastReceiver(), RoutingObserver.RoutingChangedCallba
 
     fun delete(profiles: Array<Profile>) {
         synchronized(lock) {
+            ProfilePresets.dropProfiles(profiles.map { it.id })
             profiles.forEach { profile ->
                 Timber.d("Deleting profile '${profile.id}'")
 
@@ -159,6 +178,10 @@ class ProfileManager : BroadcastReceiver(), RoutingObserver.RoutingChangedCallba
 
     private fun load(profile: Profile) {
         getProfileDirectory(profile.id).apply { mkdirs() }.let { srcDir ->
+            if (loadLinkedPreset(profile)) {
+                profile.save(File(getProfileDirectory(null), FILE_PROFILE))
+                return
+            }
             try {
                 // A profile changes effect settings, not how the effects
                 // screen is folded, so it leaves folded groups alone.
@@ -176,6 +199,30 @@ class ProfileManager : BroadcastReceiver(), RoutingObserver.RoutingChangedCallba
             }
 
             profile.save(File(getProfileDirectory(null), FILE_PROFILE))
+        }
+    }
+
+    /**
+     * Load the preset this output is linked to. False when it has none, or it
+     * is missing or unreadable; the output then gets its own settings, and the
+     * link is kept for when the file is back.
+     */
+    private fun loadLinkedPreset(profile: Profile): Boolean {
+        val name = when (val r = ProfilePresets.resolve(profile.id)) {
+            is PresetLinks.Resolved.Linked -> r.name
+            is PresetLinks.Resolved.Missing -> {
+                Timber.w("Linked preset '${r.name}' of '${profile.id}' is missing")
+                return false
+            }
+            PresetLinks.Resolved.Own -> return false
+        }
+        return try {
+            Preset(name).load(openFoldedGroups = false)
+            Timber.d("Loaded linked preset '$name' for '${profile.id}'")
+            true
+        } catch (ex: Exception) {
+            Timber.e(ex, "Linked preset '$name' of '${profile.id}' could not be loaded")
+            false
         }
     }
 

@@ -1,5 +1,6 @@
 package me.timschneeberger.rootlessjamesdsp.backup
 
+import me.timschneeberger.rootlessjamesdsp.R
 import me.timschneeberger.rootlessjamesdsp.model.room.BlockedApp
 import me.timschneeberger.rootlessjamesdsp.preference.BackupMaximumPreference
 import me.timschneeberger.rootlessjamesdsp.utils.Constants
@@ -42,6 +43,15 @@ class AppStateBackupTest {
     fun `an unreadable entry does not lose the others`() {
         val back = AppStateBackup.decodeSettings("""{"a":{"type":"int","value":"x"},"b":{"type":"string","value":"ok"},"c":{"type":"what","value":1}}""")
         assertEquals(mapOf("b" to "ok"), back)
+    }
+
+    @Test
+    fun `preset links per output go into a backup`() {
+        // An app setting is carried unless it is listed as tied to this phone
+        assertFalse(R.string.key_profile_preset_links in AppStateBackup.localKeys)
+        val links = """{"bluetooth_aa_bb":"Bass.tar","speaker":"Flat.tar"}"""
+        val back = AppStateBackup.decodeSettings(AppStateBackup.encodeSettings(mapOf("profile_preset_links" to links), emptySet()))
+        assertEquals(mapOf("profile_preset_links" to links), back)
     }
 
     @Test

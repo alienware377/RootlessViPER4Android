@@ -34,55 +34,47 @@ class RoutingObserver(val context: Context) : MediaRouter.Callback(), KoinCompon
             callbacks.forEach { it.onRoutingDeviceChanged(new) }
     }
 
-    private val AudioDeviceInfo.deviceGroup: DeviceGroup
-        get() = DeviceGroup.from(type)
-
     /*
         The route says what kind of output was picked, and the device of that kind
         is looked up. Some outputs fit none of the kinds a route can name: Android
         Auto, for one, plays to a car the route list knows nothing about, and the
         card then showed "Unknown error". There the device Android sends media to
         is asked for directly, and failing that the output still gets a profile
-        of its own, under "Unknown".
+        of its own, under "Unknown". See [chooseOutput] for the rules.
      */
-    private fun MediaRouter.RouteInfo.findOutputDevice(): Device =
-        findRouteDevice() ?: findMediaDevice() ?: Device("", "", DeviceGroup.OTHER)
+    private fun MediaRouter.RouteInfo.findOutputDevice(): Device {
+        val sinks = connectedSinks()
+        return chooseOutput(routeGroup(), sinks) { findMediaSink(sinks) }
+            ?.let { Device(it.productName, it.address, it.group) }
+            ?: Device("", "", DeviceGroup.OTHER)
+    }
 
-    private fun findMediaDevice(): Device? = sdkAbove(Build.VERSION_CODES.TIRAMISU) {
+    private fun MediaRouter.RouteInfo.routeGroup(): DeviceGroup? = when {
+        isDeviceSpeaker -> DeviceGroup.SPEAKER
+        isBluetooth -> DeviceGroup.BLUETOOTH
+        isUsb -> DeviceGroup.USB
+        isHeadphone -> DeviceGroup.ANALOG
+        isHdmi -> DeviceGroup.HDMI
+        else -> null
+    }
+
+    private fun connectedSinks(): List<Sink> =
+        context.getSystemService<AudioManager>()!!
+            .getDevices(AudioManager.GET_DEVICES_OUTPUTS)
+            .filter(AudioDeviceInfo::isSink)
+            .map { Sink(it.type, it.address, it.productName.toString()) }
+
+    /** The device Android plays media on, named after the matching sink */
+    private fun findMediaSink(sinks: List<Sink>): Sink? = sdkAbove(Build.VERSION_CODES.TIRAMISU) {
         val audioManager = context.getSystemService<AudioManager>()!!
         val attributes = AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA).build()
         runCatching { audioManager.getAudioDevicesForAttributes(attributes) }
             .onFailure { Timber.w(it, "Media output device not available") }
             .getOrNull()?.firstOrNull()?.let { target ->
-            val info = audioManager.getDevices(AudioManager.GET_DEVICES_OUTPUTS)
-                .find { it.type == target.type && it.address == target.address }
-            Device(info?.productName?.toString() ?: "", target.address, DeviceGroup.from(target.type))
-        }
-    }.valueOrNull()
-
-    private fun MediaRouter.RouteInfo.findRouteDevice(): Device? {
-        return context.getSystemService<AudioManager>()!!
-            .getDevices(AudioManager.GET_DEVICES_OUTPUTS)
-            .filter(AudioDeviceInfo::isSink)
-            .find { info ->
-                info.deviceGroup.let {
-                    when {
-                        isDeviceSpeaker -> it == DeviceGroup.SPEAKER
-                        isBluetooth -> it == DeviceGroup.BLUETOOTH
-                        isUsb -> it == DeviceGroup.USB
-                        isHeadphone -> it == DeviceGroup.ANALOG
-                        isHdmi -> it == DeviceGroup.HDMI
-                        else -> it == DeviceGroup.OTHER
-                    }
-                }
-            }?.let { device ->
-                Device(
-                    device.productName.toString(),
-                    device.address,
-                    device.deviceGroup
-                )
+                val name = sinks.find { it.type == target.type && it.address == target.address }?.productName
+                Sink(target.type, target.address, name ?: "")
             }
-    }
+    }.valueOrNull()
 
     private val MediaRouter.RouteInfo.isHdmi: Boolean
         @SuppressLint("DiscouragedApi")
@@ -242,6 +234,49 @@ class RoutingObserver(val context: Context) : MediaRouter.Callback(), KoinCompon
         private fun String.sanitize() = this.replace("[ \\;/:*?\"<>|&']".toRegex(),"_")
     }
 
+    /** A connected output, as far as choosing between them needs */
+    data class Sink(val type: Int, val address: String, val productName: String) {
+        val group: DeviceGroup get() = DeviceGroup.from(type)
+        fun isSame(other: Sink) = type == other.type && address == other.address
+    }
+
+    companion object {
+        /**
+         * Which connected output a route means.
+         *
+         * [routeGroup] is the kind of output the route names, or null when it
+         * names none. [mediaTarget] is where Android sends media (Android 13
+         * and up, otherwise null); it is only asked when needed.
+         *
+         * - One sink of the route's kind: that one.
+         * - Several (dual audio, LE Audio next to A2DP, a car and buds): the
+         *   media target, as long as it is of the same kind. While an output
+         *   connects or disconnects the media target can still be the old one,
+         *   and following it then would switch profile twice for nothing.
+         * - None: the media target, whatever it is.
+         * - A route of no known kind: the media target first. Phones always
+         *   list an earpiece or a telephony output, which used to match here
+         *   and hid the real output behind the "Unknown" profile.
+         */
+        fun chooseOutput(routeGroup: DeviceGroup?, sinks: List<Sink>, mediaTarget: () -> Sink?): Sink? {
+            if (routeGroup == null)
+                return mediaTarget() ?: sinks.firstOrNull { it.group == DeviceGroup.OTHER }
+
+            val matches = sinks.filter { it.group == routeGroup }
+            if (matches.size == 1)
+                return matches[0]
+
+            val media = mediaTarget()
+            if (matches.isEmpty())
+                return media
+
+            return media
+                ?.takeIf { it.group == routeGroup }
+                ?.let { m -> matches.find(m::isSame) ?: m }
+                ?: matches[0]
+        }
+    }
+
     enum class DeviceGroup(@StringRes val nameRes: Int) {
         /* WARNING: Names of existing enum members are used as stable ids and must not be changed */
         ANALOG(R.string.group_wired_headphones),
@@ -261,7 +296,11 @@ class RoutingObserver(val context: Context) : MediaRouter.Callback(), KoinCompon
                 AudioDeviceInfo.TYPE_WIRED_HEADPHONES -> ANALOG
                 AudioDeviceInfo.TYPE_BLUETOOTH_A2DP,
                 AudioDeviceInfo.TYPE_BLE_HEADSET,
-                AudioDeviceInfo.TYPE_BLE_SPEAKER -> BLUETOOTH
+                AudioDeviceInfo.TYPE_BLE_SPEAKER,
+                // Bluetooth too, though Android lists them apart: before, they
+                // all shared the "Unknown" profile
+                AudioDeviceInfo.TYPE_HEARING_AID,
+                AudioDeviceInfo.TYPE_BLE_BROADCAST -> BLUETOOTH
                 AudioDeviceInfo.TYPE_USB_DEVICE,
                 AudioDeviceInfo.TYPE_USB_ACCESSORY,
                 AudioDeviceInfo.TYPE_USB_HEADSET -> USB

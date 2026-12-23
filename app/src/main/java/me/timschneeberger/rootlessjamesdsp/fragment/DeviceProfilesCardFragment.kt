@@ -1,5 +1,6 @@
 package me.timschneeberger.rootlessjamesdsp.fragment
 
+import android.content.SharedPreferences
 import android.content.res.Configuration
 import android.os.Bundle
 import android.view.LayoutInflater
@@ -13,14 +14,23 @@ import me.timschneeberger.rootlessjamesdsp.R
 import me.timschneeberger.rootlessjamesdsp.adapter.RoundedRipplePreferenceGroupAdapter
 import me.timschneeberger.rootlessjamesdsp.preference.DropDownPreference
 import me.timschneeberger.rootlessjamesdsp.utils.ProfilePower
+import me.timschneeberger.rootlessjamesdsp.utils.ProfilePresets
 import me.timschneeberger.rootlessjamesdsp.utils.RoutingObserver
 import me.timschneeberger.rootlessjamesdsp.utils.extensions.ContextExtensions.showChoiceAlert
 import me.timschneeberger.rootlessjamesdsp.utils.extensions.ContextExtensions.showMultipleChoiceAlert
 import me.timschneeberger.rootlessjamesdsp.utils.extensions.ContextExtensions.toast
+import me.timschneeberger.rootlessjamesdsp.utils.preferences.Preferences
 import org.koin.android.ext.android.inject
 
 class DeviceProfilesCardFragment : PreferenceFragmentCompat(), RoutingObserver.RoutingChangedCallback {
     private val routingObserver: RoutingObserver by inject()
+    private val prefsApp: Preferences.App by inject()
+    // Held here: preferences only keep a weak reference to their listeners
+    private val linksListener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+        // Links change from the dialog, from the preset library and from a restore
+        if (key == getString(R.string.key_profile_preset_links) || key == getString(R.string.key_profile_power_off))
+            onRoutingDeviceChanged(routingObserver.currentDevice)
+    }
     private val profileActive get() = findPreference<DropDownPreference>(getString(R.string.key_profile_active))
     private val app
         get() = requireActivity().application as MainApplication
@@ -29,16 +39,20 @@ class DeviceProfilesCardFragment : PreferenceFragmentCompat(), RoutingObserver.R
         addPreferencesFromResource(R.xml.device_profile_preferences)
         profileActive?.onMenuItemClick = {
             when(it) {
-                0 -> openCopyDialog()
-                1 -> openDeleteDialog()
-                2 -> openPowerDialog()
+                0 -> openPresetsDialog()
+                1 -> context?.let(ProfilePresets::saveCurrentToLinked)
+                2 -> openCopyDialog()
+                3 -> openDeleteDialog()
+                4 -> openPowerDialog()
             }
         }
 
         routingObserver.registerOnRoutingChangeListener(this)
+        prefsApp.registerOnSharedPreferenceChangeListener(linksListener)
     }
 
     override fun onDestroy() {
+        prefsApp.unregisterOnSharedPreferenceChangeListener(linksListener)
         routingObserver.unregisterOnRoutingChangeListener(this)
         super.onDestroy()
     }
@@ -49,7 +63,9 @@ class DeviceProfilesCardFragment : PreferenceFragmentCompat(), RoutingObserver.R
     }
 
     override fun onRoutingDeviceChanged(device: RoutingObserver.Device?) {
-        val name = device?.name ?: getString(R.string.unknown_error)
+        val ctx = context ?: return
+        val name = device?.let { ProfilePresets.describe(ctx, it.name, it.id) }
+            ?: getString(R.string.unknown_error)
         // Say so when this output has processing switched off, or the card
         // would show a device with no hint of why nothing is happening
         profileActive?.summary =
@@ -106,6 +122,13 @@ class DeviceProfilesCardFragment : PreferenceFragmentCompat(), RoutingObserver.R
             ) { destProfiles ->
                  app.profileManager.copy(srcProfile, destProfiles.toTypedArray())
             }
+        }
+    }
+
+    private fun openPresetsDialog() {
+        val ctx = context ?: return
+        ProfilePresets.showLinksDialog(ctx) {
+            onRoutingDeviceChanged(routingObserver.currentDevice)
         }
     }
 

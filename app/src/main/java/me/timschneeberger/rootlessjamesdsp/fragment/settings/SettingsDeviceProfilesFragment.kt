@@ -5,12 +5,14 @@ import androidx.preference.Preference
 import me.timschneeberger.rootlessjamesdsp.R
 import me.timschneeberger.rootlessjamesdsp.utils.Constants
 import me.timschneeberger.rootlessjamesdsp.utils.ProfilePower
+import me.timschneeberger.rootlessjamesdsp.utils.ProfilePresets
 import me.timschneeberger.rootlessjamesdsp.utils.extensions.ContextExtensions.showAlert
 
 class SettingsDeviceProfilesFragment : SettingsBaseFragment() {
 
     private val profilesInfo by lazy { findPreference<Preference>(getString(R.string.key_device_profiles_info)) }
     private val powerFollow by lazy { findPreference<Preference>(getString(R.string.key_profile_power_follow)) }
+    private val presetOutputs by lazy { findPreference<Preference>(getString(R.string.key_profile_preset_outputs)) }
     private val powerOutputs by lazy { findPreference<Preference>(getString(R.string.key_profile_power_outputs)) }
 
     override fun onCreatePreferences(savedInstanceState: Bundle?, rootKey: String?) {
@@ -29,6 +31,11 @@ class SettingsDeviceProfilesFragment : SettingsBaseFragment() {
             // The value is only written once this returns, and applying reads it
             if (newValue == true)
                 view?.post { context?.let(ProfilePower::applyCurrent) }
+            true
+        }
+
+        presetOutputs?.setOnPreferenceClickListener {
+            context?.let { ProfilePresets.showLinksDialog(it) }
             true
         }
 
