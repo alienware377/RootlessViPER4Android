@@ -42,8 +42,6 @@ class ProcessedRecording(
     private val onStartFailed: () -> Unit = {},
     private val onChanged: () -> Unit,
 ) {
-    private enum class Reason { USER, FORMAT, SERVICE }
-
     private class Active(val recorder: WavRecorder, val uri: Uri, val sampleRate: Int)
 
     private val app = context.applicationContext
@@ -83,7 +81,7 @@ class ProcessedRecording(
     fun close() {
         closed = true
         try { app.unregisterLocalReceiver(requestReceiver) } catch (_: IllegalArgumentException) {}
-        stop(Reason.SERVICE, async = false)
+        end(StopReason.SERVICE, async = false)
         worker.shutdown()
     }
 
@@ -91,7 +89,7 @@ class ProcessedRecording(
     fun onPipelineStarting(rate: Int) {
         sampleRate = rate
         val current = synchronized(lock) { active }
-        if (current != null && current.sampleRate != rate) stop(Reason.FORMAT)
+        if (current != null && current.sampleRate != rate) end(StopReason.FORMAT)
     }
 
     /** Audio thread: a buffer of processed samples, interleaved stereo. */
@@ -107,7 +105,10 @@ class ProcessedRecording(
     /** Requests only; the work runs on a thread of its own so a slow disk never stalls the screen. */
     fun start() = onWorker { startNow() }
 
-    fun stop(): Unit = stop(Reason.USER)
+    fun stop(): Unit = end(StopReason.USER)
+
+    /** Stops with a reason other than a plain stop, so the message can say why. */
+    fun stop(reason: StopReason): Unit = end(reason)
 
     private fun onWorker(job: () -> Unit) {
         try { worker.execute(job) }
@@ -172,7 +173,7 @@ class ProcessedRecording(
         }
     }
 
-    private fun stop(reason: Reason, async: Boolean = true) {
+    private fun end(reason: StopReason, async: Boolean = true) {
         val entry = detach() ?: return
         // Shutting the service down waits on the main thread, so it waits less.
         val job = { finish(entry, entry.recorder.finish(if (async) 5_000 else 2_000), reason) }
@@ -203,11 +204,11 @@ class ProcessedRecording(
             current
         }
         changed()
-        finish(entry, summary, Reason.SERVICE)
+        finish(entry, summary, StopReason.SERVICE)
     }
 
     /** Publishes or discards the finished file and says what happened. */
-    private fun finish(entry: Active, summary: WavRecorder.Summary?, reason: Reason) {
+    private fun finish(entry: Active, summary: WavRecorder.Summary?, reason: StopReason) {
         if (summary == null) {
             // The writer is stuck on the disk. The pending item stays in the
             // journal and is repaired at the next start.
@@ -231,14 +232,10 @@ class ProcessedRecording(
         }
 
         val lostSeconds = summary.droppedFrames.toDouble() / entry.sampleRate
-        when {
-            failed || (kept && !visible) -> say(R.string.record_failed_write)
-            !kept -> say(R.string.record_nothing_to_save)
-            summary.end == WavRecorder.End.SIZE_LIMIT -> say(R.string.record_stopped_size)
-            lostSeconds > 0.0 -> say(R.string.record_saved_gaps, lostSeconds)
-            reason == Reason.FORMAT -> say(R.string.record_stopped_format)
-            else -> say(R.string.record_saved)
-        }
+        val message = RecordingOutcome.message(
+            failed, kept, visible, summary.end == WavRecorder.End.SIZE_LIMIT, lostSeconds, reason
+        )
+        if (message == R.string.record_saved_gaps) say(message, lostSeconds) else say(message)
     }
 
     // Messages
