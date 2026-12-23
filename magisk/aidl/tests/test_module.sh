@@ -323,6 +323,16 @@ expect "  and install.prop keeps neither its exe nor its interface library" \
 FPID=search install_case lonehelpervv "$R" "$T/d1.props"
 expect "  with no answer either, the manifest decides" \
   "$(sed -n 's/^hal_version=//p;s/^version_source=//p' "$MP/install.prop" | tr '\n' ' ')" "3 manifest "
+# The manifest says V2, as the helper's library does, but the factory answers
+# V3: the guess agrees with the manifest and must still not veto the answer.
+mkvintf "$R/vendor/etc/vintf/manifest.xml" 2
+BINDER_V=3 FPID=search install_case lonehelpermf "$R" "$T/d1.props"; rc=$?
+expect "  a guess that agrees with the manifest but not with the factory's answer: the answer decides" \
+  "$(sed -n 's/^hal_version=//p;s/^version_source=//p' "$MP/install.prop" | tr '\n' ' ')" "3 binder "
+[ $rc = 0 ] || sed 's/^/        | /' "$T/install-lonehelpermf.log"
+FPID=search install_case lonehelpermfvv "$R" "$T/d1.props"
+expect "  and with no answer, the guess that agrees with the manifest is used" \
+  "$(sed -n 's/^hal_version=//p;s/^version_source=//p' "$MP/install.prop" | tr '\n' ' ')" "2 mapped "
 rm -rf "$R/proc/2201" "$R/proc/300"; mkfactory "$R" /vendor/bin/hw/audiohalservice.qti 2; mkvintf "$R/vendor/etc/vintf/manifest.xml" 2
 
 # The factory runs from an APEX with its own config, and the guess is a helper.
@@ -666,6 +676,30 @@ NOEXE=1 NOFX=1 DECOY=2201 DUMPSYS="-" PIDOF="-" DECOY_LOOP_AT="3 6 9" svc_case "
 ok "a guessed factory pid that keeps changing: not a crash loop" $?
 NOEXE=1 NOFX=1 DECOY=2201 DUMPSYS="-" PIDOF="-" DECOY_LOOP_AT="3 6 9" svc_case "28939" "29220 29221 29222 29223"
 [ -d "$B/configs.rejected" ] && grep -q "kept restarting" "$B/status"; ok "  audioserver restarting three times still is" $?
+# Both have effect libraries loaded and neither has ours at the first look,
+# so the helper listed first is the guess. The factory comes back with our
+# library while the guess is still up, and only the helper moving makes the
+# watch look again.
+NOEXE=1 DECOY=2201 DECOY_FX=1 FIRST_LOADED=libother.so DUMPSYS="-" PIDOF="-" DECOY_LOOP_AT="6" LOOP_AT="3 12 15 18" \
+  svc_case "28939 31375 31376 31377 31378" "29220"
+grep -q "pid 2201 is a guess" "$B/boot.log" &&
+  grep -q "pid 31375 has librv4a_aidl_v2.so loaded, so it is the factory" "$B/boot.log" &&
+  ! grep -q -e "restart: factory 2201" -e "restart: factory 2202" -e "-> 31375" "$B/boot.log"
+ok "a guessed pid moves and our library names the factory: taken for sure, the move not counted" $?
+grep -q "restart: factory 31375 -> 31376" "$B/boot.log" && grep -q "restart: factory 31377 -> 31378" "$B/boot.log" &&
+  [ -d "$B/configs.rejected" ] && grep -q "kept restarting" "$B/status"
+ok "  and its restarts after that are counted" $?
+# The same, but the helper never moves: the check after boot finds the
+# factory by our library, and the helper's other interface library is not
+# held against the install.
+NOEXE=1 DECOY=2201 DECOY_FX=1 DECOY_NDKV=3 FIRST_LOADED=libother.so DUMPSYS="-" PIDOF="-" CRASH_AT=3 \
+  svc_case "28939 31375" "29220"
+grep -q "pid 2201 is a guess" "$B/boot.log" &&
+  grep -q "librv4a_aidl_v2.so is loaded in pid 31375, not in pid 2201, so pid 31375 is the factory" "$B/boot.log" &&
+  grep -q "factory pid 31375: librv4a_aidl_v2.so loaded: yes, interface library V2" "$B/boot.log"
+ok "the check after boot hands over to the process with our library" $?
+[ -d "$CF" ] && [ ! -d "$B/configs.rejected" ] && grep -q "running" "$B/status" && ! grep -q "restart: factory" "$B/boot.log"
+ok "  status running, and the helper's V3 library switches nothing off" $?
 # Linked statically and no dumpsys --pid: the search finds nothing, but our
 # library names the factory.
 NOEXE=1 STATIC=1 BINDER_V=2 DUMPSYS="-" svc_case "28939" "29220"

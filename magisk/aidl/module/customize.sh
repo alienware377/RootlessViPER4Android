@@ -79,7 +79,7 @@ case "$KIND" in
 esac
 
 FPID="$(rv4a_factory_pid)"
-FPIDS="$FPID"; FEXE=""; FAPEX=""; FNDK=""; FNDK_NOTE="none (linked in)"; KEEP_EXE=""; GUESSED=""
+FPIDS="$FPID"; FEXE=""; FAPEX=""; FNDK=""; FNDK_NOTE="none (linked in)"; FNDK_DROP=""; KEEP_EXE=""; GUESSED=""
 if [ -n "$FPID" ]; then
   FEXE="$(rv4a_factory_exe "$FPID")"
   # The boot scripts look for this exe first, so only a sure answer is kept.
@@ -117,11 +117,21 @@ fi
 # --- 2. which version? ------------------------------------------------------
 BV="$(rv4a_binder_version)"
 VV="$(rv4a_vintf_effect_version)"
-if [ -n "$GUESSED" ] && [ -n "$FNDK" ] && [ "$FNDK" != "$BV" ] && [ "$FNDK" != "$VV" ]; then
-  ui_print "- The V$FNDK interface library of those processes does not count:"
-  ui_print "  neither the factory's answer nor the manifests agree with it."
-  FNDK=""
-  FNDK_NOTE="not used (the factory is a guess)"
+# With a guessed factory its library only counts when it agrees with the
+# factory's answer, or with the manifests when the factory gave none. The
+# binder answer is sure, so a guess must never veto it.
+if [ -n "$GUESSED" ] && [ -n "$FNDK" ]; then
+  if [ -n "$BV" ]; then
+    if [ "$FNDK" != "$BV" ]; then FNDK_DROP="the factory's answer does not agree with it."; fi
+  elif [ "$FNDK" != "$VV" ]; then
+    FNDK_DROP="the factory gave no answer and the manifests do not agree with it."
+  fi
+  if [ -n "$FNDK_DROP" ]; then
+    ui_print "- The V$FNDK interface library of those processes does not count:"
+    ui_print "  $FNDK_DROP"
+    FNDK=""
+    FNDK_NOTE="not used (the factory is a guess)"
+  fi
 fi
 ui_print "- Version reported by the factory: ${BV:-no answer}"
 ui_print "  interface library it has loaded: ${FNDK:-$FNDK_NOTE}"
