@@ -135,6 +135,8 @@ on every manager, which an overlay of the whole partition does not allow.
 Boot safety (`post-fs-data.sh`, `service.sh`, `action.sh`):
 
 - Two boots that do not complete switch the module off (as the legacy one).
+  When boot has completed already at that point (late-load root, or root
+  loaded a second time), there is no boot to watch and nothing is counted.
 - Before mounting: if the vendor build, the declared effect HAL version or a
   stock config changed since install, or a copy or the library fail a check,
   the copies are set aside for good. The device is stock whenever they are
@@ -144,7 +146,10 @@ Boot safety (`post-fs-data.sh`, `service.sh`, `action.sh`):
   audioserver within three minutes count as a crash loop, for the whole
   boot. Either way the copies are set aside, our mounts are taken away (so
   the HAL's next start reads the stock files and sound comes back without a
-  reboot) and a notification is posted.
+  reboot) and a notification is posted. After a restart the factory's new
+  process is found by its executable, since other vendor processes can map
+  the same effect interface library. Only the newest `service.sh` watches:
+  one started earlier in the same boot stops when a newer one starts.
 - Once boot completed and things are quiet for 15 s: our library must be in
   the factory's memory with the matching version (binder answer or loaded
   library); otherwise the status says what is missing.
