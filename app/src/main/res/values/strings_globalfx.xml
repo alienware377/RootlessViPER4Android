@@ -46,6 +46,8 @@
     <string name="global_taken_over_title">Another app took over the sound effect</string>
     <string name="global_taken_over_text">Global mode stopped changing the sound. Tap Take back to try again.</string>
     <string name="global_take_back">Take back</string>
+    <string name="global_dropped_title">Android\'s audio service keeps dropping the sound effect</string>
+    <string name="global_dropped_text">Global mode could not keep the sound effect running after Android\'s audio service dropped it, so it is now left off. Tap Take back to try again. The check screen shows what happened.</string>
     <string name="global_resume_title">Global mode was stopped</string>
     <string name="global_resume_text">Tap to turn it back on</string>
 

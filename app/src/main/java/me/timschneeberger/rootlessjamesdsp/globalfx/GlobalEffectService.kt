@@ -16,6 +16,7 @@ import android.media.audiofx.AudioEffect
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import androidx.core.app.NotificationCompat
 import androidx.core.content.getSystemService
 import me.timschneeberger.rootlessjamesdsp.BuildConfig
@@ -75,6 +76,13 @@ class GlobalEffectService : BaseAudioProcessorService() {
             mainHandler.post {
                 pushAlert(getString(R.string.global_taken_over_title),
                     getString(R.string.global_taken_over_text), withTakeBack = true)
+            }
+        }
+
+        override fun onRecoveryStopped(sessionId: Int) {
+            mainHandler.post {
+                pushAlert(getString(R.string.global_dropped_title),
+                    getString(R.string.global_dropped_text), withTakeBack = true)
             }
         }
     }
@@ -165,7 +173,14 @@ class GlobalEffectService : BaseAudioProcessorService() {
         target = GlobalMode.target(this)
         when (target) {
             GlobalMode.Target.ALL -> host.attach(0, null, GlobalEffectHost.Source.ALL_SOUND)
-            GlobalMode.Target.APPS -> sessionManager = GlobalSessionManager(this, host).also { it.pollOnce(false) }
+            GlobalMode.Target.APPS -> {
+                sessionManager = GlobalSessionManager(this, host).also { it.pollOnce(false) }
+                // Players that announced themselves before this (while all
+                // sound was the target, or while processing was off) and have
+                // not said goodbye since.
+                GlobalMode.openSessions(GlobalMode.recentBroadcasts(), SystemClock.elapsedRealtime(), packageName)
+                    .forEach { host.attach(it.session, it.pkg, GlobalEffectHost.Source.ANNOUNCED) }
+            }
         }
         pendingSessionIntents.forEach(::handleSessionIntent)
         pendingSessionIntents.clear()
