@@ -40,6 +40,9 @@
     <string name="record_root_needs_microphone">录制需要录音权限。该权限仅用于获取正在播放的声音，绝不会调用麦克风。</string>
     <string name="record_root_silent_hint">尽管有内容正在播放，但已经几秒钟没有声音输入了。某些应用例如 Spotify，不允许以此方式录制其声音，因此文件可能会静音。</string>
     <string name="record_root_capture_lost">录制已停止，因为无法再捕获声音。</string>
+    <string name="record_stopped_capture_lost">录音已保存。已停止，因为无法再捕获声音。</string>
+    <string name="record_stopped_capture_ended">录音已保存。已停止，因为屏幕捕获已结束，例如当另一个应用开始录制屏幕时。</string>
+    <string name="record_nothing_capture_ended">未录制任何内容。屏幕捕获已结束，例如当另一个应用开始录制屏幕时。</string>
     <string name="notification_recording_root_text">正在保存带有音效的声音。</string>
     <!-- Permission request notifications -->
     <string name="notification_request_permission_title">启动 RootlessViPER4Android 需要用户操作</string>
@@ -296,7 +299,7 @@
     <string name="hpsurround_room">房间反射</string>
     <string name="about_version_summary">%1$s（基于 RootlessJamesDSP %2$s）</string>
     <string name="chain_order_title">处理顺序</string>
-    <string name="chain_order_explainer">这是效果应用于音频的顺序，不是屏幕上卡片的顺序。输出限制器始终最后运行。</string>
+    <string name="chain_order_explainer">这是效果应用于音频的顺序，不是屏幕上卡片的顺序。输出限制器始终最后运行。参数均衡器与任意响应均衡器运行在同一位置，因此移动该行会同时移动两者。</string>
     <string name="chain_order_reset">重置</string>
     <string name="chain_order_button">处理顺序...</string>
     <string name="liveprog_slot_2">Liveprog 脚本 2</string>
@@ -785,6 +788,7 @@
     <string name="profiles_info_title">什么是按设备配置？</string>
     <string name="profiles_info">点击查看文档</string>
     <string name="profiles_info_content">启用此设置后，每个音频设备都会分配一个单独的音频配置。 当输出设备更改时，此应用程序将自动在设备配置文件之间切换。  \n\n连接的每个新设备都以空白配置文件开始。 然后，您可以配置它或从另一个设备配置文件复制设置。\n\n注意：启用此功能时，预设仅应用于活动配置文件。 不活动的配置文件保持不变。</string>
+    <string name="profiles_info_links">按输出设置预设：输出不再记住上次的设置，而是可以在每次切换到它时加载已保存的预设，例如扬声器用一个预设，耳机用另一个。关联输出播放期间所做的更改在切换离开时不会被保留。若要保留，请使用“将更改保存到关联的预设”。该输出自身的设置保持不变，移除关联后会恢复。</string>
     <string name="profiles_manage_hint">点击主界面上的“活动设备配置文件”按钮来复制或删除配置文件。</string>
     <string name="app_behavior">应用行为</string>
     <string name="exclude_app_from_recents">从最近使用的应用程序中排除</string>
@@ -861,6 +865,9 @@
     <string name="appearance_navigation_title">底部导航栏</string>
     <string name="appearance_nav_hide">滚动时隐藏底部导航栏</string>
     <string name="appearance_show_icons">显示类别图标</string>
+    <string name="appearance_app_language">语言</string>
+    <string name="appearance_app_language_summary">为此应用单独设置语言，区别于系统全局语言</string>
+    <string name="appearance_app_language_unavailable">此设备不支持单独为应用设置语言</string>
     <string name="backup_settings">备份与恢复</string>
     <string name="backup_settings_summary">自动和手动备份</string>
     <string name="backup_frequency">备份频率</string>
@@ -1144,6 +1151,18 @@
     <string name="device_profile_manage_delete">删除配置文件…</string>
     <string name="profile_power_outputs_menu">按输出处理...</string>
     <string name="device_profile_processing_off">%1$s，处理已关闭</string>
+    <string name="device_profile_linked_preset">%1$s，预设 %2$s</string>
+    <string name="profile_presets_menu">按输出设置预设...</string>
+    <string name="profile_presets_save_menu">将更改保存到关联的预设</string>
+    <string name="profile_presets_title">按输出设置预设</string>
+    <string name="profile_presets_summary">为每个输出选择已保存的预设。每次切换到该输出时都会加载它。</string>
+    <string name="profile_presets_own">自有设置（自动记住）</string>
+    <string name="profile_presets_own_short">自有设置</string>
+    <string name="profile_presets_item">%1$s：%2$s</string>
+    <string name="profile_presets_now_playing">%1$s（正在播放）</string>
+    <string name="profile_presets_missing">%1$s (缺失)</string>
+    <string name="profile_presets_none_saved">尚未保存任何预设。请先在预设库中保存一个，然后在此处关联。</string>
+    <string name="profile_presets_save_none">此输出没有关联的预设。请先通过“按输出设置预设”关联一个。</string>
     <string name="profile_power_follow">按输出切换处理</string>
     <string name="profile_power_follow_summary">每个输出都会记住是否在其上运行处理，更改输出会相应地打开或关闭处理。如果处理关闭时 Android 关闭了应用，则它在应用再次打开之前无法注意到新的输出。</string>
     <string name="profile_power_follow_unavailable">尚不可用：处理无法在不询问您的情况下恢复开启。请通过 Shizuku 或 ADB 授予一次捕获权限，如设置指南中所述，并允许“显示在其他应用上层”。</string>

@@ -42,8 +42,10 @@
     <string name="global_start_failed_title">无法启动全局模式</string>
     <string name="global_start_failed_text">安卓系统拒绝了这个效果：%1$s。打开检查屏幕了解详情。</string>
     <string name="global_taken_over_title">另一个应用接管了声音效果</string>
-    <string name="global_taken_over_text">全局模式已停止改变声音。点击“夺回”重试。</string>
-    <string name="global_take_back">夺回</string>
+    <string name="global_taken_over_text">全局模式已停止改变声音。点击“接管”重试。</string>
+    <string name="global_take_back">接管</string>
+    <string name="global_dropped_title">Android 的音频服务反复丢弃音效</string>
+    <string name="global_dropped_text">Android 的音频服务丢弃音效后，全局模式无法让它继续运行，因此音效现已关闭。点击“接管”可重试。检查界面会显示发生了什么。</string>
     <string name="global_resume_title">全局模式已停止</string>
     <string name="global_resume_text">点击以重新开启</string>
     <!-- Global mode: check screen -->
