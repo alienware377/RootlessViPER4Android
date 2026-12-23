@@ -188,6 +188,74 @@ class SessionDumpSelectorTest {
         assertSame(withTrack, root.sessions)
     }
 
+    private val soundPool = AudioSessionDumpEntry(10050, "pkg.sounds", "USAGE_ASSISTANCE_SONIFICATION", "CONTENT_TYPE_SONIFICATION")
+
+    @Test
+    fun anIdleSoundPoolPlayerDoesNotCauseAFallback() {
+        // Nothing plays, but a SoundPool player on session 0 is listed, as it usually is. That
+        // used to be a session entry, so no other method was tried, and it still is not.
+        val policyDump = AudioPolicyServiceDump(hashMapOf(9 to entry), hashMapOf("com.example.player" to true))
+        var policyCalls = 0
+        val service = AudioServiceDump(hashMapOf(), listOf(soundPool), listsSessionZero = true)
+        val dump = { m: Method ->
+            when (m) {
+                Method.AudioPolicyService -> { policyCalls++; policyDump }
+                Method.AudioService -> service
+                Method.AudioFlingerService -> null
+            }
+        }
+
+        val r = SessionDumpSelector.select(order, Method.AudioService, true, true, dump)
+        assertEquals(1, policyCalls)
+        assertTrue(r.sessions is AudioServiceDump)
+        assertTrue(r.sessions!!.sessions.isEmpty())
+        assertSame(policyDump, r.policy)
+
+        // The root manager neither reads the policy nor falls back to it.
+        policyCalls = 0
+        val root = SessionDumpSelector.select(order, Method.AudioService, true, false, dump)
+        assertEquals(0, policyCalls)
+        assertSame(service, root.sessions)
+    }
+
+    @Test
+    fun thePolicyIsReadOnceWhenTheLookupLeavesNothing() {
+        // A player without a session that is not captured (no session 0 here): the lookup reads
+        // the policy, finds nothing to add, and the fallback reuses that read.
+        val ringtone = AudioSessionDumpEntry(10051, "pkg.ring", "USAGE_NOTIFICATION_RINGTONE", "CONTENT_TYPE_SONIFICATION")
+        val policyDump = AudioPolicyServiceDump(hashMapOf(9 to entry), hashMapOf())
+        var policyCalls = 0
+        val dump = { m: Method ->
+            when (m) {
+                Method.AudioPolicyService -> { policyCalls++; policyDump }
+                Method.AudioService -> AudioServiceDump(hashMapOf(), listOf(ringtone))
+                Method.AudioFlingerService -> null
+            }
+        }
+
+        val r = SessionDumpSelector.select(order, Method.AudioService, true, true, dump)
+        assertEquals(1, policyCalls)
+        assertSame(policyDump, r.sessions)
+        assertSame(policyDump, r.policy)
+    }
+
+    @Test
+    fun aFailedLookupReadIsNotRepeatedByTheFallback() {
+        val ringtone = AudioSessionDumpEntry(10051, "pkg.ring", "USAGE_NOTIFICATION_RINGTONE", "CONTENT_TYPE_SONIFICATION")
+        var policyCalls = 0
+        val dump = { m: Method ->
+            when (m) {
+                Method.AudioPolicyService -> { policyCalls++; throw IllegalStateException("policy") }
+                Method.AudioService -> AudioServiceDump(hashMapOf(), listOf(ringtone))
+                Method.AudioFlingerService -> null
+            }
+        }
+        val r = SessionDumpSelector.select(order, Method.AudioService, true, true, dump)
+        assertEquals(1, policyCalls)
+        assertNull(r.sessions)
+        assertNull(r.policy)
+    }
+
     @Test
     fun otherManagersDoNotReadThePolicyForTheLog() {
         val f = Fake(Out.FILLED, Out.FILLED, this)

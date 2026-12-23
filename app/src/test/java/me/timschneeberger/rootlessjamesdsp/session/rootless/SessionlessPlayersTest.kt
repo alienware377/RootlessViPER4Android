@@ -9,6 +9,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import timber.log.Timber
 
 /** Bookkeeping for players the audio service lists without a session id (AAudio streams). */
 class SessionlessPlayersTest {
@@ -130,5 +131,105 @@ class SessionlessPlayersTest {
         db.addSession(0, 10228, "pkg.u10228")
         assertTrue(db.sessionList.isEmpty())
         assertEquals(0, problems)
+    }
+
+    private fun track(uid: Int, usage: String = "AUDIO_USAGE_MEDIA", flags: Int = 0) =
+        AudioSessionDumpEntry(uid, "pkg.u$uid", usage, "AUDIO_CONTENT_TYPE_UNKNOWN", flags)
+
+    @Test
+    fun onlySessionsWithThePlayersUsageAreTaken() {
+        // A recording client prints usage UNKNOWN; a stream that plays has the player's usage.
+        val resolved = SessionlessPlayers.resolve(
+            AudioServiceDump(hashMapOf(), listOf(media(10228))),
+            policy(4400 to track(10228, "AUDIO_USAGE_UNKNOWN"), 4321 to track(10228))
+        )
+        assertEquals(setOf(4321), resolved.sessions.keys)
+        assertEquals(setOf(4321), resolved.resolvedSessions)
+
+        // With only the other one listed, the player keeps its placeholder.
+        val alone = SessionlessPlayers.resolve(
+            AudioServiceDump(hashMapOf(), listOf(media(10228))),
+            policy(4400 to track(10228, "AUDIO_USAGE_UNKNOWN"))
+        )
+        assertEquals(setOf(SessionlessPlayers.keyFor(10228)), alone.sessions.keys)
+        assertTrue(alone.resolvedSessions.isEmpty())
+    }
+
+    @Test
+    fun sessionsThatOptedOutOfCaptureAreNotTaken() {
+        val game = AudioSessionDumpEntry(10400, "pkg.u10400", "USAGE_GAME", "CONTENT_TYPE_UNKNOWN")
+        val resolved = SessionlessPlayers.resolve(
+            AudioServiceDump(hashMapOf(), listOf(game)),
+            policy(4600 to track(10400, "AUDIO_USAGE_GAME", flags = 0x1400),
+                4601 to track(10400, "AUDIO_USAGE_GAME", flags = 0x800))
+        )
+        assertEquals(setOf(4601), resolved.sessions.keys)
+    }
+
+    @Test
+    fun aSessionThatIsNotCapturedDoesNotHideThePlayer() {
+        // The uid's call session is dropped by the database, so the player still needs its entry.
+        val resolved = SessionlessPlayers.resolve(
+            AudioServiceDump(hashMapOf(200 to voice(10228)), listOf(media(10228))), null)
+        assertEquals(setOf(200, SessionlessPlayers.keyFor(10228)), resolved.sessions.keys)
+
+        val db = database(muteEffects = false)
+        db.update(resolved)
+        assertEquals(setOf(SessionlessPlayers.keyFor(10228)), db.sessionList.keys)
+    }
+
+    @Test
+    fun aLookupSessionWithoutAMuteEffectIsSkippedQuietly() {
+        val db = database(muteEffects = true)
+        var problems = 0
+        var makes = 0
+        db.makeMuteEffect = { _, _ -> makes++; null }
+        db.setOnAppProblemListener(object : RootlessSessionDatabase.OnAppProblemListener {
+            override fun onAppProblemDetected(uid: Int) { problems++ }
+        })
+        val chrome = SessionlessPlayers.resolve(
+            AudioServiceDump(hashMapOf(), listOf(media(10228))), policy(4321 to track(10228)))
+
+        db.update(chrome)
+        db.update(chrome)
+        assertTrue(db.sessionList.isEmpty())
+        assertEquals(0, problems)
+        // Not tried again while it stays listed.
+        assertEquals(1, makes)
+
+        // Once it is gone it may be tried again.
+        db.update(AudioServiceDump(hashMapOf()))
+        db.update(chrome)
+        assertEquals(2, makes)
+        assertEquals(0, problems)
+
+        // A session the audio service lists itself is still reported when it fails.
+        db.update(AudioServiceDump(hashMapOf(500 to media(10300))))
+        assertEquals(1, problems)
+    }
+
+    @Test
+    fun aRefusedPlaceholderIsWarnedAboutOnce() {
+        val warnings = mutableListOf<String>()
+        val tree = object : Timber.Tree() {
+            override fun log(priority: Int, tag: String?, message: String, t: Throwable?) {
+                if (priority >= 5 /* Log.WARN */) warnings.add(message)
+            }
+        }
+        Timber.plant(tree)
+        try {
+            val db = database(muteEffects = true)
+            val chrome = SessionlessPlayers.resolve(
+                AudioServiceDump(hashMapOf(), listOf(media(10228))), null)
+            repeat(3) { db.update(chrome) }
+            assertEquals(1, warnings.size)
+
+            // It leaves and comes back: that is worth a new warning.
+            db.update(AudioServiceDump(hashMapOf()))
+            db.update(chrome)
+            assertEquals(2, warnings.size)
+        } finally {
+            Timber.uproot(tree)
+        }
     }
 }

@@ -2,9 +2,12 @@ package me.timschneeberger.rootlessjamesdsp.session.rootless
 
 import android.content.Context
 import android.content.Intent
+import android.media.audiofx.AudioEffect
 import me.timschneeberger.rootlessjamesdsp.model.AudioSessionDumpEntry
 import me.timschneeberger.rootlessjamesdsp.model.IEffectSession
 import me.timschneeberger.rootlessjamesdsp.model.rootless.MutedEffectSession
+import me.timschneeberger.rootlessjamesdsp.session.dump.data.AudioServiceDump
+import me.timschneeberger.rootlessjamesdsp.session.dump.data.ISessionInfoDump
 import me.timschneeberger.rootlessjamesdsp.session.shared.BaseSessionDatabase
 import me.timschneeberger.rootlessjamesdsp.utils.MutedAudioEffectFactory
 import timber.log.Timber
@@ -12,6 +15,8 @@ import timber.log.Timber
 class RootlessSessionDatabase(context: Context) : BaseSessionDatabase(context) {
 
     private val factory by lazy { MutedAudioEffectFactory() }
+    // Goes through here so the bookkeeping can run without a device.
+    internal var makeMuteEffect: (Int, String) -> AudioEffect? = { sid, pkg -> factory.make(sid, pkg) }
     private var sessionLossListener: OnSessionLossListener? = null
     private var appProblemListener: OnAppProblemListener? = null
 
@@ -35,7 +40,16 @@ class RootlessSessionDatabase(context: Context) : BaseSessionDatabase(context) {
             if (field == value) return
             field = value
             clearSessions()
+            warnedPlaceholders.clear()
+            failedLookups.clear()
         }
+
+    // Keys of the current dump that came from the policy lookup for a sessionless player.
+    private var lookupSessions = emptySet<Int>()
+    // Of those, the ones a mute effect could not be made for. They are not tried again while listed.
+    private val failedLookups = mutableSetOf<Int>()
+    // Placeholders already warned about, so the warning is not repeated on every poll.
+    private val warnedPlaceholders = mutableSetOf<Int>()
 
     override val excludedPackages = arrayOf(
         context.packageName,
@@ -49,7 +63,17 @@ class RootlessSessionDatabase(context: Context) : BaseSessionDatabase(context) {
         "com.kalkiarts.hexabloompro"
     )
 
+    override fun onDump(dump: ISessionInfoDump) {
+        lookupSessions = (dump as? AudioServiceDump)?.resolvedSessions.orEmpty()
+        failedLookups.retainAll(lookupSessions)
+        warnedPlaceholders.retainAll(dump.sessions.keys)
+    }
+
     override fun shouldAcceptSessionDump(id: Int, session: AudioSessionDumpEntry): Boolean {
+        if (failedLookups.contains(id)) {
+            Timber.v("Skipped session $id: no mute effect could be made for it ($session)")
+            return false
+        }
         if (!session.isUsageRecordable()) {
             Timber.d("Skipped session $id due to usage ($session)")
             return false
@@ -60,11 +84,13 @@ class RootlessSessionDatabase(context: Context) : BaseSessionDatabase(context) {
     override fun shouldAddSession(id: Int, uid: Int, packageName: String) = true
 
     /**
-     * Only without mute effects. The screen capture method would capture such a player but could
-     * not silence its original output, so it would be heard twice.
+     * Only without mute effects. With them (the screen capture method) there is no session to
+     * mute, so the player is not tracked: it does not keep the processor running or show in the
+     * app list. The capture still takes in its audio while other apps keep it running, and since
+     * the original is not muted, that audio is then heard twice.
      */
     override fun shouldAcceptSessionlessPlayer(key: Int, session: AudioSessionDumpEntry): Boolean {
-        if (attachMuteEffects)
+        if (attachMuteEffects && warnedPlaceholders.add(key))
             Timber.w("No audio session found for ${session.packageName} (uid ${session.uid}); its output cannot be muted, so it is not processed")
         return !attachMuteEffects
     }
@@ -79,7 +105,15 @@ class RootlessSessionDatabase(context: Context) : BaseSessionDatabase(context) {
             return null
         }
 
-        val muteEffect = factory.make(id, packageName)
+        val muteEffect = makeMuteEffect(id, packageName)
+        if(muteEffect == null && lookupSessions.contains(id))
+        {
+            // Found through the policy lookup, so it may be a stream on a thread that takes no
+            // such effect (MMAP). That is no fault of the app: leave the session alone.
+            Timber.w("No mute effect for session $id of $packageName, found for a player without a session id; skipped")
+            failedLookups.add(id)
+            return null
+        }
         if(muteEffect == null)
         {
             // Something weird happened, request user to solve issue

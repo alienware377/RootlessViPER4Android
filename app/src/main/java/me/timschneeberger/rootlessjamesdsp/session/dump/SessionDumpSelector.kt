@@ -45,6 +45,9 @@ internal object SessionDumpSelector {
             return policy
         }
         fun read(method: DumpManager.Method): ISessionInfoDump? {
+            // Already read for a sessionless player: the same dump serves as the fallback.
+            if (method == DumpManager.Method.AudioPolicyService && policyRead)
+                return policy as? ISessionInfoDump
             val result = dump(method)
             if (method == DumpManager.Method.AudioPolicyService) {
                 policy = result as? ISessionPolicyInfoDump
@@ -79,7 +82,7 @@ internal object SessionDumpSelector {
             Timber.e(ex)
         }
 
-        if (!allowFallback || (dump != null && dump.sessions.isNotEmpty()))
+        if (!allowFallback || isAnswer(dump))
             return dump
 
         order.forEach { method ->
@@ -87,11 +90,19 @@ internal object SessionDumpSelector {
 
             if (method != active)
                 dump = read(method)
-            if (dump != null && dump!!.sessions.isNotEmpty())
+            if (isAnswer(dump))
                 return dump
         }
 
         Timber.e("Failed to find session info using any method")
         return null
     }
+
+    /**
+     * A dump with sessions, or an audio service dump that lists a player on session 0. A SoundPool
+     * player is listed there most of the time while nothing plays; falling back for it would make
+     * the policy dump the session source of an idle device.
+     */
+    private fun isAnswer(dump: ISessionInfoDump?): Boolean =
+        dump != null && (dump.sessions.isNotEmpty() || (dump as? AudioServiceDump)?.listsSessionZero == true)
 }

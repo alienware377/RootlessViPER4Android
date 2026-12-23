@@ -30,6 +30,9 @@ abstract class BaseSessionDatabase(protected val context: Context) {
      */
     protected open fun shouldAcceptSessionlessPlayer(key: Int, session: AudioSessionDumpEntry) = false
 
+    /** Called with each dump before its sessions are compared with the tracked ones. */
+    protected open fun onDump(dump: ISessionInfoDump) {}
+
     // The uid lookups go through these so the bookkeeping can run without a device.
     internal var nameForUid: (Int) -> String? = { context.packageManager.getNameForUid(it) }
     internal var ownUid: () -> Int = { myUid() }
@@ -52,6 +55,8 @@ abstract class BaseSessionDatabase(protected val context: Context) {
             return
         }
 
+        onDump(dump)
+
         val removedSessions = sessionList.filter {
             !dump.sessions.contains(it.key)
         }
@@ -68,7 +73,14 @@ abstract class BaseSessionDatabase(protected val context: Context) {
                 Timber.d("Skipped session $sid due to package name $name ($data)")
                 return@next
             }
-            if (sid <= 0 && !(SessionlessPlayers.isPlaceholder(sid) && shouldAcceptSessionlessPlayer(sid, data))) {
+            if (SessionlessPlayers.isPlaceholder(sid)) {
+                // Refused ones come back on every poll, so this stays out of the warnings.
+                if (!shouldAcceptSessionlessPlayer(sid, data)) {
+                    Timber.d("Placeholder $sid skipped ($data)")
+                    return@next
+                }
+            }
+            else if (sid <= 0) {
                 Timber.w("Session $sid skipped ($data)")
                 return@next
             }

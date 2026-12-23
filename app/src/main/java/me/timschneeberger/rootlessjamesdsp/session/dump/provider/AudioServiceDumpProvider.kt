@@ -51,6 +51,7 @@ class AudioServiceDumpProvider : ISessionDumpProvider {
 
         val sessions = hashMapOf<Int, AudioSessionDumpEntry>()
         val sessionless = mutableListOf<AudioSessionDumpEntry>()
+        var listsSessionZero = false
 
         // Each pattern is read through once; the older ones only when the newer finds nothing.
         var matches = PLAYBACK_CONF_REGEX_31.findAll(dump).toList()
@@ -111,6 +112,8 @@ class AudioServiceDumpProvider : ISessionDumpProvider {
                 {
                     Timber.d("Player without a session id: p/uid=$pid/$uid; sid=$sid; usage=$usage; content=$content")
                     sessionless.add(entry)
+                    if (sid == 0)
+                        listsSessionZero = true
                     return@next
                 }
                 sessions[sid] = entry
@@ -121,7 +124,7 @@ class AudioServiceDumpProvider : ISessionDumpProvider {
         }
 
         Timber.d("Dump processed")
-        return AudioServiceDump(sessions, sessionless)
+        return AudioServiceDump(sessions, sessionless, listsSessionZero)
     }
 
     override fun dumpString(context: Context): String {

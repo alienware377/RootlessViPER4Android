@@ -7,6 +7,7 @@ import me.timschneeberger.rootlessjamesdsp.session.dump.provider.AudioPolicyServ
 import me.timschneeberger.rootlessjamesdsp.session.dump.provider.AudioServiceDumpProvider
 import me.timschneeberger.rootlessjamesdsp.session.dump.utils.AudioFlingerServiceDumpUtils
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.util.Locale
@@ -244,6 +245,50 @@ class DumpParsersTest {
 
         // Players with real ids leave the list empty.
         assertTrue(provider.parse(audio31, packageOf) { null }.sessionlessPlayers.isEmpty())
+    }
+
+    // Android 14 style clients: two players, a recording client of the same uid, a call that
+    // records and plays on one session, and a stream that opted out of capture.
+    private val policy34 = filler(50) + """
+        Outputs dump:
+          Port ID: 75; Session ID: 4321; uid 10228; State: Active
+            - Attributes: { Content type: AUDIO_CONTENT_TYPE_UNKNOWN Usage: AUDIO_USAGE_MEDIA Source: AUDIO_SOURCE_DEFAULT Flags: 0x0 Tags:  }
+          Port ID: 76; Session ID: 4500; uid 10300; State: Active
+            - Attributes: { Content type: AUDIO_CONTENT_TYPE_SPEECH Usage: AUDIO_USAGE_VOICE_COMMUNICATION Source: AUDIO_SOURCE_DEFAULT Flags: 0x0 Tags:  }
+          Port ID: 77; Session ID: 4600; uid 10400; State: Active
+            - Attributes: { Content type: AUDIO_CONTENT_TYPE_MUSIC Usage: AUDIO_USAGE_GAME Source:  Flags: 0x1400 Tags:  }
+        Inputs dump:
+          Port ID: 80; Session ID: 4400; uid 10228; State: Active
+            - Attributes: { Content type: AUDIO_CONTENT_TYPE_UNKNOWN Usage: AUDIO_USAGE_UNKNOWN Source: AUDIO_SOURCE_MIC Flags: 0x0 Tags:  }
+          Port ID: 81; Session ID: 4500; uid 10300; State: Active
+            - Attributes: { Content type: AUDIO_CONTENT_TYPE_UNKNOWN Usage: AUDIO_USAGE_UNKNOWN Source: AUDIO_SOURCE_VOICE_COMMUNICATION Flags: 0x0 Tags:  }
+    """.trimIndent() + "\n"
+
+    @Test
+    fun recordingClientsAreNotSessions() {
+        val parsed = AudioPolicyServiceDumpProvider().parse(policy34, packageOf)
+        assertEquals(setOf(4321, 4500, 4600), parsed.sessions.keys)
+        // The call keeps its playback entry; the recording client on the same id does not replace it.
+        assertEquals("AUDIO_USAGE_VOICE_COMMUNICATION", parsed.sessions[4500]!!.usage)
+        assertEquals(0, parsed.sessions[4321]!!.flags)
+        assertEquals(0x1400, parsed.sessions[4600]!!.flags)
+        assertTrue(parsed.sessions[4600]!!.isProjectionCaptureBlocked())
+        assertFalse(parsed.sessions[4321]!!.isProjectionCaptureBlocked())
+
+        assertTrue(AudioPolicyServiceDumpProvider.isCaptureSource("AUDIO_SOURCE_MIC"))
+        assertTrue(AudioPolicyServiceDumpProvider.isCaptureSource("CAMCORDER"))
+        assertFalse(AudioPolicyServiceDumpProvider.isCaptureSource("AUDIO_SOURCE_DEFAULT"))
+        assertFalse(AudioPolicyServiceDumpProvider.isCaptureSource("AUDIO_SOURCE_INVALID"))
+        assertFalse(AudioPolicyServiceDumpProvider.isCaptureSource(""))
+        assertFalse(AudioPolicyServiceDumpProvider.isCaptureSource(null))
+    }
+
+    @Test
+    fun aSessionZeroPlayerIsRecorded() {
+        val provider = AudioServiceDumpProvider()
+        assertTrue(provider.parse(filler(10) + soundPoolLine + "\n", packageOf) { null }.listsSessionZero)
+        assertFalse(provider.parse(audio31Aaudio, packageOf) { null }.listsSessionZero)
+        assertFalse(provider.parse(audio31, packageOf) { null }.listsSessionZero)
     }
 
     @Test
