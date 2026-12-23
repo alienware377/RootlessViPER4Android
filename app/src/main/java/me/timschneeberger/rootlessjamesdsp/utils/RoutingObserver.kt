@@ -61,21 +61,13 @@ class RoutingObserver(val context: Context) : MediaRouter.Callback(), KoinCompon
     }.valueOrNull()
 
     private fun MediaRouter.RouteInfo.findRouteDevice(): Device? {
+        val group = routeGroup(name, router.defaultRoute == this, isBluetooth,
+            Build.VERSION.SDK_INT, ::builtInRouteNames)
         return context.getSystemService<AudioManager>()!!
             .getDevices(AudioManager.GET_DEVICES_OUTPUTS)
             .filter(AudioDeviceInfo::isSink)
-            .find { info ->
-                info.deviceGroup.let {
-                    when {
-                        isDeviceSpeaker -> it == DeviceGroup.SPEAKER
-                        isBluetooth -> it == DeviceGroup.BLUETOOTH
-                        isUsb -> it == DeviceGroup.USB
-                        isHeadphone -> it == DeviceGroup.ANALOG
-                        isHdmi -> it == DeviceGroup.HDMI
-                        else -> it == DeviceGroup.OTHER
-                    }
-                }
-            }?.let { device ->
+            .find { it.deviceGroup == group }
+            ?.let { device ->
                 Device(
                     device.productName.toString(),
                     device.address,
@@ -84,59 +76,23 @@ class RoutingObserver(val context: Context) : MediaRouter.Callback(), KoinCompon
             }
     }
 
-    private val MediaRouter.RouteInfo.isHdmi: Boolean
-        @SuppressLint("DiscouragedApi")
-        /*
-            Breaking changes in Android 14:
-            - 'HDMI' was replaced with 'External Device'
-            - resource 'default_audio_route_name_hdmi' was renamed to 'default_audio_route_name_external_device'
-            https://cs.android.com/android/_/android/platform/frameworks/base/+/376bae463a9e46437047efbd082c7ac56e1ced3f
-         */
-        get() = try {
-            Resources.getSystem().getText(
-                Resources.getSystem().getIdentifier(
-                    sdkAbove(34 /* FIXME Build.VERSION_CODES.UPSIDE_DOWN_CAKE */) {
-                        "default_audio_route_name_external_device"
-                    }.below {
-                        "default_audio_route_name_hdmi"
-                    },
-                    "string", "android"
-                )
-            ).let { hdmiName ->
-                router.defaultRoute == this && hdmiName == name
-            }
-        }
-        catch (ex: Resources.NotFoundException) {
-            Timber.e("HDMI route name string not found")
-            Timber.i(ex)
-            // Fallback to unsafe check
-            router.defaultRoute == this && name.contains("HDMI")
-        }
-
-
-    private val MediaRouter.RouteInfo.isUsb: Boolean
-        @SuppressLint("DiscouragedApi")
-        get() = sdkAbove(Build.VERSION_CODES.Q) {
-            Resources.getSystem().getText(
-                Resources.getSystem().getIdentifier(
-                    "default_audio_route_name_usb", "string", "android"
-                )
-            )
-        }.below {
-            ""
-        }.let { usbName ->
-            router.defaultRoute == this && usbName == name
-        }
-
-    private val MediaRouter.RouteInfo.isHeadphone: Boolean
-        @SuppressLint("DiscouragedApi")
-        get() = Resources.getSystem().getText(
-            Resources.getSystem().getIdentifier(
-                "default_audio_route_name_headphones", "string", "android"
-            )
-        ).let { hpName ->
-            router.defaultRoute == this && hpName == name
-        }
+    /*
+        Android names its built-in routes ("Phone", "Headphones" and so on) with its
+        own strings, but it reads them through this app's resources. Since Android 13
+        the app can have a language of its own, and then the route name and the
+        system's text for it no longer agree. Both are accepted.
+     */
+    @SuppressLint("DiscouragedApi")
+    private fun builtInRouteNames(key: String): List<CharSequence> {
+        val system = Resources.getSystem()
+        val id = system.getIdentifier(key, "string", "android")
+        if (id == 0)
+            return emptyList()
+        return listOfNotNull(
+            runCatching { context.resources.getText(id) }.getOrNull(),
+            runCatching { system.getText(id) }.getOrNull()
+        )
+    }
 
     override fun onSharedPreferenceChanged(sharedPreferences: SharedPreferences?, key: String?) {
         when(key) {
@@ -185,6 +141,63 @@ class RoutingObserver(val context: Context) : MediaRouter.Callback(), KoinCompon
             prefs.unregisterOnSharedPreferenceChangeListener(this)
             router.removeCallback(this)
         }
+    }
+
+    companion object {
+        private const val NAME_SPEAKER = "default_audio_route_name"
+        private const val NAME_HEADPHONES = "default_audio_route_name_headphones"
+        private const val NAME_USB = "default_audio_route_name_usb"
+        /*
+            Breaking changes in Android 14:
+            - 'HDMI' was replaced with 'External Device'
+            - resource 'default_audio_route_name_hdmi' was renamed to 'default_audio_route_name_external_device'
+            https://cs.android.com/android/_/android/platform/frameworks/base/+/376bae463a9e46437047efbd082c7ac56e1ced3f
+         */
+        private const val NAME_HDMI = "default_audio_route_name_hdmi"
+        private const val NAME_EXTERNAL_DEVICE = "default_audio_route_name_external_device"
+
+        /**
+         * The kind of output a route stands for. The built-in routes are only told
+         * apart by their names, so [builtInNames] hands out every text a framework
+         * route string can have here (the app's language and the system's).
+         */
+        internal fun routeGroup(
+            name: CharSequence?,
+            isDefault: Boolean,
+            isBluetooth: Boolean,
+            sdk: Int,
+            builtInNames: (String) -> List<CharSequence>,
+        ): DeviceGroup {
+            fun named(key: String) = isDefault && nameMatches(name, builtInNames(key))
+
+            return when {
+                named(NAME_SPEAKER) -> DeviceGroup.SPEAKER
+                isBluetooth -> DeviceGroup.BLUETOOTH
+                named(NAME_USB) -> DeviceGroup.USB
+                named(NAME_HEADPHONES) -> DeviceGroup.ANALOG
+                isHdmi(name, isDefault, sdk, builtInNames) -> DeviceGroup.HDMI
+                else -> DeviceGroup.OTHER
+            }
+        }
+
+        private fun isHdmi(
+            name: CharSequence?,
+            isDefault: Boolean,
+            sdk: Int,
+            builtInNames: (String) -> List<CharSequence>,
+        ): Boolean {
+            val names = builtInNames(if (sdk >= 34) NAME_EXTERNAL_DEVICE else NAME_HDMI)
+            if (names.isEmpty()) {
+                Timber.e("HDMI route name string not found")
+                // Fallback to unsafe check
+                return isDefault && name?.contains("HDMI") == true
+            }
+            return isDefault && nameMatches(name, names)
+        }
+
+        // Plain text compare: a styled CharSequence never equals a String
+        internal fun nameMatches(name: CharSequence?, candidates: List<CharSequence>) =
+            name != null && candidates.any { it.toString() == name.toString() }
     }
 
     interface RoutingChangedCallback {

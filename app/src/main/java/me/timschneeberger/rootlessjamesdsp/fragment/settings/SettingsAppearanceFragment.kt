@@ -1,13 +1,20 @@
 package me.timschneeberger.rootlessjamesdsp.fragment.settings
 
+import android.content.ActivityNotFoundException
+import android.content.Intent
+import android.net.Uri
 import android.os.Bundle
+import android.provider.Settings
 import androidx.preference.*
 import me.timschneeberger.rootlessjamesdsp.R
 import me.timschneeberger.rootlessjamesdsp.model.preference.AppTheme
 import me.timschneeberger.rootlessjamesdsp.model.preference.ThemeMode
 import me.timschneeberger.rootlessjamesdsp.preference.ThemesPreference
 import me.timschneeberger.rootlessjamesdsp.utils.Constants
+import me.timschneeberger.rootlessjamesdsp.utils.SdkCheck
+import me.timschneeberger.rootlessjamesdsp.utils.extensions.ContextExtensions.toast
 import me.timschneeberger.rootlessjamesdsp.utils.extensions.isDynamicColorAvailable
+import timber.log.Timber
 
 class SettingsAppearanceFragment : SettingsBaseFragment() {
 
@@ -25,6 +32,22 @@ class SettingsAppearanceFragment : SettingsBaseFragment() {
                     me.timschneeberger.rootlessjamesdsp.activity.ThemeBuilderActivity::class.java))
                 true
             }
+
+        // Android 13 and up keeps a language per app. The setting lives in the
+        // system, this row only opens it.
+        findPreference<Preference>("app_language_open")?.apply {
+            isVisible = SdkCheck.isTiramisu
+            setOnPreferenceClickListener {
+                try {
+                    startActivity(Intent(Settings.ACTION_APP_LOCALE_SETTINGS,
+                        Uri.fromParts("package", requireContext().packageName, null)))
+                } catch (e: ActivityNotFoundException) {
+                    Timber.w(e)
+                    requireContext().toast(R.string.appearance_app_language_unavailable)
+                }
+                true
+            }
+        }
 
         val appThemes = AppTheme.values().filter {
             val monetFilter = if (it == AppTheme.MONET) {

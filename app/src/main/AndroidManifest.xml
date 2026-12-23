@@ -48,7 +48,8 @@
         android:supportsRtl="true"
         android:theme="@style/Theme.RootlessJamesDSP"
         android:appCategory="audio"
-        tools:targetApi="s">
+        android:localeConfig="@xml/locales_config"
+        tools:targetApi="tiramisu">
 
         <profileable android:shell="true"/>
 
