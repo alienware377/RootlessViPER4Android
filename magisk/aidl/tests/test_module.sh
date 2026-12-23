@@ -159,6 +159,16 @@ mkdir -p "$R/proc/200"; ln -sfn /system/bin/audioserver "$R/proc/200/exe"
 echo "7f00 r-xp 0 0:0 1 /system/lib64/android.hardware.audio.effect-V3-ndk.so" > "$R/proc/200/maps"
 mv "$R/proc/100" "$R/proc/300"
 expect "fallback pid search skips audioserver" "$(RV4A_ROOT=$R RV4A_PROC=$R/proc $SH -c ". '$MOD/common/aidl_common.sh'; dumpsys() { :; }; rv4a_factory_pid")" 300
+mkdir -p "$R/proc/2201"; ln -sfn /vendor/bin/hw/vendor.audio.helper "$R/proc/2201/exe"
+echo "7f00 r-xp 0 0:0 1 /vendor/lib64/android.hardware.audio.effect-V3-ndk.so" > "$R/proc/2201/maps"
+fpid() { RV4A_ROOT=$R RV4A_PROC=$R/proc $SH -c ". '$MOD/common/aidl_common.sh'; dumpsys() { :; }; rv4a_factory_pid ${1:-}"; }
+expect "fallback search without an exe: the first process listed" "$(fpid)" 2201
+expect "fallback search with the factory's exe: that process, not one listed before it" \
+  "$(fpid /vendor/bin/hw/android.hardware.audio.service-aidl.aoc)" 300
+expect "fallback search with an exe nobody runs: the first process listed" "$(fpid /vendor/bin/hw/gone)" 2201
+expect "dumpsys --pid still wins over the exe" \
+  "$(RV4A_ROOT=$R RV4A_PROC=$R/proc $SH -c ". '$MOD/common/aidl_common.sh'; dumpsys() { echo 2201; }; rv4a_factory_pid /vendor/bin/hw/android.hardware.audio.service-aidl.aoc")" 2201
+rm -rf "$R/proc/2201"
 
 # ---------------------------------------------------------------- patching
 echo; echo "[3] patching keeps every byte and adds two lines"
@@ -349,6 +359,17 @@ boot; [ -f "$B/disable" ] && [ -d "$B/configs.disabled" ] && [ ! -d "$CF" ]; ok 
 grep -q "^description=.*switched off after 2 boots" "$B/module.prop"; ok "the manager shows why" $?
 rm -f "$B/disable"; boot; [ -d "$CF" ] && grep -q "restored" "$B/boot.log"; ok "re-enabled: configs put back on the next boot" $?
 [ -f "$B/boot.log.1" ]; ok "previous boot's log kept as boot.log.1" $?
+# Root loaded after boot, or a second time in one boot: post-fs-data runs
+# with sys.boot_completed=1 already.
+rm -f "$B/.boot_incomplete" "$B/.boot_strikes"; boot >/dev/null
+cp "$T/b.props" "$T/b.keep"; printf 'sys.boot_completed=1\n' >> "$T/b.props"
+boot; boot
+! grep -q "strike" "$B/boot.log" && grep -q "completed already" "$B/boot.log" && [ ! -f "$B/disable" ] && [ -d "$CF" ] &&
+  [ -f "$B/.boot_incomplete" ] && [ ! -f "$B/.boot_strikes" ]
+ok "boot already completed: the marker of an earlier run in this boot is no strike, and is left for service.sh" $?
+rm -f "$B/.boot_incomplete"; boot; [ ! -f "$B/.boot_incomplete" ] && grep -q "^ok: V2" "$B/boot.log"
+ok "boot already completed: no marker is set, the other checks still run" $?
+cp "$T/b.keep" "$T/b.props"; rm -f "$B/.boot_incomplete" "$B/.boot_strikes"
 fresh; props "$T/b.props" nothing/metroid:16/BP1A/2:user/release-keys tuna; boot
 [ -d "$B/configs.rejected" ] && [ ! -d "$CF" ] && grep -q "vendor build changed" "$B/boot.log"; ok "system update: configs set aside for good" $?
 boot; [ ! -d "$CF" ]; ok "set-aside configs are never restored automatically" $?
@@ -385,6 +406,14 @@ ok "Pixel: an update over our own created config stays a created config" $?
 rm -rf "$OLDM" "$PX/vendor/etc/audio_effects_config.xml"
 
 echo; echo "[6] the watch from late_start on (service.sh)"
+# Options, as variables: LATE=1 (late-load root), FIRST_LOADED / LOADED (the
+# library the first / every factory process maps), DECOY=<pid> (another
+# vendor process that maps the effect interface library), DUMPSYS / PIDOF
+# (answer sequences, "-" for none; DUMPSYS also makes the real
+# rv4a_factory_pid run), BACK_AT=<s> (late-load: the factory is gone after the
+# kill and comes back and registers <s> seconds in), CRASH_AT=<s> (the first
+# factory process dies <s> seconds in and the last one takes its place),
+# TAKEOVER_AT=<s> (a newer service.sh starts <s> seconds in).
 svc_case() {  # svc_case <factory pids> <audioserver pids>: service check on a fresh install
   fresh; boot >/dev/null
   PR="$R/proc"
@@ -397,7 +426,7 @@ svc_case() {  # svc_case <factory pids> <audioserver pids>: service check on a f
   nh=$(printf '%s\n' $1 | wc -l); ih=0
   for h in $1; do
     ih=$((ih + 1))
-    if [ $ih = "$nh" ] || { [ -n "${LATE:-}" ] && [ $ih = 1 ]; }; then
+    if [ $ih = "$nh" ] || { [ $ih = 1 ] && [ -n "${LATE:-}${CRASH_AT:-}" ]; }; then
       mkdir -p "$PR/$h"; ln -sfn /vendor/bin/hw/audiohalservice.qti "$PR/$h/exe"
       printf '7f00 r-xp 0 0:0 1 /vendor/lib64/android.hardware.audio.effect-V%s-ndk.so\n7f01 r-xp 0 0:0 1 /vendor/lib64/soundfx/%s\n' \
         "${NDKV:-2}" "${first:-${LOADED:-librv4a_aidl_v2.so}}" > "$PR/$h/maps"
@@ -406,6 +435,20 @@ svc_case() {  # svc_case <factory pids> <audioserver pids>: service check on a f
   done
   for as_last in $2; do :; done
   mkdir -p "$PR/$as_last"
+  if [ -n "${DECOY:-}" ]; then
+    mkdir -p "$PR/$DECOY"; ln -sfn /vendor/bin/hw/vendor.audio.helper "$PR/$DECOY/exe"
+    echo "7f00 r-xp 0 0:0 1 /vendor/lib64/android.hardware.audio.effect-V${NDKV:-2}-ndk.so" > "$PR/$DECOY/maps"
+  fi
+  # Events are timed from now on the test clock.
+  c0="$(cat "$CLOCK")"; : > "$T/events"
+  for h_last in $1; do :; done
+  for h_first in $1; do break; done
+  if [ -n "${BACK_AT:-}${CRASH_AT:-}" ]; then
+    mkdir -p "$PR/.later"; mv "$PR/$h_last" "$PR/.later/"
+  fi
+  [ -n "${BACK_AT:-}" ] && echo "$((c0 + BACK_AT)) mv '$PR/.later/$h_last' '$PR/'; NO_FACTORY=" >> "$T/events"
+  [ -n "${CRASH_AT:-}" ] && echo "$((c0 + CRASH_AT)) rm -rf '$PR/$h_first'; mv '$PR/.later/$h_last' '$PR/'" >> "$T/events"
+  [ -n "${TAKEOVER_AT:-}" ] && echo "$((c0 + TAKEOVER_AT)) echo 99999 > '$B/.watcher'" >> "$T/events"
   if [ -n "${LATE:-}" ]; then touch "$B/.late_load"; else rm -f "$B/.late_load"; fi
   rm -f "$T/kills"
   : > "$PR/1/mountinfo"
@@ -415,12 +458,17 @@ svc_case() {  # svc_case <factory pids> <audioserver pids>: service check on a f
     [ -n "${HIDDEN:-}" ] || cp "$CF$c" "$R$c"   # what the factory sees through our mount
   done
   printf '%s\n' $1 > "$T/seq_host"; printf '%s\n' $2 > "$T/seq_as"
+  sd=""; sp=""; ul=""
+  if [ -n "${DUMPSYS:-}" ]; then printf '%s\n' $DUMPSYS > "$T/seq_dumpsys"; sd="$T/seq_dumpsys"; fi
+  if [ -n "${PIDOF:-}" ]; then printf '%s\n' $PIDOF > "$T/seq_pidof"; sp="$T/seq_pidof"; fi
+  [ -n "${BACK_AT:-}" ] && ul=1
   rm -f "$T/notify" "$T/umount" "$T/lookups"
   grep -v boot_completed "$T/b.props" > "$T/s.props"
   [ -n "${NOBOOT:-}" ] || printf 'sys.boot_completed=1\n' >> "$T/s.props"
   ( export RV4A_ROOT="$R" RV4A_PROPS="$T/s.props" RV4A_PROC="$PR" RV4A_MONITOR_LIMIT=40 \
            SEQ_HOST="$T/seq_host" SEQ_AS="$T/seq_as" LOOKUPS="$T/lookups" NOTIFY="$T/notify" UMOUNT="$T/umount" KILLS="$T/kills" \
-           NO_FACTORY="${SVC_NO_FACTORY:-}" BINDER_V="${BINDER_V:-}"
+           NO_FACTORY="${SVC_NO_FACTORY:-}" BINDER_V="${BINDER_V:-}" \
+           SEQ_DUMPSYS="$sd" SEQ_PIDOF="$sp" EVENTS="$T/events" UNREGISTER_ON_KILL="$ul"
     $SH -c ". '$MOD/common/aidl_common.sh'; . '$STUB'; rv4a_service_check '$B'" ) >/dev/null 2>&1
   for c in /vendor/etc/audio/sku_tuna/audio_effects_config.xml /vendor/etc/audio_effects_config.xml; do
     cp "$T/stock.$(basename "$(dirname "$c")")" "$R$c"
@@ -465,6 +513,25 @@ LATE=1 HIDDEN=1 FIRST_LOADED=libother.so svc_case "100" "200"
 [ ! -s "$T/kills" ] && grep -q "left alone" "$B/boot.log"; ok "late-load with our copies not visible: nothing restarted" $?
 LATE=1 FIRST_LOADED=libother.so svc_case "100" "200"
 grep -q "did not come back" "$B/boot.log"; ok "late-load: a factory that does not come back is reported" $?
+# Another vendor process (2201) maps the effect interface library and is
+# listed in /proc before the factory, as on a Nothing Phone (3).
+LATE=1 FIRST_LOADED=libother.so BINDER_V=2 DECOY=2201 DUMPSYS="28939 -" svc_case "28939 31375" "29220 32184"
+grep -q "back as pid 31375" "$B/boot.log" && grep -q "running" "$B/status" && ! grep -q "pid 2201" "$B/boot.log"
+ok "late-load, dumpsys silent after the restart: the factory is found by its exe, not the other process" $?
+LATE=1 FIRST_LOADED=libother.so BINDER_V=2 DECOY=2201 DUMPSYS="28939 -" BACK_AT=4 svc_case "28939 31375" "29220 32184"
+grep -q "back as pid 31375" "$B/boot.log" && grep -q "running" "$B/status" && ! grep -q "pid 2201" "$B/boot.log" &&
+  ! grep -q "restart: factory" "$B/boot.log"
+ok "late-load, the factory is back and registered only after 4s: still the right process" $?
+BINDER_V=2 DECOY=2201 DUMPSYS="28939 -" PIDOF="- 31375" CRASH_AT=9 svc_case "28939 31375" "29220"
+grep -q "restart: factory 28939 -> 31375" "$B/boot.log" && ! grep -q -e "-> 2201" -e "pid 2201" "$B/boot.log" && grep -q "running" "$B/status"
+ok "a factory crash, the new process not up at the first look: it waits for it, never takes the other process" $?
+BINDER_V=2 DECOY=2201 DUMPSYS="-" svc_case "28939" "29220"
+grep -q "registered after 0s: pid 28939" "$B/boot.log" && grep -q "running" "$B/status"
+ok "dumpsys without --pid: the exe from the install picks the factory" $?
+BINDER_V=2 TAKEOVER_AT=3 CRASH_AT=6 svc_case "100 101" "200"
+grep -q "a newer service.sh (pid 99999) is watching now" "$B/boot.log" && ! grep -q "restart: factory" "$B/boot.log" &&
+  ! grep -q "running" "$B/status" && [ -f "$B/.boot_incomplete" ] && [ -d "$CF" ]
+ok "a newer service.sh takes over: the older one stops, counts nothing, judges nothing" $?
 
 echo; echo "[7] action.sh switches it off by hand"
 fresh; boot >/dev/null
