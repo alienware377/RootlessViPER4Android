@@ -414,7 +414,10 @@ echo; echo "[6] the watch from late_start on (service.sh)"
 # rv4a_factory_pid run), BACK_AT=<s> (late-load: the factory is gone after the
 # kill and comes back and registers <s> seconds in), CRASH_AT=<s> (the first
 # factory process dies <s> seconds in and the last one takes its place),
-# TAKEOVER_AT=<s> (a newer service.sh starts <s> seconds in).
+# GAP=<s> (with CRASH_AT: the new process comes up <s> seconds after that),
+# LOOP_AT="<s> ..." (each factory process dies at the next of these times and
+# the next one in the list takes its place), TAKEOVER_AT=<s> (a newer
+# service.sh starts <s> seconds in).
 svc_case() {  # svc_case <factory pids> <audioserver pids>: service check on a fresh install
   fresh; boot >/dev/null
   PR="$R/proc"
@@ -427,7 +430,7 @@ svc_case() {  # svc_case <factory pids> <audioserver pids>: service check on a f
   nh=$(printf '%s\n' $1 | wc -l); ih=0
   for h in $1; do
     ih=$((ih + 1))
-    if [ $ih = "$nh" ] || { [ $ih = 1 ] && [ -n "${LATE:-}${CRASH_AT:-}" ]; }; then
+    if [ $ih = "$nh" ] || [ -n "${LOOP_AT:-}" ] || { [ $ih = 1 ] && [ -n "${LATE:-}${CRASH_AT:-}" ]; }; then
       mkdir -p "$PR/$h"; ln -sfn /vendor/bin/hw/audiohalservice.qti "$PR/$h/exe"
       printf '7f00 r-xp 0 0:0 1 /vendor/lib64/android.hardware.audio.effect-V%s-ndk.so\n7f01 r-xp 0 0:0 1 /vendor/lib64/soundfx/%s\n' \
         "${NDKV:-2}" "${first:-${LOADED:-librv4a_aidl_v2.so}}" > "$PR/$h/maps"
@@ -448,7 +451,21 @@ svc_case() {  # svc_case <factory pids> <audioserver pids>: service check on a f
     mkdir -p "$PR/.later"; mv "$PR/$h_last" "$PR/.later/"
   fi
   [ -n "${BACK_AT:-}" ] && echo "$((c0 + BACK_AT)) mv '$PR/.later/$h_last' '$PR/'; NO_FACTORY=" >> "$T/events"
-  [ -n "${CRASH_AT:-}" ] && echo "$((c0 + CRASH_AT)) rm -rf '$PR/$h_first'; mv '$PR/.later/$h_last' '$PR/'" >> "$T/events"
+  if [ -n "${CRASH_AT:-}" ]; then
+    echo "$((c0 + CRASH_AT)) rm -rf '$PR/$h_first'" >> "$T/events"
+    echo "$((c0 + CRASH_AT + ${GAP:-0})) mv '$PR/.later/$h_last' '$PR/'" >> "$T/events"
+  fi
+  if [ -n "${LOOP_AT:-}" ]; then
+    mkdir -p "$PR/.later"; h_prev=""; k=0
+    for h in $1; do
+      if [ -n "$h_prev" ]; then
+        k=$((k + 1)); at="$(echo $LOOP_AT | cut -d' ' -f$k)"
+        mv "$PR/$h" "$PR/.later/"
+        echo "$((c0 + at)) rm -rf '$PR/$h_prev'; mv '$PR/.later/$h' '$PR/'" >> "$T/events"
+      fi
+      h_prev="$h"
+    done
+  fi
   [ -n "${TAKEOVER_AT:-}" ] && echo "$((c0 + TAKEOVER_AT)) echo 99999 > '$B/.watcher'" >> "$T/events"
   if [ -n "${LATE:-}" ]; then touch "$B/.late_load"; else rm -f "$B/.late_load"; fi
   rm -f "$T/kills"
@@ -526,6 +543,17 @@ ok "late-load, the factory is back and registered only after 4s: still the right
 BINDER_V=2 DECOY=2201 DUMPSYS="28939 -" PIDOF="- 31375" CRASH_AT=9 svc_case "28939 31375" "29220"
 grep -q "restart: factory 28939 -> 31375" "$B/boot.log" && ! grep -q -e "-> 2201" -e "pid 2201" "$B/boot.log" && grep -q "running" "$B/status"
 ok "a factory crash, the new process not up at the first look: it waits for it, never takes the other process" $?
+# pidof goes by process name, and a factory started through a symlink or
+# under another name never answers to its executable's.
+BINDER_V=2 DECOY=2201 DUMPSYS="28939 31375" PIDOF="-" CRASH_AT=9 svc_case "28939 31375" "29220"
+grep -q "restart: factory 28939 -> 31375" "$B/boot.log" && grep -q "running" "$B/status"
+ok "a factory crash, pidof never knowing its name: the registered factory's pid is counted" $?
+BINDER_V=2 DECOY=2201 DUMPSYS="28939 -" PIDOF="-" CRASH_AT=9 GAP=6 svc_case "28939 31375" "29220"
+grep -q "restart: factory 28939 -> 31375" "$B/boot.log" && ! grep -q -e "-> 2201" -e "pid 2201" "$B/boot.log" && grep -q "running" "$B/status"
+ok "and while it is not back, the other process is never taken for it" $?
+PIDOF="-" LOOP_AT="3 6 9" svc_case "100 101 102 103" "200"
+[ -d "$B/configs.rejected" ] && grep -q "kept restarting" "$B/status" && grep -q "restart: factory 102 -> 103" "$B/boot.log"
+ok "a crash loop, pidof never knowing its name: still switched off" $?
 BINDER_V=2 DECOY=2201 DUMPSYS="-" svc_case "28939" "29220"
 grep -q "registered after 0s: pid 28939" "$B/boot.log" && grep -q "running" "$B/status"
 ok "dumpsys without --pid: the exe from the install picks the factory" $?

@@ -997,8 +997,19 @@ rv4a_service_check() {
       # By its executable when that is known: right after a crash the new
       # process may not be up yet, and the fallback search in
       # rv4a_factory_pid could then name another vendor process. An empty
-      # answer just means "not back yet".
-      if [ -n "$exe" ]; then h="$(rv4a_pid_of_exe "$exe")"; else h="$(rv4a_factory_pid)"; fi
+      # answer just means "not back yet". pidof goes by the process name,
+      # which a symlinked or renamed executable does not share, so once the
+      # factory is registered it is asked for too, and only a process running
+      # that executable is taken.
+      if [ -n "$exe" ]; then
+        h="$(rv4a_pid_of_exe "$exe")"
+        if [ -z "$h" ] && rv4a_service_registered "$RV4A_FACTORY"; then
+          h="$(rv4a_factory_pid "$exe")"
+          [ -n "$h" ] && [ "$(rv4a_factory_exe "$h")" = "$exe" ] || h=""
+        fi
+      else
+        h="$(rv4a_factory_pid)"
+      fi
       a="$(pidof audioserver 2>/dev/null | awk '{ print $1 }')"
     fi
     # A process that was not up yet at the first look is not a restart.
