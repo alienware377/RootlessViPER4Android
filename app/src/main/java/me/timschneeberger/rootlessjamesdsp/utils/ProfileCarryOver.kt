@@ -17,8 +17,10 @@ import java.io.File
  * "Unknown" itself stays, since several outputs may have shared it.
  *
  * This only applies to settings an older version saved. On the first start
- * of this version it is settled whether "Unknown" holds any; on a fresh
- * install it does not, and nothing is ever carried. Each output is handled
+ * of this version it is settled whether "Unknown" holds any, or was the
+ * output playing (older versions only saved an output's settings when
+ * leaving it); on a fresh install neither is true, and nothing is ever
+ * carried. Each output is handled
  * once. Both are kept in a file next to the profiles, so backups carry it
  * with them and a restore that replaces the profiles replaces it too.
  * Nothing here touches Android, so the rules can be tested on their own.
@@ -48,6 +50,8 @@ object ProfileCarryOver {
         fun writeState(json: String)
         /** Anything saved for this output: settings, a processing choice or a linked preset */
         fun hasData(id: String): Boolean
+        /** The output whose settings are playing, as saved next to the profiles */
+        fun activeId(): String?
         /** Give [to] the settings, processing choice and linked preset of [from] */
         fun copy(from: String, to: ProfileManager.Profile)
     }
@@ -81,8 +85,8 @@ object ProfileCarryOver {
 
     /**
      * Settle [state] before any output comes on: [sharedHasData] says whether
-     * "Unknown" holds anything at that point, which only an older version (or
-     * a backup made by one) can have put there.
+     * "Unknown" holds anything at that point, or is the output playing. Only
+     * an older version (or a backup made by one) can have done either.
      */
     fun settled(state: State?, sharedHasData: Boolean): State =
         if (state?.open != null) state else State(sharedHasData, state?.done.orEmpty())
@@ -119,7 +123,7 @@ object ProfileCarryOver {
         val old = decodeState(store.readState())
         if (old?.open != null)
             return
-        val state = settled(old, store.hasData(sharedId))
+        val state = settled(old, store.hasData(sharedId) || store.activeId() == sharedId)
         Timber.d("Carry over from '$sharedId' is ${if (state.open == true) "open" else "closed"}")
         store.writeState(encodeState(state))
     }
@@ -169,6 +173,11 @@ object ProfileCarryOver {
             return File(dir, ProfileManager.FILE_PROFILE).isFile ||
                 File(dir, ProfileManager.FILE_PROFILE_PRESET).isFile ||
                 !power.isOn(id) || links.isLinked(id)
+        }
+
+        override fun activeId(): String? {
+            val file = File(root, ProfileManager.FILE_PROFILE)
+            return if (file.isFile) ProfileManager.Profile.from(file)?.id else null
         }
 
         override fun copy(from: String, to: ProfileManager.Profile) {

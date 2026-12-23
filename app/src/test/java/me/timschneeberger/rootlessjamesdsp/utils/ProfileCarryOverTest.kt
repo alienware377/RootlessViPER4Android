@@ -114,6 +114,8 @@ class ProfileCarryOverTest {
     private class FakeStore(var state: String?, val withData: MutableSet<String>) : ProfileCarryOver.Store {
         val copies = mutableListOf<Pair<String, String>>()
         var writes = 0
+        var active: String? = null
+        override fun activeId() = active
         override fun readState() = state
         override fun writeState(json: String) { state = json; writes++ }
         override fun hasData(id: String) = id in withData
@@ -283,6 +285,46 @@ class ProfileCarryOverTest {
         assertEquals(Step.MarkDone, ProfileCarryOver.run(linked, usb, "other"))
         assertFalse(File(tmp.root, "usb_dac").exists())
         assertEquals("Flat.tar", links.links["usb_dac"])
+    }
+
+    @Test
+    fun `settling counts Unknown that was playing`() {
+        val store = FakeStore(null, mutableSetOf())
+        store.active = "other"
+        ProfileCarryOver.settle(store)
+        assertEquals(State(open = true), ProfileCarryOver.decodeState(store.state))
+
+        val other = FakeStore(null, mutableSetOf())
+        other.active = "speaker"
+        ProfileCarryOver.settle(other)
+        assertEquals(State(open = false), ProfileCarryOver.decodeState(other.state))
+    }
+
+    @Test
+    fun `an Unknown that was playing at the update is carried as it sounds`() {
+        // Older versions saved settings only when leaving an output, so the
+        // folder of the one playing is still empty
+        File(tmp.root, "other").mkdirs()
+        ProfileManager.Profile("Unknown", "other", "OTHER").save(File(tmp.root, ProfileManager.FILE_PROFILE))
+        val store = files()
+        assertEquals("other", store.activeId())
+        assertFalse(store.hasData("other"))
+
+        ProfileCarryOver.settle(store)
+        assertEquals(State(open = true),
+            ProfileCarryOver.decodeState(File(tmp.root, ProfileCarryOver.FILE_STATE).readText()))
+
+        // The first change of output stores what is playing under Unknown
+        saveOwn("other", tar = "playing")
+        assertEquals(Step.Copy("other"), ProfileCarryOver.run(store, carProfile, "other"))
+        assertEquals("playing", File(tmp.root, "$car/${ProfileManager.FILE_PROFILE_PRESET}").readText())
+    }
+
+    @Test
+    fun `no saved active output reads as none`() {
+        assertNull(files().activeId())
+        File(tmp.root, ProfileManager.FILE_PROFILE).writeText("not json")
+        assertNull(files().activeId())
     }
 
     @Test
