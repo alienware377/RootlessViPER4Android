@@ -59,4 +59,68 @@ class RoutingObserverTest {
         observer.currentDevice = device("Pixel Buds", "AA:BB", DeviceGroup.BLUETOOTH)
         assertEquals(3, heard.size)
     }
+
+    // App in English on a phone set to Hungarian: the route name is built from the
+    // app's resources, the system text is Hungarian.
+    private val englishAppHungarianPhone = mapOf(
+        "default_audio_route_name" to listOf<CharSequence>("Phone", "Telefon"),
+        "default_audio_route_name_headphones" to listOf<CharSequence>("Headphones", "Fejhallgató"),
+        "default_audio_route_name_usb" to listOf<CharSequence>("USB", "USB"),
+        "default_audio_route_name_hdmi" to listOf<CharSequence>("HDMI", "HDMI"),
+        "default_audio_route_name_external_device" to listOf<CharSequence>("External device", "Külső eszköz"),
+    )
+
+    private fun group(
+        name: String,
+        isDefault: Boolean = true,
+        isBluetooth: Boolean = false,
+        sdk: Int = 34,
+        names: Map<String, List<CharSequence>> = englishAppHungarianPhone,
+    ) = RoutingObserver.routeGroup(name, isDefault, isBluetooth, sdk) { names[it].orEmpty() }
+
+    @Test
+    fun builtInRoutesMatchInTheAppLanguage() {
+        assertEquals(DeviceGroup.SPEAKER, group("Phone"))
+        assertEquals(DeviceGroup.ANALOG, group("Headphones"))
+        assertEquals(DeviceGroup.USB, group("USB"))
+        assertEquals(DeviceGroup.HDMI, group("External device"))
+        assertEquals(DeviceGroup.HDMI, group("HDMI", sdk = 33))
+    }
+
+    @Test
+    fun builtInRoutesStillMatchInTheSystemLanguage() {
+        // A route named before the app language changed keeps the old text for a while
+        assertEquals(DeviceGroup.SPEAKER, group("Telefon"))
+        assertEquals(DeviceGroup.ANALOG, group("Fejhallgató"))
+        assertEquals(DeviceGroup.HDMI, group("Külső eszköz"))
+    }
+
+    @Test
+    fun onlyTheDefaultRouteIsNamedByText() {
+        assertEquals(DeviceGroup.OTHER, group("Phone", isDefault = false))
+        assertEquals(DeviceGroup.BLUETOOTH, group("Pixel Buds", isDefault = false, isBluetooth = true))
+        assertEquals(DeviceGroup.OTHER, group("Car audio"))
+    }
+
+    @Test
+    fun hdmiFallsBackToTheNameWhenTheStringIsMissing() {
+        val noHdmi = englishAppHungarianPhone - "default_audio_route_name_external_device"
+        assertEquals(DeviceGroup.HDMI, group("HDMI TV", names = noHdmi))
+        assertEquals(DeviceGroup.OTHER, group("HDMI TV", isDefault = false, names = noHdmi))
+        assertEquals(DeviceGroup.OTHER, group("Kitchen", names = noHdmi))
+    }
+
+    @Test
+    fun missingStringsNeverMatch() {
+        assertEquals(DeviceGroup.OTHER, group("Phone", names = emptyMap()))
+        assertEquals(false, RoutingObserver.nameMatches(null, listOf("Phone")))
+    }
+
+    @Test
+    fun styledTextComparesAsPlainText() {
+        val styled = object : CharSequence by "Phone" {
+            override fun toString() = "Phone"
+        }
+        assertEquals(true, RoutingObserver.nameMatches("Phone", listOf(styled)))
+    }
 }

@@ -8,6 +8,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.SharedPreferences
+import android.content.res.Configuration
 import android.content.pm.ServiceInfo
 import android.media.AudioAttributes
 import android.media.AudioFormat
@@ -149,6 +150,13 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
     private val statusNotificationPush = Runnable {
         if (!isServiceDisposing)
             ServiceNotificationHelper.pushServiceNotification(this, notificationSessions)
+    }
+
+    // A new app or system language: the status text is posted again in it.
+    // Anything else leaves the text as it is and the post is skipped.
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        scheduleStatusNotification()
     }
 
     private fun scheduleStatusNotification() {
