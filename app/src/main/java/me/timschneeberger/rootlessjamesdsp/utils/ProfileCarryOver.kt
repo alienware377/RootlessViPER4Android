@@ -18,12 +18,17 @@ import java.nio.file.StandardCopyOption
  * instead: its own settings, its processing choice and its linked preset.
  * "Unknown" itself stays, since several outputs may have shared it.
  *
+ * The same goes for two outputs of a kind connected at once (buds and a car,
+ * say): older versions saved them under the first one listed, while the one
+ * playing now gets its own profile. That one starts from the first one's
+ * settings, as long as it has none of its own.
+ *
  * This only applies to settings an older version saved. On the first start
  * of this version it is settled whether "Unknown" holds any, or was the
  * output playing (older versions only saved an output's settings when
- * leaving it); on a fresh install neither is true, and nothing is ever
- * carried. Each output is handled
- * once. Both are kept in a file next to the profiles, so backups carry it
+ * leaving it), and which other outputs have settings; on a fresh install
+ * there are none, and nothing is ever carried. Each output is handled once.
+ * All of it is kept in a file next to the profiles, so backups carry it
  * with them and a restore that replaces the profiles replaces it too.
  * Nothing here touches Android, so the rules can be tested on their own.
  */
@@ -32,11 +37,16 @@ object ProfileCarryOver {
 
     /**
      * [open] says whether "Unknown" held settings from an older version when
-     * this one first started; null until that is looked at. [done] lists the
-     * outputs already handled.
+     * this one first started; null until that is looked at. [older] lists the
+     * other outputs that had settings then, and [done] the outputs already
+     * handled.
      */
     @Serializable
-    data class State(val open: Boolean? = null, val done: Set<String> = emptySet())
+    data class State(
+        val open: Boolean? = null,
+        val done: Set<String> = emptySet(),
+        val older: Set<String> = emptySet(),
+    )
 
     sealed interface Step {
         /** Nothing to do and nothing to remember */
@@ -52,6 +62,8 @@ object ProfileCarryOver {
         fun writeState(json: String)
         /** Anything saved for this output: settings, a processing choice or a linked preset */
         fun hasData(id: String): Boolean
+        /** The outputs with settings saved */
+        fun savedIds(): Set<String>
         /** The output whose settings are playing, as saved next to the profiles */
         fun activeId(): String?
         /** Give [to] the settings, processing choice and linked preset of [from] */
@@ -65,9 +77,10 @@ object ProfileCarryOver {
      * versions gave it, and the two flags say whether anything is saved under
      * the new id and under the old one.
      *
-     * Only the shared "Unknown" profile is carried over. When an older version
-     * picked another real output instead (two of a kind connected), that one's
-     * settings stay its own.
+     * The old one is only carried over when an older version saved it: the
+     * shared "Unknown" profile when [State.open] says so, another output (the
+     * first of two of a kind) when it is in [State.older]. It is copied, so
+     * that output keeps its settings too.
      */
     fun decide(
         newId: String,
@@ -76,8 +89,8 @@ object ProfileCarryOver {
         newHasData: Boolean,
         legacyHasData: Boolean,
     ): Step = when {
-        legacyId == null || legacyId == newId || legacyId != sharedId -> Step.None
-        state.open != true -> Step.None
+        legacyId == null || legacyId == newId -> Step.None
+        !savedByOlderVersion(legacyId, state) -> Step.None
         newId in state.done -> Step.None
         // Never overwrite what the output already has
         newHasData -> Step.MarkDone
@@ -85,20 +98,24 @@ object ProfileCarryOver {
         else -> Step.Copy(legacyId)
     }
 
+    private fun savedByOlderVersion(id: String, state: State): Boolean =
+        if (id == sharedId) state.open == true else state.open != null && id in state.older
+
     /**
      * Settle [state] before any output comes on: [sharedHasData] says whether
-     * "Unknown" holds anything at that point, or is the output playing. Only
-     * an older version (or a backup made by one) can have done either.
+     * "Unknown" holds anything at that point, or is the output playing, and
+     * [saved] lists the outputs with settings then. Only an older version (or
+     * a backup made by one) can have saved any of them.
      */
-    fun settled(state: State?, sharedHasData: Boolean): State =
-        if (state?.open != null) state else State(sharedHasData, state?.done.orEmpty())
+    fun settled(state: State?, sharedHasData: Boolean, saved: Set<String> = emptySet()): State =
+        if (state?.open != null) state else State(sharedHasData, state?.done.orEmpty(), saved - sharedId)
 
     /**
      * A backup without this file was made before it existed, so the "Unknown"
      * it brings back is old again and has to be looked at anew. The outputs
      * already handled stay handled.
      */
-    fun afterOldBackup(state: State?): State? = state?.copy(open = null)
+    fun afterOldBackup(state: State?): State? = state?.copy(open = null, older = emptySet())
 
     /** The outputs processing is off for, once [to] has taken the choice of [from] */
     fun offAfterCopy(off: Set<String>, from: String, to: String): Set<String> =
@@ -124,7 +141,10 @@ object ProfileCarryOver {
 
     /** Sorted, so an unchanged state gives an unchanged backup */
     fun encodeState(state: State): String =
-        Json.encodeToString(state.copy(done = state.done.sorted().toCollection(LinkedHashSet())))
+        Json.encodeToString(state.copy(
+            done = state.done.sorted().toCollection(LinkedHashSet()),
+            older = state.older.sorted().toCollection(LinkedHashSet()),
+        ))
 
     /** What [file] holds: null when there is none, empty when it cannot be read */
     fun readStateFile(file: File): String? {
@@ -149,8 +169,10 @@ object ProfileCarryOver {
         val old = decodeState(store.readState())
         if (old?.open != null)
             return
-        val state = settled(old, store.hasData(sharedId) || store.activeId() == sharedId)
-        Timber.d("Carry over from '$sharedId' is ${if (state.open == true) "open" else "closed"}")
+        val active = store.activeId()
+        val state = settled(old, store.hasData(sharedId) || active == sharedId, store.savedIds() + listOfNotNull(active))
+        Timber.d("Carry over from '$sharedId' is ${if (state.open == true) "open" else "closed"}, " +
+            "from ${state.older.size} other outputs")
         store.writeState(encodeState(state))
     }
 
@@ -200,6 +222,15 @@ object ProfileCarryOver {
                 File(dir, ProfileManager.FILE_PROFILE_PRESET).isFile ||
                 !power.isOn(id) || links.isLinked(id)
         }
+
+        override fun savedIds(): Set<String> =
+            root.listFiles()
+                ?.filter { dir ->
+                    File(dir, ProfileManager.FILE_PROFILE).isFile || File(dir, ProfileManager.FILE_PROFILE_PRESET).isFile
+                }
+                ?.map { it.name }
+                ?.toSet()
+                .orEmpty()
 
         override fun activeId(): String? {
             val file = File(root, ProfileManager.FILE_PROFILE)

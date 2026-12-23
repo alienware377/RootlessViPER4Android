@@ -54,11 +54,23 @@ class ProfileCarryOverTest {
         assertEquals(Step.None, decide(legacyId = null))
     }
 
+    private val buds = "bluetooth_aa_bb"
+
     @Test
-    fun `another real output's settings are never copied`() {
-        // With two of a kind connected, older versions took the first one
-        assertEquals(Step.None, decide(legacyId = "bluetooth_aa_bb"))
+    fun `another output's settings are only copied when an older version saved them`() {
+        // Not saved before the update: what this version saved there is that output's own
+        assertEquals(Step.None, decide(legacyId = buds))
         assertEquals(Step.None, decide(legacyId = "speaker"))
+        // With two of a kind connected, older versions saved under the first one
+        val older = State(open = false, older = setOf(buds))
+        assertEquals(Step.Copy(buds), decide(legacyId = buds, state = older))
+        assertEquals(Step.MarkDone, decide(legacyId = buds, state = older, newHasData = true))
+        assertEquals(Step.MarkDone, decide(legacyId = buds, state = older, legacyHasData = false))
+        assertEquals(Step.None, decide(legacyId = buds, state = older.copy(done = setOf(car))))
+        // Not looked at yet counts as closed here too
+        assertEquals(Step.None, decide(legacyId = buds, state = older.copy(open = null)))
+        // "Unknown" still goes by its own flag
+        assertEquals(Step.None, decide(state = State(open = false, older = setOf("other"))))
     }
 
     @Test
@@ -79,6 +91,21 @@ class ProfileCarryOverTest {
         val closed = State(open = false)
         assertEquals(closed, ProfileCarryOver.settled(closed, sharedHasData = true))
         assertEquals(open, ProfileCarryOver.settled(open, sharedHasData = false))
+    }
+
+    @Test
+    fun `the first start lists the other outputs an older version saved`() {
+        assertEquals(State(open = false, older = setOf(buds, "speaker")),
+            ProfileCarryOver.settled(null, sharedHasData = false, saved = setOf(buds, "speaker")))
+        // Unknown has its flag and is not listed
+        assertEquals(State(open = true, older = setOf(buds)),
+            ProfileCarryOver.settled(null, sharedHasData = true, saved = setOf(buds, "other")))
+        // Already settled: outputs saved since are not old
+        val settled = State(open = false, older = setOf(buds))
+        assertEquals(settled, ProfileCarryOver.settled(settled, sharedHasData = false, saved = setOf(buds, car)))
+        // A backup from before is looked at anew
+        assertEquals(State(open = null, done = setOf(car)),
+            ProfileCarryOver.afterOldBackup(settled.copy(done = setOf(car))))
     }
 
     @Test
@@ -103,6 +130,10 @@ class ProfileCarryOverTest {
         assertEquals(state, ProfileCarryOver.decodeState(ProfileCarryOver.encodeState(state)))
         // Sorted, so an unchanged state gives the same text
         assertEquals("""{"open":true,"done":["bluetooth_cc_dd","usb_dac"]}""", ProfileCarryOver.encodeState(state))
+        val older = state.copy(older = setOf(car, buds))
+        assertEquals(older, ProfileCarryOver.decodeState(ProfileCarryOver.encodeState(older)))
+        assertEquals("""{"open":true,"done":["bluetooth_cc_dd","usb_dac"],"older":["bluetooth_aa_bb","bluetooth_cc_dd"]}""",
+            ProfileCarryOver.encodeState(older))
         assertEquals(State(open = false), ProfileCarryOver.decodeState("""{"open":false}"""))
         assertNull(ProfileCarryOver.decodeState(null))
         // An empty file was cut short while it was written: settled, and closed
@@ -120,6 +151,7 @@ class ProfileCarryOverTest {
         override fun readState() = state
         override fun writeState(json: String) { state = json; writes++ }
         override fun hasData(id: String) = id in withData
+        override fun savedIds() = withData.toSet()
         override fun copy(from: String, to: ProfileManager.Profile) {
             copies += from to to.id
             withData += to.id
@@ -298,7 +330,8 @@ class ProfileCarryOverTest {
         val other = FakeStore(null, mutableSetOf())
         other.active = "speaker"
         ProfileCarryOver.settle(other)
-        assertEquals(State(open = false), ProfileCarryOver.decodeState(other.state))
+        // An output playing at the update was saved by the older version too
+        assertEquals(State(open = false, older = setOf("speaker")), ProfileCarryOver.decodeState(other.state))
     }
 
     @Test
@@ -356,6 +389,47 @@ class ProfileCarryOverTest {
         file.mkdirs()
         assertEquals("", store.readState())
         assertEquals(Step.None, ProfileCarryOver.run(store, carProfile, "other"))
+        assertFalse(File(tmp.root, car).exists())
+    }
+
+    @Test
+    fun `an output that used to share another one's profile starts from it`() {
+        // Buds and a car: older versions saved what played under the buds
+        saveOwn(buds, tar = "tar of buds")
+        saveOwn("speaker")
+        val power = FakePower(mutableSetOf(buds))
+        val store = files(power)
+        ProfileCarryOver.settle(store)
+        assertEquals(State(open = false, older = setOf(buds, "speaker")),
+            ProfileCarryOver.decodeState(store.readState()))
+
+        assertEquals(Step.Copy(buds), ProfileCarryOver.run(store, carProfile, buds))
+        assertEquals("tar of buds", File(tmp.root, "$car/${ProfileManager.FILE_PROFILE_PRESET}").readText())
+        assertFalse(power.isOn(car))
+        // The buds keep theirs, and it happens once
+        assertEquals("tar of buds", File(tmp.root, "$buds/${ProfileManager.FILE_PROFILE_PRESET}").readText())
+        File(tmp.root, car).deleteRecursively()
+        assertEquals(Step.None, ProfileCarryOver.run(store, carProfile, buds))
+        assertFalse(File(tmp.root, car).exists())
+    }
+
+    @Test
+    fun `an output with a profile of its own is never overwritten from another one`() {
+        saveOwn(buds, tar = "tar of buds")
+        saveOwn(car, tar = "tar of car")
+        val store = files()
+        ProfileCarryOver.settle(store)
+        assertEquals(Step.MarkDone, ProfileCarryOver.run(store, carProfile, buds))
+        assertEquals("tar of car", File(tmp.root, "$car/${ProfileManager.FILE_PROFILE_PRESET}").readText())
+    }
+
+    @Test
+    fun `outputs saved by this version are never carried to another one`() {
+        val store = files()
+        ProfileCarryOver.settle(store)
+        saveOwn(buds)
+        ProfileCarryOver.settle(store)
+        assertEquals(Step.None, ProfileCarryOver.run(store, carProfile, buds))
         assertFalse(File(tmp.root, car).exists())
     }
 
