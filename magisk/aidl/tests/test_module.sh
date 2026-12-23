@@ -204,6 +204,7 @@ EOF
 install_case() {  # install_case <name> <root> <props>; leaves $MP
   MP="$T/mod-$1"; rm -rf "$MP"; mkdir -p "$MP"
   cp -r "$MOD/." "$MP/"
+  [ -n "${SEED:-}" ] && cp -r "$SEED/." "$MP/"   # files left over from what was installed before
   for v in 2 3 4; do mkdir -p "$MP/libs/arm64-v8a"; echo "lib v$v" > "$MP/libs/arm64-v8a/librv4a_aidl_v$v.so"; done
   mkdir -p "$T/tmp-$1"
   ( export RV4A_ROOT="$2" RV4A_PROPS="$3" RV4A_PROC="$2/proc" MODPATH="$MP" TMPDIR="$T/tmp-$1" ARCH=arm64 \
@@ -420,7 +421,7 @@ svc_case() {  # svc_case <factory pids> <audioserver pids>: service check on a f
   [ -n "${NOBOOT:-}" ] || printf 'sys.boot_completed=1\n' >> "$T/s.props"
   ( export RV4A_ROOT="$R" RV4A_PROPS="$T/s.props" RV4A_PROC="$PR" RV4A_MONITOR_LIMIT=40 \
            SEQ_HOST="$T/seq_host" SEQ_AS="$T/seq_as" LOOKUPS="$T/lookups" NOTIFY="$T/notify" UMOUNT="$T/umount" KILLS="$T/kills" \
-           NO_FACTORY="${SVC_NO_FACTORY:-}" BINDER_V="${BINDER_V:-}"
+           NO_FACTORY="${SVC_NO_FACTORY:-}" BINDER_V="${BINDER_V:-}" TAP_LEFT="${TAP_LEFT:-}" TAP_MOD="$B"
     $SH -c ". '$MOD/common/aidl_common.sh'; . '$STUB'; rv4a_service_check '$B'" ) >/dev/null 2>&1
   for c in /vendor/etc/audio/sku_tuna/audio_effects_config.xml /vendor/etc/audio_effects_config.xml; do
     cp "$T/stock.$(basename "$(dirname "$c")")" "$R$c"
@@ -466,14 +467,108 @@ LATE=1 HIDDEN=1 FIRST_LOADED=libother.so svc_case "100" "200"
 LATE=1 FIRST_LOADED=libother.so svc_case "100" "200"
 grep -q "did not come back" "$B/boot.log"; ok "late-load: a factory that does not come back is reported" $?
 
-echo; echo "[7] action.sh switches it off by hand"
-fresh; boot >/dev/null
+echo; echo "[7] action.sh switches it off and on again"
+arm() { echo ". '$STUB'" >> "$B/common/aidl_common.sh"; }   # the installed copy, run as the manager runs it
+act() {  # act [props]: runs the installed action.sh from / with its full path, as KernelSU does
+  rm -f "$T/umount"
+  ( cd / && export RV4A_ROOT="$R" RV4A_PROPS="${1:-$T/b.props}" RV4A_PROC="$R/proc" UMOUNT="$T/umount"
+    $SH "$B/action.sh" ) > "$T/action.log" 2>&1
+}
+grep -v boot_completed "$T/b.props" > "$T/bc.props"; printf 'sys.boot_completed=1\n' >> "$T/bc.props"
+fresh; boot >/dev/null; arm
 printf '1 2 0:1 /adb/modules/rv4a_engine_aidl/configs/vendor/etc/audio_effects_config.xml /vendor/etc/audio_effects_config.xml rw - ext4 /dev/x rw\n' > "$R/proc/1/mountinfo"
-rm -f "$T/umount"
-echo ". '$STUB'" >> "$B/common/aidl_common.sh"   # the installed copy, run as the manager runs it
-( export RV4A_ROOT="$R" RV4A_PROPS="$T/b.props" RV4A_PROC="$R/proc" UMOUNT="$T/umount"
-  $SH "$B/action.sh" ) > "$T/action.log" 2>&1
-[ -d "$B/configs.rejected" ] && grep -q "Reboot now" "$T/action.log" && grep -q "umount -l" "$T/umount"; ok "configs set aside and unmounted, reboot asked for" $?
+act "$T/bc.props"
+[ -d "$B/configs.off" ] && [ ! -d "$CF" ] && [ ! -d "$B/configs.rejected" ] && [ -f "$B/.off_by_hand" ]
+ok "off: copies kept in configs.off, not in the safety folder" $?
+grep -q "umount -l" "$T/umount" && grep -q "Reboot now" "$T/action.log"; ok "off: unmounted, reboot asked for" $?
+grep -q "^Status before: installed for effect HAL V2" "$T/action.log" && grep -q "^Status now: switched off with the Action button" "$T/action.log"
+ok "off: the output shows the status before and after" $?
+grep -q "^description=.*Tap Action again to switch it back on" "$B/module.prop"; ok "off: the manager says how to switch it back on" $?
+[ ! -f "$B/.boot_incomplete" ]; ok "off after boot completed: the boot marker is cleared" $?
+grep -q "switched off with the Action button" "$B/boot.log"; ok "off: written to boot.log" $?
+rm -f "$T/mounts"; boot
+[ ! -f "$T/mounts" ] && grep -q "switched off with the Action button; the device runs stock" "$B/boot.log" && [ -d "$B/configs.off" ]
+ok "a boot while off: nothing mounted, boot.log says why, copies kept" $?
+grep -q "Tap Action again" "$B/status"; ok "a boot while off keeps the status" $?
+act
+[ -d "$CF" ] && [ ! -d "$B/configs.off" ] && [ ! -f "$B/.off_by_hand" ] && grep -q "On again. Reboot" "$T/action.log"
+ok "second tap: copies back, marker gone" $?
+grep -q "switched on again with the Action button" "$B/status"; ok "second tap: the status says so" $?
+: > "$R/proc/1/mountinfo"   # the reboot after the first tap took our mount away
+rm -f "$T/mounts" "$B/.boot_incomplete"; boot
+grep -q "^ok: V2" "$B/boot.log" && expect "and the next boot checks and mounts both copies" "$(grep -c "mount -o bind $B/configs" "$T/mounts")" 2
+act; act
+[ -d "$CF" ] && [ ! -f "$B/.off_by_hand" ]; ok "off and on again a second time" $?
+( cd "$B" && export RV4A_ROOT="$R" RV4A_PROPS="$T/b.props" RV4A_PROC="$R/proc" UMOUNT="$T/umount"
+  $SH action.sh ) > "$T/action.log" 2>&1
+[ -d "$B/configs.off" ] && grep -q "^Off" "$T/action.log"; ok "run as 'sh action.sh' from the module folder too" $?
+act
+# Off, then a system update changes a stock config: the next boot after the
+# second tap still catches it.
+act; cp "$R/vendor/etc/audio/sku_tuna/audio_effects_config.xml" "$T/keep.xml"
+sed -i "s|bassboost\"|bassboost2\"|" "$R/vendor/etc/audio/sku_tuna/audio_effects_config.xml"
+act; [ -d "$CF" ]; ok "on again after a stock config changed: no check at Action time" $?
+rm -f "$B/.boot_incomplete"; boot
+[ -d "$B/configs.rejected" ] && grep -q "for safety (the stock config changed)" "$B/status"; ok "the next boot sets the copies aside for safety" $?
+cp "$T/keep.xml" "$R/vendor/etc/audio/sku_tuna/audio_effects_config.xml"
+act
+[ -d "$B/configs.rejected" ] && [ ! -d "$CF" ] && grep -q "Reinstall the" "$T/action.log" && grep -q "the stock config changed" "$T/action.log"
+ok "Action after a safety stop: nothing restored, it says to reinstall and why" $?
+# The watchdog's stop is undone in the manager, not here.
+fresh; arm; rm -f "$B/.boot_incomplete"; touch "$B/.boot_incomplete"; echo 1 > "$B/.boot_strikes"; boot
+[ -d "$B/configs.disabled" ]; act
+[ -d "$B/configs.disabled" ] && [ ! -d "$CF" ] && grep -q "Switch the module on in" "$T/action.log"
+ok "Action after a watchdog stop: nothing changed, it says to switch it on in the manager" $?
+# Off, then the set-aside copies vanish (cleaned by hand): say reinstall.
+fresh; arm; act; rm -rf "$B/configs.off"; act
+[ ! -f "$B/.off_by_hand" ] && grep -q "Reinstall the module" "$T/action.log" && grep -q "are gone" "$B/status"
+ok "second tap with the copies gone: it says to reinstall" $?
+# Pixel: a created config the manager mounts.
+install_case pixeltoggle "$PX" "$T/d1.props"; PB="$MP"
+R0="$R"; B0="$B"; R="$PX"; B="$PB"; arm
+act "$T/d1.props"
+[ -f "$PB/created_config.off" ] && [ ! -f "$PB/system/vendor/etc/audio_effects_config.xml" ] && [ -f "$PB/skip_mount" ]
+ok "Pixel off: created config set aside, skip_mount set" $?
+act "$T/d1.props"
+[ -f "$PB/system/vendor/etc/audio_effects_config.xml" ] && [ ! -f "$PB/created_config.off" ] && [ ! -f "$PB/skip_mount" ]
+ok "Pixel on: created config back, skip_mount gone" $?
+rm -f "$PB/.boot_incomplete"; pxboot; grep -q "^ok: V3" "$PB/boot.log"; ok "Pixel: and the next boot check passes" $?
+touch "$PB/skip_mount"; act "$T/d1.props"; act "$T/d1.props"
+[ -f "$PB/skip_mount" ]; ok "Pixel: a skip_mount that was already there is left alone" $?
+R="$R0"; B="$B0"
+# Installing over a module that was switched off with Action starts fresh.
+fresh; arm; act; S="$T/seed"; rm -rf "$S"; mkdir -p "$S"; cp -r "$B/configs.off" "$B/.off_by_hand" "$S/"
+SEED="$S" BINDER_V=2 install_case reseed "$R" "$T/b.props"; rc=$?
+[ $rc = 0 ] && [ -d "$MP/configs" ] && [ ! -d "$MP/configs.off" ] && [ ! -f "$MP/.off_by_hand" ]
+ok "a reinstall over a switched-off install clears the off state" $?
+grep -q "second tap switches it" "$T/install-reseed.log"; ok "the installer explains the Action button" $?
+# A move that fails leaves it as it was, not half off.
+failmv() { echo "mv() { case \"\$*\" in *$1*) return 1 ;; esac; command mv \"\$@\"; }" >> "$B/common/aidl_common.sh"; }
+fresh; arm; failmv configs.off; act "$T/bc.props"
+[ -d "$CF" ] && [ ! -f "$B/.off_by_hand" ] && [ ! -s "$T/umount" ] && grep -q "Could not switch it off" "$T/action.log" &&
+  ! grep -qs "Action" "$B/status"
+ok "off fails: nothing changed, no marker left behind" $?
+fresh; arm; XC="$B/system/vendor/etc/audio_effects_config.xml"; mkdir -p "${XC%/*}"; cp "$CF/vendor/etc/audio_effects_config.xml" "$XC"
+failmv created_config.off; act "$T/bc.props"
+[ -d "$CF" ] && [ ! -d "$B/configs.off" ] && [ -f "$XC" ] && [ ! -f "$B/skip_mount" ] && [ ! -f "$B/.off_by_hand" ]
+ok "off half done: what moved is put back, no skip_mount" $?
+# Off with Action, then boots that do not complete: not counted.
+fresh; arm; act; touch "$B/.boot_incomplete"; echo 1 > "$B/.boot_strikes"; boot >/dev/null
+[ ! -f "$B/disable" ] && [ ! -d "$B/configs.disabled" ] && [ -d "$B/configs.off" ] && [ ! -f "$B/.boot_incomplete" ] &&
+  grep -q "Tap Action again" "$B/status"
+ok "while off: an unfinished boot is not a strike" $?
+echo "running, effect HAL V2, loaded by the effect factory" > "$B/status"; boot >/dev/null
+grep -q "Tap Action again" "$B/status" && grep -q "^description=.*Tap Action again" "$B/module.prop"
+ok "while off: each boot puts the Action status back" $?
+touch "$B/disable"; act
+[ -d "$CF" ] && grep -q "also switched off in the manager" "$T/action.log"; ok "on again while the manager has it off: it says so" $?
+rm -f "$B/disable"; act; act
+! grep -q "also switched off in the manager" "$T/action.log"; ok "on again without that: no such line" $?
+# Action tapped just before the health check after boot.
+echo 5 > "$T/tap"; TAP_LEFT="$T/tap" BINDER_V=2 svc_case "100" "200"
+[ -d "$B/configs.off" ] && grep -q "Tap Action again" "$B/status"; ok "Action during the watch: the health check does not report it running" $?
+echo 99 > "$T/tap"; TAP_LEFT="$T/tap" BINDER_V=2 svc_case "100" "200"
+grep -q "running" "$B/status"; ok "and without a tap the same watch reports it running" $?
 
 echo; echo "[8] scripts"
 for s in "$MOD"/*.sh "$MOD"/common/*.sh; do

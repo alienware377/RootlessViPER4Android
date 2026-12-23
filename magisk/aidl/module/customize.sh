@@ -190,8 +190,9 @@ for c in $CANDIDATES; do
 done
 
 # --- 5. patch every copy ----------------------------------------------------
-rm -rf "$MODPATH/configs" "$MODPATH/configs.rejected" "$MODPATH/configs.disabled" \
-       "$MODPATH/created_config.rejected" "$MODPATH/created_config.disabled"
+rm -rf "$MODPATH/configs" "$MODPATH/configs.rejected" "$MODPATH/configs.disabled" "$MODPATH/configs.off" \
+       "$MODPATH/created_config.rejected" "$MODPATH/created_config.disabled" "$MODPATH/created_config.off" \
+       "$MODPATH/.off_by_hand"
 PROPS="$TMPDIR/configs.prop"
 : > "$PROPS"
 N=0
@@ -290,8 +291,9 @@ fi
 ui_print " "
 ui_print "  The module switches itself off if the audio system"
 ui_print "  restarts three times within three minutes, or after two"
-ui_print "  boots that do not complete. To switch it off yourself:"
+ui_print "  boots that do not complete. The Action button in the"
+ui_print "  manager switches it off, and a second tap switches it"
+ui_print "  back on. Reboot after each. From a root shell:"
 ui_print "    su -c sh /data/adb/modules/$RV4A_MODID/action.sh"
-ui_print "  (or the Action button in the manager), then reboot."
 ui_print "  To remove it: tap Remove in the manager and reboot."
 ui_print "  Status and logs: /data/adb/modules/$RV4A_MODID/"

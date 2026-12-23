@@ -4,7 +4,16 @@
 # Time is a counter in $CLOCK: sleep advances it, date +%s reads it, so the
 # crash loop window is measured the way it is on a phone, without waiting.
 
-sleep() { c="$(cat "$CLOCK" 2>/dev/null)"; echo $(( ${c:-0} + ${1:-1} )) > "$CLOCK"; }
+sleep() {
+  c="$(cat "$CLOCK" 2>/dev/null)"; echo $(( ${c:-0} + ${1:-1} )) > "$CLOCK"
+  # $TAP_LEFT holds a count of sleeps; when it runs out, Action is tapped
+  # on $TAP_MOD, in its own process as on a phone.
+  if [ -n "${TAP_LEFT:-}" ] && [ -f "$TAP_LEFT" ]; then
+    tap_n=$(( $(cat "$TAP_LEFT") - 1 )); echo "$tap_n" > "$TAP_LEFT"
+    [ "$tap_n" = 0 ] && ( rv4a_hand_off "$TAP_MOD" ) >/dev/null 2>&1
+  fi
+  return 0
+}
 date() { if [ "$1" = +%s ]; then cat "$CLOCK" 2>/dev/null || echo 0; else echo "t=$(cat "$CLOCK" 2>/dev/null)"; fi; }
 getprop() { rv4a_getprop "$1"; }
 # The real `service check` prints "Service <name>: not found" for a missing
