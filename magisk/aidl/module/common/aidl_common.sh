@@ -1007,21 +1007,21 @@ rv4a_service_check() {
   fi
 
   # The executable seen at install time helps when dumpsys cannot say.
-  # Without either, the pid may be a guess, and a guess is never restarted
-  # or used to judge the version.
+  # Without either, the pid may be a guess, and a guess is never restarted,
+  # counted as a crash or used to judge the version.
   fexe="$(rv4a_prop factory_exe "$P")"
   host="$(rv4a_factory_pid "$fexe")"
   exe="$(rv4a_factory_exe "$host")"
   sure=no
-  if [ -n "$host" ]; then
-    if [ -n "$fexe" ] && [ "$exe" = "$fexe" ]; then
-      sure=yes
-    elif rv4a_factory_certain; then
-      sure=yes
-    else
-      l="$(rv4a_factory_with_lib "$LIB")"
-      if [ -n "$l" ]; then host="$l"; exe="$(rv4a_factory_exe "$host")"; sure=yes; fi
-    fi
+  if [ -n "$host" ] && [ -n "$fexe" ] && [ "$exe" = "$fexe" ]; then
+    sure=yes
+  elif [ -n "$host" ] && rv4a_factory_certain; then
+    sure=yes
+  else
+    # Also when nothing was found: a factory that links its interface code
+    # statically is not in the search, but it is the one with our library.
+    l="$(rv4a_factory_with_lib "$LIB")"
+    if [ -n "$l" ]; then host="$l"; exe="$(rv4a_factory_exe "$host")"; sure=yes; fi
   fi
   as="$(pidof audioserver 2>/dev/null | awk '{ print $1 }')"
   rv4a_log "factory registered after ${j}s: pid $host ($exe), audioserver pid $as"
@@ -1062,6 +1062,9 @@ rv4a_service_check() {
         h="$(rv4a_pid_of_exe "$exe")"
         if [ -z "$h" ] && rv4a_service_registered "$RV4A_FACTORY"; then
           h="$(rv4a_factory_pid "$exe")"
+          # A factory that links its interface code statically is not in
+          # that search, but it has our library loaded again once it is up.
+          [ -n "$h" ] || h="$(rv4a_factory_with_lib "$LIB")"
           [ -n "$h" ] && [ "$(rv4a_factory_exe "$h")" = "$exe" ] || h=""
         fi
       else
@@ -1071,6 +1074,19 @@ rv4a_service_check() {
     fi
     # A process that was not up yet at the first look is not a restart.
     [ -z "$host" ] && [ -n "$h" ] && host="$h"
+    # Nor is a new answer for a guessed pid: the guess may be a helper that
+    # restarts for its own reasons. Our library, once loaded, names the
+    # factory for sure. Until then only audioserver restarts are counted.
+    if [ "$sure" = no ] && [ -n "$h" ] && [ "$h" != "$host" ]; then
+      l="$(rv4a_factory_with_lib "$LIB")"
+      if [ -n "$l" ]; then
+        h="$l"; exe="$(rv4a_factory_exe "$h")"; sure=yes
+        rv4a_log "pid $h has $LIB loaded, so it is the factory"
+      else
+        rv4a_log "the guessed factory pid moved from $host to $h; not counted as a restart"
+      fi
+      host="$h"
+    fi
     [ -z "$as" ] && [ -n "$a" ] && as="$a"
     if [ -n "$h" ] && [ -n "$a" ] && { [ "$h" != "$host" ] || [ "$a" != "$as" ]; }; then
       now="$(date +%s)"
@@ -1161,16 +1177,24 @@ rv4a_late_load_restart() {
 # interface library of a guessed pid does not judge the version, as it does
 # not choose it at install time. Returns 1 when it gave up.
 rv4a_health() {
+  hp="$1"; hs="$2"
   loaded=no
-  grep -q "$LIB" "$RV4A_PROC/$1/maps" 2>/dev/null && loaded=yes
-  ndk="$(rv4a_factory_ndk_versions "$1")"
+  grep -q "$LIB" "$RV4A_PROC/$hp/maps" 2>/dev/null && loaded=yes
+  if [ "$loaded" = no ]; then
+    l="$(rv4a_factory_with_lib "$LIB")"
+    if [ -n "$l" ]; then
+      rv4a_log "$LIB is loaded in pid $l, not in pid ${hp:-?}, so pid $l is the factory"
+      hp="$l"; hs=yes; loaded=yes
+    fi
+  fi
+  ndk="$(rv4a_factory_ndk_versions "$hp")"
   bv="$(rv4a_binder_version)"
-  rv4a_log "factory pid $1: $LIB loaded: $loaded, interface library V${ndk:-none}, binder V${bv:-?}"
+  rv4a_log "factory pid $hp: $LIB loaded: $loaded, interface library V${ndk:-none}, binder V${bv:-?}"
   bad=""
   if [ -n "$bv" ]; then
     [ "$bv" = "$VER" ] || bad="V$bv over binder"
-  elif [ -n "$ndk" ] && [ "$2" = no ]; then
-    rv4a_log "no binder answer, and pid $1 is a guess: its interface library does not judge the version"
+  elif [ -n "$ndk" ] && [ "$hs" = no ]; then
+    rv4a_log "no binder answer, and pid $hp is a guess: its interface library does not judge the version"
   elif [ -n "$ndk" ]; then
     case " $ndk " in *" $VER "*) ;; *) bad="the V$ndk interface library" ;; esac
   fi

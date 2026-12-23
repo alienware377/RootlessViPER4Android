@@ -79,7 +79,7 @@ case "$KIND" in
 esac
 
 FPID="$(rv4a_factory_pid)"
-FPIDS="$FPID"; FEXE=""; FAPEX=""; FNDK=""; KEEP_EXE=""; GUESSED=""
+FPIDS="$FPID"; FEXE=""; FAPEX=""; FNDK=""; FNDK_NOTE="none (linked in)"; KEEP_EXE=""; GUESSED=""
 if [ -n "$FPID" ]; then
   FEXE="$(rv4a_factory_exe "$FPID")"
   # The boot scripts look for this exe first, so only a sure answer is kept.
@@ -104,6 +104,7 @@ if [ -n "$FPID" ]; then
     if [ "$(echo "$NDKS" | grep -c .)" = 1 ]; then
       FNDK="${NDKS#=}"
     else
+      FNDK_NOTE="not used (the factory is a guess)"
       ui_print "  They have different interface libraries loaded, so those"
       ui_print "  do not decide the version."
     fi
@@ -120,9 +121,10 @@ if [ -n "$GUESSED" ] && [ -n "$FNDK" ] && [ "$FNDK" != "$BV" ] && [ "$FNDK" != "
   ui_print "- The V$FNDK interface library of those processes does not count:"
   ui_print "  neither the factory's answer nor the manifests agree with it."
   FNDK=""
+  FNDK_NOTE="not used (the factory is a guess)"
 fi
 ui_print "- Version reported by the factory: ${BV:-no answer}"
-ui_print "  interface library it has loaded: ${FNDK:-none (linked in)}"
+ui_print "  interface library it has loaded: ${FNDK:-$FNDK_NOTE}"
 ui_print "  declared in the manifests: ${VV:-none or several}"
 CHOICE="$(rv4a_choose_version "$BV" "$FNDK" "$VV")"
 case "$CHOICE" in

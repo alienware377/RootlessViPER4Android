@@ -274,6 +274,8 @@ mkfactory "$R" /vendor/bin/hw/audiohalservice.qti "2 3"
 refused "two interface libraries and no answer: refused" twolibs "$R" "$T/d1.props" "several interface versions"
 mkfactory "$R" /vendor/bin/hw/audiohalservice.qti ""; mkvintf "$R/vendor/etc/vintf/manifest.xml" 3
 install_case static "$R" "$T/d1.props"
+grep -q "interface library it has loaded: none (linked in)" "$T/install-static.log"
+ok "linked statically: the log says so" $?
 expect "linked statically, no answer: the manifest's V3" "$(sed -n 's/^hal_version=//p;s/^version_source=//p' "$MP/install.prop" | tr '\n' ' ')" "3 manifest "
 mkfactory "$R" /vendor/bin/hw/audiohalservice.qti 2; mkvintf "$R/vendor/etc/vintf/manifest.xml" 2
 expect "install.prop: the factory's exe" "$(sed -n 's/^factory_exe=//p' "$T/mod-ok/install.prop")" /vendor/bin/hw/audiohalservice.qti
@@ -297,6 +299,8 @@ BINDER_V=3 FPID=search install_case ndkmix "$R" "$T/d1.props"; rc=$?
 expect "the processes load different interface libraries: the factory's answer decides"   "$(sed -n 's/^hal_version=//p;s/^version_source=//p' "$MP/install.prop" | tr '
 ' ' ')" "3 binder "
 [ $rc = 0 ] || sed 's/^/        | /' "$T/install-ndkmix.log"
+grep -q "interface library it has loaded: not used (the factory is a guess)" "$T/install-ndkmix.log"
+ok "  and the log says the interface libraries were not used" $?
 expect "  and install.prop names no interface library" "$(sed -n 's/^factory_ndk=//p' "$MP/install.prop")" ""
 FPID=search install_case ndkmixvv "$R" "$T/d1.props"
 expect "  with no answer either, the manifest decides"   "$(sed -n 's/^hal_version=//p;s/^version_source=//p' "$MP/install.prop" | tr '
@@ -312,6 +316,8 @@ BINDER_V=3 FPID=search install_case lonehelper "$R" "$T/d1.props"; rc=$?
 expect "linked statically, a helper the only process found: the factory's answer decides" \
   "$(sed -n 's/^hal_version=//p;s/^version_source=//p' "$MP/install.prop" | tr '\n' ' ')" "3 binder "
 [ $rc = 0 ] || sed 's/^/        | /' "$T/install-lonehelper.log"
+grep -q "interface library it has loaded: not used (the factory is a guess)" "$T/install-lonehelper.log"
+ok "  and the log says the helper's interface library was not used" $?
 expect "  and install.prop keeps neither its exe nor its interface library" \
   "$(sed -n 's/^factory_exe=/e:/p;s/^factory_ndk=/n:/p' "$MP/install.prop" | tr '\n' ' ')" "e: n: "
 FPID=search install_case lonehelpervv "$R" "$T/d1.props"
@@ -487,7 +493,9 @@ echo; echo "[6] the watch from late_start on (service.sh)"
 # service.sh starts <s> seconds in), NOEXE=1 (install.prop names no factory
 # exe), NOFX=1 (the factory has no effect libraries loaded), DECOY_NDKV=<v>
 # and DECOY_FX=1 (the other process's interface library version, and effect
-# libraries loaded in it too).
+# libraries loaded in it too), STATIC=1 (the factory links its interface code
+# statically, so it maps no interface library), DECOY_LOOP_AT="<s> ..." (the
+# other process restarts at each of these times, under a new pid).
 svc_case() {  # svc_case <factory pids> <audioserver pids>: service check on a fresh install
   fresh; boot >/dev/null
   [ -n "${NOEXE:-}" ] && sed -i 's/^factory_exe=.*/factory_exe=/' "$B/install.prop"
@@ -503,7 +511,9 @@ svc_case() {  # svc_case <factory pids> <audioserver pids>: service check on a f
     ih=$((ih + 1))
     if [ $ih = "$nh" ] || [ -n "${LOOP_AT:-}" ] || { [ $ih = 1 ] && [ -n "${LATE:-}${CRASH_AT:-}" ]; }; then
       mkdir -p "$PR/$h"; ln -sfn /vendor/bin/hw/audiohalservice.qti "$PR/$h/exe"
-      printf '7f00 r-xp 0 0:0 1 /vendor/lib64/android.hardware.audio.effect-V%s-ndk.so\n' "${NDKV:-2}" > "$PR/$h/maps"
+      if [ -n "${STATIC:-}" ]; then : > "$PR/$h/maps"; else
+        printf '7f00 r-xp 0 0:0 1 /vendor/lib64/android.hardware.audio.effect-V%s-ndk.so\n' "${NDKV:-2}" > "$PR/$h/maps"
+      fi
       [ -n "${NOFX:-}" ] || printf '7f01 r-xp 0 0:0 1 /vendor/lib64/soundfx/%s\n' "${first:-${LOADED:-librv4a_aidl_v2.so}}" >> "$PR/$h/maps"
     fi
     first=""
@@ -536,6 +546,14 @@ svc_case() {  # svc_case <factory pids> <audioserver pids>: service check on a f
         echo "$((c0 + at)) rm -rf '$PR/$h_prev'; mv '$PR/.later/$h' '$PR/'" >> "$T/events"
       fi
       h_prev="$h"
+    done
+  fi
+  if [ -n "${DECOY_LOOP_AT:-}" ]; then
+    d_prev="$DECOY"
+    for at in $DECOY_LOOP_AT; do
+      d_new=$((d_prev + 1))
+      echo "$((c0 + at)) mv '$PR/$d_prev' '$PR/$d_new'" >> "$T/events"
+      d_prev="$d_new"
     done
   fi
   [ -n "${TAKEOVER_AT:-}" ] && echo "$((c0 + TAKEOVER_AT)) echo 99999 > '$B/.watcher'" >> "$T/events"
@@ -640,6 +658,24 @@ ok "both with effect libraries loaded: the one with our library is the factory" 
 LATE=1 LOADED=libother.so NOEXE=1 DECOY=2201 DECOY_FX=1 BINDER_V=2 DUMPSYS="-" svc_case "28939" "29220"
 [ ! -s "$T/kills" ] && grep -q "not known for sure, so nothing is restarted" "$B/boot.log"
 ok "late-load with only a guess for the factory: no process is restarted" $?
+# A helper restarting is not the factory restarting, when the factory's pid
+# is only a guess.
+NOEXE=1 NOFX=1 DECOY=2201 DUMPSYS="-" PIDOF="-" DECOY_LOOP_AT="3 6 9" svc_case "28939" "29220"
+[ -d "$CF" ] && [ ! -d "$B/configs.rejected" ] && ! grep -q "kept restarting" "$B/status" &&
+  grep -q "moved from 2203 to 2204; not counted" "$B/boot.log"
+ok "a guessed factory pid that keeps changing: not a crash loop" $?
+NOEXE=1 NOFX=1 DECOY=2201 DUMPSYS="-" PIDOF="-" DECOY_LOOP_AT="3 6 9" svc_case "28939" "29220 29221 29222 29223"
+[ -d "$B/configs.rejected" ] && grep -q "kept restarting" "$B/status"; ok "  audioserver restarting three times still is" $?
+# Linked statically and no dumpsys --pid: the search finds nothing, but our
+# library names the factory.
+NOEXE=1 STATIC=1 BINDER_V=2 DUMPSYS="-" svc_case "28939" "29220"
+grep -q "registered after 0s: pid 28939 (/vendor/bin/hw/audiohalservice.qti)" "$B/boot.log" &&
+  ! grep -q "is a guess" "$B/boot.log" && grep -q "running" "$B/status"
+ok "a factory linked statically, nothing else to go by: the one with our library" $?
+grep -q "factory pid 28939: librv4a_aidl_v2.so loaded: yes" "$B/boot.log"; ok "  and the check sees our library in it" $?
+NOEXE=1 STATIC=1 DUMPSYS="-" PIDOF="-" LOOP_AT="3 6 9" svc_case "100 101 102 103" "200"
+[ -d "$B/configs.rejected" ] && grep -q "restart: factory 102 -> 103" "$B/boot.log"
+ok "  and its crash loop, pidof never knowing its name, is caught" $?
 BINDER_V=2 TAKEOVER_AT=3 CRASH_AT=6 svc_case "100 101" "200"
 grep -q "a newer service.sh (pid 99999) is watching now" "$B/boot.log" && ! grep -q "restart: factory" "$B/boot.log" &&
   ! grep -q "running" "$B/status" && [ -f "$B/.boot_incomplete" ] && [ -d "$CF" ]
