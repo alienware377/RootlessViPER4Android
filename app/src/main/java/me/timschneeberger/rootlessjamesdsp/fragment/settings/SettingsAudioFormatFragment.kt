@@ -16,6 +16,7 @@ import me.timschneeberger.rootlessjamesdsp.activity.OnboardingActivity
 import me.timschneeberger.rootlessjamesdsp.capture.ShizukuCapture
 import me.timschneeberger.rootlessjamesdsp.capture.ShizukuCapturePolicy
 import me.timschneeberger.rootlessjamesdsp.interop.BenchmarkManager
+import me.timschneeberger.rootlessjamesdsp.lowlatency.DelaySummary
 import me.timschneeberger.rootlessjamesdsp.lowlatency.LatencyReport
 import me.timschneeberger.rootlessjamesdsp.preference.MaterialSeekbarPreference
 import me.timschneeberger.rootlessjamesdsp.preference.MaterialSwitchPreference
@@ -200,20 +201,7 @@ class SettingsAudioFormatFragment : SettingsBaseFragment() {
     private fun showDelay() {
         val status = delayStatus ?: return
         val report = LatencyReport.current(System.nanoTime() / 1_000_000L)
-        val total = report?.totalMs
-        status.summary = when {
-            report == null -> getString(R.string.audio_format_delay_idle)
-            total != null -> getString(
-                R.string.audio_format_delay_total,
-                total.toInt(), report.captureMs!!.toInt(), report.outputMs!!.toInt(),
-                report.outputBufferFrames, report.dropouts
-            )
-            report.outputMs != null -> getString(
-                R.string.audio_format_delay_output_only,
-                report.outputMs.toInt(), report.outputBufferFrames, report.dropouts
-            )
-            else -> getString(R.string.audio_format_delay_idle)
-        }
+        status.summary = DelaySummary.text(report) { id, args -> getString(id, *args) }
     }
 
     override fun onDestroy() {

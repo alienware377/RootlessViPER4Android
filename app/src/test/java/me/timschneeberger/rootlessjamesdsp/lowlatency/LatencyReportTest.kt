@@ -8,7 +8,8 @@ import org.junit.Test
 class LatencyReportTest {
     private fun snapshot(atMs: Long) = LatencyReport.Snapshot(
         lowLatency = true, sampleRate = 48000, blockFrames = 384, outputBufferFrames = 1920,
-        dropouts = 0, skippedFrames = 0, captureMs = 20.0, outputMs = 30.0, fastTrack = true, atMs = atMs,
+        dropouts = 0, skippedFrames = 0, captureMs = 20.0, outputMs = 30.0, fastTrack = true,
+        cushionFrames = 480, atMs = atMs,
     )
 
     @Test
