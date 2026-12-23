@@ -236,6 +236,40 @@ Want **Voice isolation**? It also needs the small **voice isolation add-on** (`R
 
 Rooted? Grab **RootfulViPER4Android** and the Magisk module from the same release. It is a separate app again, so it sits happily beside the rootless build. Many phones on Android 15 and newer use the AIDL audio effect system and need `RootfulViPER4Android-AIDL-module-*.zip` instead of the normal module. Install one or the other, never both. The AIDL module is experimental.
 
+## Automation (Tasker, Key Mapper, adb)
+Processing can be switched on and off from other apps with a broadcast, the same way the Quick Settings tile does it.
+
+| Action | Extra | What it does |
+|---|---|---|
+| `me.timschneeberger.rootlessjamesdsp.SET_POWER_STATE` | `rootlessjamesdsp.enabled` (boolean) | `true` switches on, `false` switches off |
+| `me.timschneeberger.rootlessjamesdsp.TOGGLE_POWER` | none | Switches on if it is off, off if it is on |
+
+Android only delivers these when the broadcast names the app, so always set the **package**:
+* Rootless: `com.alienware377.viper4android.rootless`
+* Rooted: `com.alienware377.viper4android.rootful`
+* Debug builds from Actions add `.debug` to the end.
+
+**adb**
+```
+adb shell am broadcast -a me.timschneeberger.rootlessjamesdsp.SET_POWER_STATE -p com.alienware377.viper4android.rootless --ez rootlessjamesdsp.enabled true
+adb shell am broadcast -a me.timschneeberger.rootlessjamesdsp.SET_POWER_STATE -p com.alienware377.viper4android.rootless --ez rootlessjamesdsp.enabled false
+adb shell am broadcast -a me.timschneeberger.rootlessjamesdsp.TOGGLE_POWER -p com.alienware377.viper4android.rootless
+```
+
+**Tasker**: add *System → Send Intent* and fill in
+* Action: `me.timschneeberger.rootlessjamesdsp.TOGGLE_POWER` (or `SET_POWER_STATE` as above)
+* Extra: `rootlessjamesdsp.enabled:true` or `rootlessjamesdsp.enabled:false` (only for `SET_POWER_STATE`)
+* Package: `com.alienware377.viper4android.rootless`
+* Target: *Broadcast Receiver*
+
+**Key Mapper**: pick the *Send intent* action, choose *Broadcast receiver*, then set the same action and package. For `SET_POWER_STATE` add an extra named `rootlessjamesdsp.enabled` with the type *Boolean*.
+
+Good to know:
+* `SET_POWER_STATE` without the extra does nothing. The value may also be sent as text (`true`, `false`, `on`, `off`, `1`, `0`).
+* **Rootless**: switching on from the background needs *Display over other apps* for this app. Without it you get a notification to tap instead. Unless *Capture with Shizuku* is on or *Skip capture permission prompt* is allowed (*Settings → Miscellaneous*), Android's screen capture prompt still appears, so a task that runs while nobody is looking can't start processing on its own. Global mode needs neither.
+* **Rooted**: with enhanced processing on, allow the app to ignore battery optimization so it may start its service from the background.
+* Commands less than half a second apart are ignored, and so is a second "on" while processing is still starting (up to 5 seconds), so a double press can't open two prompts.
+
 ## Limitations
 Rootless audio capture on Android has inherent restrictions (inherited from upstream RootlessJamesDSP):
 * Apps that block internal audio capture (some streaming apps, e.g. Spotify) are not processed, unless you switch on the experimental global mode, which supports fewer effects
