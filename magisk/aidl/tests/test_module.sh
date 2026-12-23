@@ -932,6 +932,15 @@ echo 5 > "$T/tap"; TAP_LEFT="$T/tap" BINDER_V=2 svc_case "100" "200"
 [ -d "$B/configs.off" ] && grep -q "Tap Action again" "$B/status"; ok "Action during the watch: the health check does not report it running" $?
 echo 99 > "$T/tap"; TAP_LEFT="$T/tap" BINDER_V=2 svc_case "100" "200"
 grep -q "running" "$B/status"; ok "and without a tap the same watch reports it running" $?
+# Action tapped after the check after boot, just before the look every tenth
+# pass finds the factory by our library: that find makes no new check.
+echo 10 > "$T/tap"; TAP_LEFT="$T/tap" NOEXE=1 DECOY=2201 DECOY_FX=1 FIRST_LOADED=libother.so DUMPSYS="-" PIDOF="-" LOOP_AT="20" \
+  svc_case "28939 31375" "29220"
+[ -d "$B/configs.off" ] && grep -q "Tap Action again" "$B/status"; ok "Action before a later find of the factory: the status stays off" $?
+echo 10 > "$T/tap"; TAP_LEFT="$T/tap" NDKV=3 DECOY_NDKV=2 NOEXE=1 DECOY=2201 DECOY_FX=1 FIRST_LOADED=libother.so DUMPSYS="-" PIDOF="-" \
+  LOOP_AT="20" svc_case "28939 31375" "29220"
+[ -d "$B/configs.off" ] && grep -q "Tap Action again" "$B/status" && [ ! -s "$T/notify" ] && [ ! -d "$B/configs.rejected" ]
+ok "  and a factory on another version then switches nothing off and posts nothing" $?
 
 echo; echo "[8] scripts"
 for s in "$MOD"/*.sh "$MOD"/common/*.sh; do

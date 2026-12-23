@@ -1183,7 +1183,11 @@ rv4a_service_check() {
       exe="$(rv4a_factory_exe "$h")"; sure=yes
       rv4a_log "pid $h has $LIB loaded, so it is the factory"
       # The check after boot judged the guess; judge the factory instead.
-      if [ "$checked" = yes ]; then rv4a_health "$host" yes || return 0; fi
+      # Action may have switched it off since then, as before that check.
+      if [ "$checked" = yes ]; then
+        rv4a_active "$MODDIR" || break
+        rv4a_health "$host" yes || return 0
+      fi
     fi
     [ -z "$as" ] && [ -n "$a" ] && as="$a"
     # A new audioserver counts on its own while the factory is not found, and
