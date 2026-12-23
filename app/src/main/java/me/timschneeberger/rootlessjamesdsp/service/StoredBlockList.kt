@@ -16,17 +16,28 @@ import kotlinx.coroutines.withTimeoutOrNull
  * built again. This read runs on its own from the start, so the first
  * recorder can use it while the LiveData value is still missing.
  *
- * A failed read counts as no list, the same as before this existed.
+ * A failed read counts as no list.
  */
 internal class StoredBlockList(scope: CoroutineScope, read: suspend () -> List<Int>) {
     private val pending: Deferred<List<Int>?> = scope.async {
         runCatching { read() }.getOrNull()
     }
 
-    /** Waits up to [timeoutMs] for the read. Null if it failed or is not done by then. */
-    fun await(timeoutMs: Long): List<Int>? = runCatching {
-        runBlocking { withTimeoutOrNull(timeoutMs) { pending.await() } }
-    }.getOrNull()
+    @Volatile private var waitRanOut = false
+
+    /**
+     * Waits up to [timeoutMs] for the read. Null if it failed or is not done
+     * by then. Once a wait has run out, later calls only look and do not wait
+     * again, so a start that builds more than one recorder is held up once.
+     */
+    fun await(timeoutMs: Long): List<Int>? {
+        if (waitRanOut) return now()
+        return runCatching {
+            runBlocking { withTimeoutOrNull(timeoutMs) { pending.await() } }
+        }.getOrNull().also {
+            if (!pending.isCompleted) waitRanOut = true
+        }
+    }
 
     /** The list if the read is done, without waiting. */
     fun now(): List<Int>? =
