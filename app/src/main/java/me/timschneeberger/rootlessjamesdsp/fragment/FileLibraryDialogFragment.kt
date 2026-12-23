@@ -44,6 +44,7 @@ import me.timschneeberger.rootlessjamesdsp.utils.extensions.ContextExtensions.re
 import me.timschneeberger.rootlessjamesdsp.utils.extensions.ContextExtensions.unregisterLocalReceiver
 import me.timschneeberger.rootlessjamesdsp.utils.FileLibraryLayout
 import me.timschneeberger.rootlessjamesdsp.utils.LiveprogSlots
+import me.timschneeberger.rootlessjamesdsp.utils.ProfilePresets
 import me.timschneeberger.rootlessjamesdsp.model.preset.Preset
 import me.timschneeberger.rootlessjamesdsp.preference.FileLibraryPreference
 import me.timschneeberger.rootlessjamesdsp.utils.extensions.ContextExtensions.showAlert
@@ -310,13 +311,16 @@ class FileLibraryDialogFragment : ListPreferenceDialogFragmentCompat(), TargetFr
                             autofill = true,
                             allowOverwrite = false
                         ) {
-                            selectedFile.renameTo(it)
+                            // Outputs linked to this preset follow it to the new name
+                            if (selectedFile.renameTo(it) && fileLibPreference.isPreset())
+                                ProfilePresets.renamed(selectedFile.name, it.name)
                             requireContext().toast(getString(R.string.filelibrary_renamed, it.nameWithoutExtension))
                             refresh()
                         }
                     }
                     R.id.delete_selection -> {
-                        selectedFile.delete()
+                        if (selectedFile.delete() && fileLibPreference.isPreset())
+                            ProfilePresets.removed(selectedFile.name)
                         requireContext().toast(getString(R.string.filelibrary_deleted, name))
                         refresh()
 

@@ -11,6 +11,14 @@
             android:summaryOn="@string/profiles_enable_summary_on"
             app:iconSpaceReserved="false" />
 
+        <Preference
+            android:key="@string/key_profile_preset_outputs"
+            android:dependency="@string/key_device_profiles_enable"
+            android:persistent="false"
+            android:title="@string/profile_presets_title"
+            android:summary="@string/profile_presets_summary"
+            app:iconSpaceReserved="false" />
+
         <me.timschneeberger.rootlessjamesdsp.preference.MaterialSwitchPreference
             android:key="@string/key_profile_power_follow"
             android:defaultValue="@bool/default_profile_power_follow"
