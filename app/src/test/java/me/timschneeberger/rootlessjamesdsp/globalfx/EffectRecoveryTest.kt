@@ -26,7 +26,7 @@ class EffectRecoveryTest {
 
     @Test
     fun aDropSoonAfterTheFirstSetupIsStillRecoveredOnce() {
-        // The case from the report: dropped about 13 s after it was first set up.
+        // An effect dropped soon after it was first made is still recovered once.
         val r = EffectRecovery()
         assertEquals(RECREATE, r.onDropped(13_000))
         r.onRecreated(13_000)

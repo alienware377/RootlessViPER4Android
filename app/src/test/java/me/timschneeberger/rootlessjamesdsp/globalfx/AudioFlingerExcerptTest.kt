@@ -8,13 +8,15 @@ import org.junit.Test
 class AudioFlingerExcerptTest {
 
     private val impl = "e0e6539b-1781-7261-676f-6d7573696340"
+    // As a real dump prints it.
+    private val dpType = "7261676f-6d75-7369-6364-28e2fd3ac39e"
     private val spotify = 6624609
 
     private fun effectBlock(
         session: Int,
         name: String,
         uuid: String? = impl,
-        type: String? = AudioFlingerExcerpt.DP_TYPE_UUID,
+        type: String? = dpType,
     ) = buildList {
         add("  1 effects for session $session")
         add("\tIn buffer                               Out buffer                                 Active tracks:")
@@ -33,8 +35,24 @@ class AudioFlingerExcerptTest {
         add("\t\t\t 21345 2147483647  yes   yes  0xb400007238b0d0c0 0xb400007238b050a0")
     }
 
-    /** An output thread with Spotify's track, some filler, then the given chains, then a record thread. */
-    private fun dump(chains: List<String>) = buildList {
+    /** The effect libraries list some dumps start with, DynamicsProcessing among them. */
+    private val libraries = listOf(
+        "Libraries NOT loaded:",
+        "Libraries loaded:",
+        " Library dynamics_processing",
+        "  path: /vendor/lib/soundfx/libdynproc.so",
+        "  Dynamics Processing / The Android Open Source Project",
+        "    UUID: $impl",
+        "    TYPE: $dpType",
+        "    apiVersion: 00020000",
+        "    flags: 00000050",
+        " Library loudness_enhancer",
+        "  path: /vendor/lib/soundfx/libldnhncr.so",
+    )
+
+    /** An output thread with a player's track, some filler, then the given chains, then a record thread. */
+    private fun dump(chains: List<String>, head: List<String> = emptyList()) = buildList {
+        addAll(head)
         add("Output thread 0xb400007248a0f760 type 0 (MIXER):")
         add("  Thread name: AudioOut_D")
         add("  I/O handle: 13")
@@ -74,7 +92,7 @@ class AudioFlingerExcerptTest {
 
     @Test
     fun theTypeIdAloneIsEnough() {
-        val r = AudioFlingerExcerpt.build(dump(effectBlock(spotify, "Vendor DRC", uuid = "1234", type = AudioFlingerExcerpt.DP_TYPE_UUID.uppercase())), null, emptySet())
+        val r = AudioFlingerExcerpt.build(dump(effectBlock(spotify, "Vendor DRC", uuid = "1234", type = dpType.uppercase())), null, emptySet())
         assertTrue(r.effectListed)
         assertTrue(r.text.contains("- name: Vendor DRC"))
     }
@@ -88,13 +106,43 @@ class AudioFlingerExcerptTest {
 
     @Test
     fun noEffectAndNoTargetsGivesOnlyThreadHeaders() {
-        // The other vendor effect from the first report, on a session nobody asked about.
+        // A vendor effect on a session nobody asked about.
         val block = effectBlock(401, "DAP_offload", uuid = "9d4921da-8225-4f29-aefa-39537a04bcaa",
             type = "fa81dbde-588b-11ed-9b6a-0242ac120002")
         val r = AudioFlingerExcerpt.build(dump(block), impl, emptySet())
         assertFalse(r.effectListed)
         assertFalse(r.text.contains("DAP_offload"))
         assertTrue(r.text.contains("Output thread 0xb400007248a0f760 type 0 (MIXER):"))
+    }
+
+    @Test
+    fun theConstantIsAndroidsTypeId() {
+        assertEquals(dpType, AudioFlingerExcerpt.DP_TYPE_UUID)
+    }
+
+    @Test
+    fun theLibraryListDoesNotCountAsListed() {
+        val r = AudioFlingerExcerpt.build(dump(emptyList(), head = libraries), impl, emptySet())
+        assertFalse(r.effectListed)
+        assertFalse(r.text.contains("libdynproc.so"))
+        assertFalse(r.text.contains("Dynamics Processing / The Android Open Source Project"))
+    }
+
+    @Test
+    fun anEffectInAChainIsStillFoundAfterTheLibraryList() {
+        val r = AudioFlingerExcerpt.build(dump(effectBlock(spotify, "Dynamics Processing"), head = libraries),
+            impl, emptySet(), typeUuid = dpType)
+        assertTrue(r.effectListed)
+        assertTrue(r.text.contains("- name: Dynamics Processing"))
+        assertFalse(r.text.contains("libdynproc.so"))
+    }
+
+    @Test
+    fun theTypeIdGivenIsTheOneMatched() {
+        val block = effectBlock(spotify, "Vendor DRC", uuid = "1234", type = "aaaabbbb-0000-1111-2222-333344445555")
+        assertFalse(AudioFlingerExcerpt.build(dump(block), null, emptySet()).effectListed)
+        assertTrue(AudioFlingerExcerpt.build(dump(block), null, emptySet(),
+            typeUuid = "AAAABBBB-0000-1111-2222-333344445555").effectListed)
     }
 
     @Test

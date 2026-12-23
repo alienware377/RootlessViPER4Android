@@ -49,4 +49,15 @@ class GlobalOpenSessionsTest {
         ), now, own)
         assertEquals(listOf(99), got.map { it.session })
     }
+
+    @Test
+    fun aForgottenSessionIsNoLongerReplayed() {
+        GlobalMode.recordBroadcast(true, "com.example.left", 5_551_001, 0, atMs = now - 1_000)
+        GlobalMode.recordBroadcast(true, "com.example.stays", 5_551_002, 0, atMs = now - 500)
+        GlobalMode.forgetSession(5_551_001)
+        val got = GlobalMode.openSessions(GlobalMode.recentBroadcasts(), now, own).map { it.session }
+        assertEquals(false, 5_551_001 in got)
+        assertEquals(true, 5_551_002 in got)
+        GlobalMode.forgetSession(5_551_002)
+    }
 }

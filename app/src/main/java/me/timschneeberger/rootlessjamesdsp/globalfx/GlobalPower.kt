@@ -85,8 +85,12 @@ object GlobalPower {
      * service is there to put an effect on it.
      */
     fun onSessionBroadcast(context: Context, intent: Intent) {
-        if (!GlobalMode.isOn(context)) return
         val open = intent.action == android.media.audiofx.AudioEffect.ACTION_OPEN_AUDIO_EFFECT_CONTROL_SESSION
+        if (!GlobalMode.isOn(context)) {
+            if (!open) GlobalMode.forgetSession(
+                intent.getIntExtra(android.media.audiofx.AudioEffect.EXTRA_AUDIO_SESSION, -1))
+            return
+        }
         GlobalMode.recordBroadcast(
             open,
             intent.getStringExtra(android.media.audiofx.AudioEffect.EXTRA_PACKAGE_NAME),

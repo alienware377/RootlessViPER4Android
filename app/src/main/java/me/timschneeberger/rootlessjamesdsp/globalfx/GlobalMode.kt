@@ -100,14 +100,29 @@ object GlobalMode {
      * session receiver only while global mode is on, so it costs nobody else
      * anything, and kept in memory only: it is for the check screen, not a log.
      */
-    fun recordBroadcast(open: Boolean, pkg: String?, session: Int, contentType: Int) {
+    fun recordBroadcast(
+        open: Boolean,
+        pkg: String?,
+        session: Int,
+        contentType: Int,
+        atMs: Long = SystemClock.elapsedRealtime(),
+    ) {
         synchronized(broadcasts) {
-            broadcasts.addFirst(BroadcastEntry(SystemClock.elapsedRealtime(), open, pkg, session, contentType))
+            broadcasts.addFirst(BroadcastEntry(atMs, open, pkg, session, contentType))
             while (broadcasts.size > 20) broadcasts.removeLast()
         }
     }
 
     fun recentBroadcasts(): List<BroadcastEntry> = synchronized(broadcasts) { broadcasts.toList() }
+
+    /**
+     * Drops what is remembered about [session]. For a player that says goodbye
+     * while global mode is off: nothing is recorded then, so its earlier open
+     * would otherwise still look current when global mode comes back.
+     */
+    fun forgetSession(session: Int) {
+        synchronized(broadcasts) { broadcasts.removeAll { it.session == session } }
+    }
 
     /**
      * The players among [entries] (newest first, as recentBroadcasts gives

@@ -164,7 +164,8 @@ class GlobalCheckDialog : DialogFragment() {
                     // announced players', so their tracks show which output
                     // each one plays on.
                     val sessions = slots.map { it.sessionId }.toSet() + b.filter { it.open }.map { it.session }
-                    val excerpt = AudioFlingerExcerpt.build(lines, d?.uuid?.toString(), sessions)
+                    val excerpt = AudioFlingerExcerpt.build(lines, d?.uuid?.toString(), sessions,
+                        GlobalEffectHost.DP_TYPE.toString())
                     if (!excerpt.effectListed) appendLine("  no DynamicsProcessing effect is in its list")
                     append(excerpt.text)
                 }

@@ -27,8 +27,9 @@ import kotlin.math.abs
  * effect and making a new one; everything else is sent as changes only.
  *
  * An audio server restart kills every effect without a word to the app, so
- * whenever playback changes, and every few seconds while anything plays, each
- * effect is asked a question it can always answer. One that cannot is made
+ * whenever playback changes, and every few seconds while any player exists
+ * (Android lists paused players too), each effect is asked a question it can
+ * always answer. One that cannot is made
  * again, within the limits EffectRecovery sets.
  */
 class GlobalEffectHost(
@@ -521,7 +522,7 @@ class GlobalEffectHost(
         const val DEBOUNCE_MS = 150L
         /** Players that never say goodbye would otherwise collect effects forever. */
         const val MAX_APP_SESSIONS = 8
-        /** How often effects are checked while something plays. */
+        /** How often effects are checked while any player exists, paused ones included. */
         const val HEALTH_CHECK_MS = 10_000L
 
         /** Android's AudioEffect type for DynamicsProcessing, for the check screen. */

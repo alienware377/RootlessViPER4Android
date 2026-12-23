@@ -14,11 +14,16 @@ import java.util.Locale
  * "Dynamics Processing", the AIDL one as "DynamicsProcessing". So it is found
  * by its type id and implementation id as well as by its name without spaces.
  *
+ * Many dumps start with the effect libraries the audio server loaded, and
+ * DynamicsProcessing is always among them. That list says nothing about
+ * whether an effect was made, so matches only count from the first thread on,
+ * where the effect chains are.
+ *
  * Pure, so it can be tested.
  */
 object AudioFlingerExcerpt {
     /** Android's type id for DynamicsProcessing, the same on every phone. */
-    const val DP_TYPE_UUID = "7261676f-6d75-7369-6362-61636b6d6574"
+    const val DP_TYPE_UUID = "7261676f-6d75-7369-6364-28e2fd3ac39e"
 
     data class Result(val text: String, val effectListed: Boolean)
 
@@ -34,14 +39,17 @@ object AudioFlingerExcerpt {
         lines: List<String>,
         implUuid: String?,
         sessions: Set<Int>,
+        typeUuid: String = DP_TYPE_UUID,
         before: Int = 6,
         after: Int = 14,
     ): Result {
         val impl = implUuid?.lowercase(Locale.ROOT)?.takeIf { it.isNotBlank() }
+        val type = typeUuid.lowercase(Locale.ROOT)
         val targets = sessions.filter { it > 0 }.map { it.toString() }.toSet()
         val keep = sortedSetOf<Int>()
         var listed = false
         var inOutputThread = false
+        var inThreads = false
         var lastTrackHeader = -1
 
         fun window(i: Int) {
@@ -50,10 +58,11 @@ object AudioFlingerExcerpt {
 
         lines.forEachIndexed { i, line ->
             val lower = line.lowercase(Locale.ROOT)
-            if (lower.contains("input thread")) inOutputThread = false
-            else if (lower.contains("output thread")) inOutputThread = true
+            if (lower.contains("input thread")) { inOutputThread = false; inThreads = true }
+            else if (lower.contains("output thread")) { inOutputThread = true; inThreads = true }
+            if (!inThreads) return@forEachIndexed
 
-            if (isDynamicsProcessing(lower, impl)) {
+            if (isDynamicsProcessing(lower, type, impl)) {
                 listed = true
                 window(i)
                 return@forEachIndexed
@@ -90,8 +99,8 @@ object AudioFlingerExcerpt {
         return Result(out.toString(), listed)
     }
 
-    private fun isDynamicsProcessing(lower: String, impl: String?): Boolean =
-        lower.contains(DP_TYPE_UUID) ||
+    private fun isDynamicsProcessing(lower: String, type: String, impl: String?): Boolean =
+        lower.contains(type) ||
             (impl != null && lower.contains(impl)) ||
             lower.filterNot { it.isWhitespace() }.contains("dynamicsprocessing")
 }
