@@ -235,7 +235,7 @@ done
 # --- 5. patch every copy ----------------------------------------------------
 rm -rf "$MODPATH/configs" "$MODPATH/configs.rejected" "$MODPATH/configs.disabled" "$MODPATH/configs.off" \
        "$MODPATH/created_config.rejected" "$MODPATH/created_config.disabled" "$MODPATH/created_config.off" \
-       "$MODPATH/.off_by_hand"
+       "$MODPATH/.off_by_hand" "$MODPATH/seen"
 PROPS="$TMPDIR/configs.prop"
 : > "$PROPS"
 N=0
@@ -275,6 +275,8 @@ for c in $CANDIDATES; do
     echo "config_$N=$c"
     echo "sig_$N=$(rv4a_config_sig "$SRC")"
     echo "label_$N=$(rv4a_label_of "$c")"
+    # For boot.log, should the file look different at boot.
+    echo "mounts_$N=$(rv4a_mounts_over "$c" | tr '\n' ';' | sed 's/;$//; s/;/; /g')"
   } >> "$PROPS"
   CRS="$(grep -c "$(printf '\r')" "$SRC")"
   ui_print "  patched a copy of $c ($(wc -l < "$OUT") lines${CRS:+, $CRS with CRLF})"

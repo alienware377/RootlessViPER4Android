@@ -168,6 +168,14 @@ expect "fallback search with the factory's exe: that process, not one listed bef
 expect "fallback search with an exe nobody runs: the first process listed" "$(fpid /vendor/bin/hw/gone)" 2201
 expect "dumpsys --pid still wins over the exe" \
   "$(RV4A_ROOT=$R RV4A_PROC=$R/proc $SH -c ". '$MOD/common/aidl_common.sh'; dumpsys() { echo 2201; }; rv4a_factory_pid /vendor/bin/hw/android.hardware.audio.service-aidl.aoc")" 2201
+flib() { RV4A_PROC=$R/proc run "rv4a_factory_with_lib $1"; }
+echo "7f03 r-xp 0 0:0 1 /vendor/lib64/soundfx/xlibours.so" >> "$R/proc/2201/maps"
+echo "7f03 r-xp 0 0:0 1 /vendor/lib64/soundfx/libours.so" >> "$R/proc/300/maps"
+expect "the process with a library loaded: found by its full name" "$(flib libours.so)" 300
+echo "7f03 r-xp 0 0:0 1 /vendor/lib64/soundfx/libours.so" >> "$R/proc/2201/maps"
+expect "  two of them: the first one listed" "$(flib libours.so)" 2201
+expect "  none of them: no answer" "$(flib libnone.so)" ""
+sed -i '/libours/d' "$R/proc/300/maps" "$R/proc/2201/maps"
 fsure() { RV4A_ROOT=$R RV4A_PROC=$R/proc $SH -c ". '$MOD/common/aidl_common.sh'; dumpsys() { ${1:-:}; }; rv4a_factory_certain"; echo $?; }
 expect "two processes to choose from and no dumpsys answer: not certain" "$(fsure)" 1
 expect "a dumpsys answer is certain" "$(fsure 'echo 2201')" 0
@@ -483,6 +491,106 @@ fresh; cp "$R/vendor/etc/audio/sku_tuna/audio_effects_config.xml" "$T/keep.xml"
 sed -i "s|bassboost\"|bassboost2\"|" "$R/vendor/etc/audio/sku_tuna/audio_effects_config.xml"; boot
 [ -d "$B/configs.rejected" ] && grep -q "differs" "$B/boot.log"; ok "a stock config changed: configs set aside" $?
 cp "$T/keep.xml" "$R/vendor/etc/audio/sku_tuna/audio_effects_config.xml"
+# An overlay's root does not say which module is behind it; its options do.
+MI="$T/mi"; mkdir -p "$MI/self"
+printf '%s\n' "9 8 0:4 / /vendor ro - overlay KSU ro,lowerdir=/data/adb/modules/dolby_mod/system/vendor:/data/adb/modules/rv4a_engine_aidl/system/vendor:/data/adb/modules/dolby_mod/vendor:/vendor" \
+  "10 8 0:5 / /vendor/etc rw - overlay overlay rw,lowerdir=/vendor/etc" \
+  "11 8 0:6 /adb/modules/other/system/vendor/etc/audio /vendor/etc/audio ro - ext4 /dev/x rw" > "$MI/self/mountinfo"
+expect "mounts over a config: an overlay names its modules, once each" \
+  "$(RV4A_PROC=$MI run 'rv4a_mounts_over /vendor/etc/audio/x.xml' | tr '\n' ';')" \
+  "/vendor / overlay KSU (modules: dolby_mod rv4a_engine_aidl);/vendor/etc / overlay overlay (lowerdir=/vendor/etc);/vendor/etc/audio /adb/modules/other/system/vendor/etc/audio ext4 /dev/x;"
+# A metamodule keeps module files in its own image, and on an update the
+# configs are read through the older copy of this module, still mounted.
+printf '%s\n' "9 8 0:4 / /vendor ro - overlay KSU ro,lowerdir=/data/adb/metamodule/mnt/dolby_mod/system/vendor:/vendor" \
+  "10 8 0:5 / /vendor/etc ro - overlay KSU ro,lowerdir=/mnt/img/a/system/vendor/etc:/vendor/etc,upperdir=/u" \
+  "11 8 0:6 /adb/modules/rv4a_engine_aidl/configs/vendor/etc/audio/x.xml /vendor/etc/audio/x.xml ro - ext4 /dev/x rw" > "$MI/self/mountinfo"
+expect "  a metamodule's image names its modules, a bare overlay its lowerdir, our own mount is marked" \
+  "$(RV4A_PROC=$MI run 'rv4a_mounts_over /vendor/etc/audio/x.xml' | tr '\n' ';')" \
+  "/vendor / overlay KSU (modules: dolby_mod);/vendor/etc / overlay KSU (lowerdir=/mnt/img/a/system/vendor/etc:/vendor/etc);/vendor/etc/audio/x.xml /adb/modules/rv4a_engine_aidl/configs/vendor/etc/audio/x.xml ext4 /dev/x (this module);"
+# How a line that differs is shown: far to the right, by trailing spaces only,
+# by a tab.
+DR="$T/drift"; DM="$T/drift-mod"
+drift() {  # drift <line at install> <line seen now>
+  rm -rf "$DR" "$DM"; mkdir -p "$DR/vendor/etc" "$DM/configs/vendor/etc"
+  printf '<a/>\n%s\n' "$1" > "$DM/configs/vendor/etc/x.xml"; printf '<a/>\n%s\n' "$2" > "$DR/vendor/etc/x.xml"
+  RV4A_ROOT=$DR RV4A_PROC=$DR/proc run "rv4a_config_drift '$DM' 1 /vendor/etc/x.xml"
+}
+z="$(printf '%0320d' 0)"; out="$(drift "<!-- $z a -->" "<!-- $z b -->")"
+echo "$out" | grep -q "^    at install: (from column 287) \[0\{39\} a -->\]$" &&
+  echo "$out" | grep -q "^    seen now:   (from column 287) \[0\{39\} b -->\]$" &&
+  echo "$out" | grep -q "^    first differing character: column 327, in lines of 331 and 331 characters$"
+ok "a line that differs past column 300: shown from a little before the difference, with its column" $?
+out="$(drift '<b attr="1"/>' '<b attr="1"/> ')"
+echo "$out" | grep -q '^    at install: \[<b attr="1"/>\]$' && echo "$out" | grep -q '^    seen now:   \[<b attr="1"/> \]$' &&
+  echo "$out" | grep -q "column 14, in lines of 13 and 14 characters$"
+ok "  a trailing space shows" $?
+out="$(drift "$(printf '\t<b/>')" '    <b/>')"
+echo "$out" | grep -q '^    at install: \[<TAB><b/>\]$' && echo "$out" | grep -q '^    seen now:   \[    <b/>\]$'
+ok "  a tab shows as <TAB>" $?
+# What the boot check tells about a config that changed. A folder above one
+# is mounted over at install time, and at boot another module's copy is
+# mounted over the file itself.
+SKU=/vendor/etc/audio/sku_tuna/audio_effects_config.xml; VC=/vendor/etc/audio_effects_config.xml
+mkfactory "$R" /vendor/bin/hw/audiohalservice.qti 2
+printf '8 1 0:3 / /vendor/etc/audio rw - tmpfs tmpfs rw\n' > "$R/proc/1/mountinfo"
+BINDER_V=2 install_case boot "$R" "$T/b.props" >/dev/null; B="$MP"; CF="$B/configs"
+grep -q "^mounts_1=/vendor/etc/audio / tmpfs tmpfs$" "$B/install.prop" && grep -q "^mounts_2=$" "$B/install.prop"
+ok "the install keeps what is mounted over each config" $?
+mkdir -p "$B/seen"; touch "$B/seen/config_9.txt"
+sed -i "s|bassboost\"|bassboost2\"|" "$R$SKU"
+printf '8 1 0:3 / /vendor/etc/audio rw - tmpfs tmpfs rw\n9 8 0:4 /adb/modules/other/system%s %s ro - overlay KSU ro\n' \
+  "$SKU" "$SKU" > "$R/proc/1/mountinfo"
+boot
+[ -d "$B/configs.rejected" ] && grep -q "for safety (the stock config changed)" "$B/status"; ok "a stock config changed: the stop is the same" $?
+n="$(sed -n 's/^  first difference at line \([0-9]*\):$/\1/p' "$B/boot.log")"
+[ -n "$n" ] && [ "$(grep -v rv4a_aidl "$CF.rejected$SKU" | sed -n "${n}p" | grep -c 'bassboost"')" = 1 ] &&
+  grep -q "^    at install: .*bassboost\"" "$B/boot.log" && grep -q "^    seen now:   .*bassboost2\"" "$B/boot.log"
+ok "boot.log: the first line that differs, as at install and as seen now (got line '$n')" $?
+s1="$(wc -c < "$R$SKU" | tr -d ' ')"; s2="$(grep -v rv4a_aidl "$R$SKU" | wc -c | tr -d ' ')"; s3="$(grep -v rv4a_aidl "$CF.rejected$SKU" | wc -c | tr -d ' ')"
+grep -q "^  size: $s1 bytes now, $s2 without our lines, $s3 at install$" "$B/boot.log"; ok "boot.log: the sizes" $?
+grep -q "^  a mount point now: yes$" "$B/boot.log" &&
+  grep -q "^    $SKU /adb/modules/other/system$SKU overlay KSU$" "$B/boot.log" &&
+  grep -q "^    /vendor/etc/audio / tmpfs tmpfs$" "$B/boot.log" &&
+  grep -q "^  mounted there at install: /vendor/etc/audio / tmpfs tmpfs$" "$B/boot.log"
+ok "boot.log: what is mounted over it and its folder, now and at install" $?
+grep -v rv4a_aidl "$R$SKU" | cmp -s - "$B/seen/config_1.xml" && grep -q "^first difference at line $n:" "$B/seen/config_1.txt"
+ok "the file as seen at boot is kept in seen/, with the same lines" $?
+[ ! -e "$B/seen/config_9.txt" ] && [ -z "$(ls -A "$B/seen" | grep -v '^config_1\.')" ] && ! grep -q "differs as well" "$B/boot.log"
+ok "  nothing else in seen/: an older report and the work file are gone, the other config is the same" $?
+# Both differ: the second only by its line endings.
+cp "$T/keep.xml" "$R$SKU"; fresh; sed -i "s|bassboost\"|bassboost2\"|" "$R$SKU"; cp "$R$VC" "$T/keep2.xml"; sed -i 's/$/\r/' "$R$VC"; boot
+grep -q "^$VC differs as well$" "$B/boot.log" && [ -f "$B/seen/config_2.xml" ] &&
+  grep -q "^    seen now:   .*<CR>\]$" "$B/boot.log" && grep -q "^  a mount point now: no$" "$B/boot.log"
+ok "a second config that differs is reported too, a CR shown as such" $?
+grep -q "^mounted there at install: nothing$" "$B/seen/config_2.txt"; ok "  nothing mounted over it at install: said so" $?
+# The diagnostics show what was kept.
+sed "s|^MOD=.*|MOD='$B'|" "$MOD/rv4a-aidl-diag.sh" > "$T/diag.sh"
+mkdir -p "$T/diagbin"   # the phone's own commands answer nothing here
+for c in service dumpsys logcat getprop lshal pidof cmd dmesg ksud apd magisk getenforce; do
+  printf '#!/bin/sh\nexit 0\n' > "$T/diagbin/$c"; chmod +x "$T/diagbin/$c"
+done
+( cd "$T" && PATH="$T/diagbin:$PATH" $SH "$T/diag.sh" "$T/diag.txt" ) >/dev/null 2>&1
+grep -q "^--- seen at boot: config_1.txt$" "$T/diag.txt" && grep -q "^--- seen at boot: config_2.txt$" "$T/diag.txt" &&
+  grep -q "^Stock configs that differed at boot: $SKU $VC $" "$T/diag.txt" &&
+  grep -q "^$n: \[.*bassboost2\".*\]$" "$T/diag.txt" && grep -q "^$n: \[.*bassboost\".*\]$" "$T/diag.txt" &&
+  grep -q "^lines .* of our copy in configs.rejected:$" "$T/diag.txt"
+ok "rv4a-aidl-diag.sh shows the reports and the lines around each difference" $?
+cp "$T/keep.xml" "$R$SKU"; cp "$T/keep2.xml" "$R$VC"
+# The first differs and the second is gone.
+fresh; sed -i "s|bassboost\"|bassboost2\"|" "$R$SKU"; rm -f "$R$VC"; boot
+grep -q "^$VC is gone as well$" "$B/boot.log" && [ -d "$B/configs.rejected" ]; ok "a later config that is gone is reported too" $?
+cp "$T/keep.xml" "$R$SKU"; cp "$T/keep2.xml" "$R$VC"
+# An install made before the mounts were kept.
+fresh; sed -i '/^mounts_/d' "$B/install.prop"; sed -i "s|bassboost\"|bassboost2\"|" "$R$SKU"; boot
+grep -q "^  mounted there at install: not recorded by this install$" "$B/boot.log"; ok "an install with no mounts kept: said so" $?
+cp "$T/keep.xml" "$R$SKU"
+# The same lines, only the checksum kept at install is another.
+fresh; sed -i 's/^sig_1=.*/sig_1=0000/' "$B/install.prop"; boot
+grep -q "^  the lines match what was installed; only the checksum differs" "$B/boot.log"; ok "the same lines with another checksum: said so" $?
+S="$T/seed"; rm -rf "$S"; mkdir -p "$S/seen"; touch "$S/seen/config_1.txt"
+SEED="$S" BINDER_V=2 install_case reseed "$R" "$T/b.props"; [ $? = 0 ] && [ ! -d "$MP/seen" ]
+ok "a reinstall clears the reports" $?
+fresh; mkdir -p "$B/seen"; boot; [ ! -d "$B/seen" ] && grep -q "^ok: V2" "$B/boot.log"; ok "a boot that passes leaves no report" $?
 fresh; printf '<!-- extra -->\n' >> "$CF/vendor/etc/audio_effects_config.xml"; boot
 [ -d "$B/configs.rejected" ] && grep -q "failed validation" "$B/boot.log"; ok "a damaged config copy: configs set aside" $?
 fresh; rm -f "$B/system/vendor/lib64/soundfx/librv4a_aidl_v2.so"; boot
@@ -523,7 +631,10 @@ echo; echo "[6] the watch from late_start on (service.sh)"
 # and DECOY_FX=1 (the other process's interface library version, and effect
 # libraries loaded in it too), STATIC=1 (the factory links its interface code
 # statically, so it maps no interface library), DECOY_LOOP_AT="<s> ..." (the
-# other process restarts at each of these times, under a new pid).
+# other process restarts at each of these times, under a new pid),
+# NOLINK="<pid> ..." (the executable of these processes cannot be read, as
+# for one that exits between the look for our library and the readlink),
+# LIMIT=<passes> (how long the watch runs, 40 passes by default).
 svc_case() {  # svc_case <factory pids> <audioserver pids>: service check on a fresh install
   fresh; boot >/dev/null
   [ -n "${NOEXE:-}" ] && sed -i 's/^factory_exe=.*/factory_exe=/' "$B/install.prop"
@@ -584,6 +695,7 @@ svc_case() {  # svc_case <factory pids> <audioserver pids>: service check on a f
       d_prev="$d_new"
     done
   fi
+  for p in ${NOLINK:-}; do rm -f "$PR/$p/exe" "$PR/.later/$p/exe"; done
   [ -n "${TAKEOVER_AT:-}" ] && echo "$((c0 + TAKEOVER_AT)) echo 99999 > '$B/.watcher'" >> "$T/events"
   if [ -n "${LATE:-}" ]; then touch "$B/.late_load"; else rm -f "$B/.late_load"; fi
   rm -f "$T/kills"
@@ -601,7 +713,7 @@ svc_case() {  # svc_case <factory pids> <audioserver pids>: service check on a f
   rm -f "$T/notify" "$T/umount" "$T/lookups"
   grep -v boot_completed "$T/b.props" > "$T/s.props"
   [ -n "${NOBOOT:-}" ] || printf 'sys.boot_completed=1\n' >> "$T/s.props"
-  ( export RV4A_ROOT="$R" RV4A_PROPS="$T/s.props" RV4A_PROC="$PR" RV4A_MONITOR_LIMIT=40 \
+  ( export RV4A_ROOT="$R" RV4A_PROPS="$T/s.props" RV4A_PROC="$PR" RV4A_MONITOR_LIMIT="${LIMIT:-40}" \
            SEQ_HOST="$T/seq_host" SEQ_AS="$T/seq_as" LOOKUPS="$T/lookups" NOTIFY="$T/notify" UMOUNT="$T/umount" KILLS="$T/kills" \
            NO_FACTORY="${SVC_NO_FACTORY:-}" BINDER_V="${BINDER_V:-}" TAP_LEFT="${TAP_LEFT:-}" TAP_MOD="$B" \
            SEQ_DUMPSYS="$sd" SEQ_PIDOF="$sp" EVENTS="$T/events" UNREGISTER_ON_KILL="$ul"
@@ -669,6 +781,10 @@ ok "a factory crash, pidof never knowing its name: the registered factory's pid 
 BINDER_V=2 DECOY=2201 DUMPSYS="28939 -" PIDOF="-" CRASH_AT=9 GAP=6 svc_case "28939 31375" "29220"
 grep -q "restart: factory 28939 -> 31375" "$B/boot.log" && ! grep -q -e "-> 2201" -e "pid 2201" "$B/boot.log" && grep -q "running" "$B/status"
 ok "and while it is not back, the other process is never taken for it" $?
+# dumpsys names the factory once, but its executable cannot be read.
+BINDER_V=2 DECOY=2201 DECOY_FX=1 DUMPSYS="28939 -" PIDOF="-" NOLINK=28939 CRASH_AT=9 svc_case "28939 31375" "29220"
+grep -q "restart: factory 28939 -> 31375" "$B/boot.log" && ! grep -q -e "-> 2201" "$B/boot.log" && grep -q "running" "$B/status"
+ok "a factory known for sure without its exe crashes: found again by our library, never the other process" $?
 PIDOF="-" LOOP_AT="3 6 9" svc_case "100 101 102 103" "200"
 [ -d "$B/configs.rejected" ] && grep -q "kept restarting" "$B/status" && grep -q "restart: factory 102 -> 103" "$B/boot.log"
 ok "a crash loop, pidof never knowing its name: still switched off" $?
@@ -718,6 +834,49 @@ grep -q "pid 2201 is a guess" "$B/boot.log" &&
 ok "the check after boot hands over to the process with our library" $?
 [ -d "$CF" ] && [ ! -d "$B/configs.rejected" ] && grep -q "running" "$B/status" && ! grep -q "restart: factory" "$B/boot.log"
 ok "  status running, and the helper's V3 library switches nothing off" $?
+NOEXE=1 DECOY=2201 DECOY_FX=1 FIRST_LOADED=libother.so DUMPSYS="-" PIDOF="-" LOOP_AT="3 30 33 36" \
+  svc_case "28939 31375 31376 31377 31378" "29220"
+grep -q "so pid 31375 is the factory" "$B/boot.log" && grep -q "restart: factory 31375 -> 31376" "$B/boot.log" &&
+  grep -q "restart: factory 31377 -> 31378" "$B/boot.log" && [ -d "$B/configs.rejected" ] && grep -q "kept restarting" "$B/status"
+ok "  and the watch follows that process: its restarts after the check are counted" $?
+# The helper never moves and the factory loads our library only after the
+# check after boot: it is found by the first look for it, after 10 passes.
+NOEXE=1 DECOY=2201 DECOY_FX=1 FIRST_LOADED=libother.so DUMPSYS="-" PIDOF="-" LOOP_AT="20 23 26 29" \
+  svc_case "28939 31375 31376 31377 31378" "29220"
+expect "a guess that never moves: the factory with our library is found later, logged once" \
+  "$(grep -c "pid 31378 has librv4a_aidl_v2.so loaded, so it is the factory" "$B/boot.log") $(grep -c "so it is the factory" "$B/boot.log")" "1 1"
+grep -q "factory pid 31378: librv4a_aidl_v2.so loaded: yes" "$B/boot.log" && grep -q "running" "$B/status" &&
+  [ -d "$CF" ] && ! grep -q "restart: factory" "$B/boot.log"
+ok "  the check is made again on it and the status says running" $?
+NOEXE=1 DECOY=2201 DECOY_FX=1 FIRST_LOADED=libother.so DUMPSYS="-" PIDOF="-" LOOP_AT="20 23 26 29 32 35 38" \
+  svc_case "28939 31375 31376 31377 31378 31379 31380 31381" "29220"
+grep -q "pid 31378 has librv4a_aidl_v2.so loaded, so it is the factory" "$B/boot.log" &&
+  ! grep -q -e "restart: factory 2201" -e "-> 31378" "$B/boot.log" &&
+  grep -q "restart: factory 31378 -> 31379" "$B/boot.log" && grep -q "restart: factory 31380 -> 31381" "$B/boot.log"
+ok "  a crash loop found that way: the restarts after it are counted" $?
+[ -d "$B/configs.rejected" ] && grep -q "kept restarting" "$B/status"; ok "  and it is switched off" $?
+# The process with our library is gone before its executable is read, as
+# happens in a crash loop. Taking it for sure without its executable would
+# make the watch fall back to the search, which names the helper.
+NOEXE=1 DECOY=2201 DECOY_FX=1 FIRST_LOADED=libother.so DUMPSYS="-" PIDOF="-" NOLINK=31378 LOOP_AT="20 23 26 29 32 35 38 41" \
+  svc_case "28939 31375 31376 31377 31378 31379 31380 31381 31382" "29220"
+! grep -q -e "-> 2201" -e "pid 31378 has" "$B/boot.log" &&
+  grep -q "pid 31379 has librv4a_aidl_v2.so loaded, so it is the factory" "$B/boot.log"
+ok "the process found by our library is gone before its exe is read: not taken, the next one is" $?
+grep -q "restart: factory 31381 -> 31382" "$B/boot.log" && [ -d "$B/configs.rejected" ] && grep -q "kept restarting" "$B/status"
+ok "  and the crash loop is still switched off" $?
+NOEXE=1 DECOY=2201 DECOY_FX=1 FIRST_LOADED=libother.so DUMPSYS="-" PIDOF="-" NOLINK=31375 LOOP_AT="3 30 33 36 39" \
+  svc_case "28939 31375 31376 31377 31378 31379" "29220"
+grep -q "so pid 31375 is the factory" "$B/boot.log" && ! grep -q -e "-> 2201" "$B/boot.log" &&
+  grep -q "pid 31376 has librv4a_aidl_v2.so loaded, so it is the factory" "$B/boot.log"
+ok "the check after boot: a factory gone before its exe is read is judged, but not followed" $?
+grep -q "restart: factory 31378 -> 31379" "$B/boot.log" && [ -d "$B/configs.rejected" ] && grep -q "kept restarting" "$B/status"
+ok "  the next one is, and its crash loop is switched off" $?
+# While the factory is a guess, the look for our library comes less often
+# each time it finds nothing: after 10, 30 and 70 passes.
+NOEXE=1 DECOY=2201 DECOY_FX=1 FIRST_LOADED=libother.so DUMPSYS="-" PIDOF="-" LOOP_AT="100" LIMIT=80 svc_case "28939 31375" "29220"
+expect "a factory that loads our library later is found by a look that backs off" \
+  "$(sed -n 's/^t=\([0-9]*\): pid 31375 has librv4a_aidl_v2.so loaded.*/\1/p' "$B/boot.log")" "$((c0 + 210))"
 # Linked statically and no dumpsys --pid: the search finds nothing, but our
 # library names the factory.
 NOEXE=1 STATIC=1 BINDER_V=2 DUMPSYS="-" svc_case "28939" "29220"
@@ -859,6 +1018,15 @@ echo 5 > "$T/tap"; TAP_LEFT="$T/tap" BINDER_V=2 svc_case "100" "200"
 [ -d "$B/configs.off" ] && grep -q "Tap Action again" "$B/status"; ok "Action during the watch: the health check does not report it running" $?
 echo 99 > "$T/tap"; TAP_LEFT="$T/tap" BINDER_V=2 svc_case "100" "200"
 grep -q "running" "$B/status"; ok "and without a tap the same watch reports it running" $?
+# Action tapped after the check after boot, just before the first look for
+# our library finds the factory: that find makes no new check.
+echo 10 > "$T/tap"; TAP_LEFT="$T/tap" NOEXE=1 DECOY=2201 DECOY_FX=1 FIRST_LOADED=libother.so DUMPSYS="-" PIDOF="-" LOOP_AT="20" \
+  svc_case "28939 31375" "29220"
+[ -d "$B/configs.off" ] && grep -q "Tap Action again" "$B/status"; ok "Action before a later find of the factory: the status stays off" $?
+echo 10 > "$T/tap"; TAP_LEFT="$T/tap" NDKV=3 DECOY_NDKV=2 NOEXE=1 DECOY=2201 DECOY_FX=1 FIRST_LOADED=libother.so DUMPSYS="-" PIDOF="-" \
+  LOOP_AT="20" svc_case "28939 31375" "29220"
+[ -d "$B/configs.off" ] && grep -q "Tap Action again" "$B/status" && [ ! -s "$T/notify" ] && [ ! -d "$B/configs.rejected" ]
+ok "  and a factory on another version then switches nothing off and posts nothing" $?
 
 echo; echo "[8] scripts"
 for s in "$MOD"/*.sh "$MOD"/common/*.sh; do
