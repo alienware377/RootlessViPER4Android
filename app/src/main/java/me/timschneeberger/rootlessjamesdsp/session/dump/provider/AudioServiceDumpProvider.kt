@@ -50,6 +50,7 @@ class AudioServiceDumpProvider : ISessionDumpProvider {
         }
 
         val sessions = hashMapOf<Int, AudioSessionDumpEntry>()
+        val sessionless = mutableListOf<AudioSessionDumpEntry>()
 
         // Each pattern is read through once; the older ones only when the newer finds nothing.
         var matches = PLAYBACK_CONF_REGEX_31.findAll(dump).toList()
@@ -103,7 +104,16 @@ class AudioServiceDumpProvider : ISessionDumpProvider {
                 }
 
                 val pkg = packageOf(uid) ?: uid.toString()
-                sessions[sid] = AudioSessionDumpEntry(uid, pkg, usage, content)
+                val entry = AudioSessionDumpEntry(uid, pkg, usage, content)
+                // -1 (no session, as AAudio streams report) and 0 (the output mix) are not
+                // sessions of this player, and several players may share them.
+                if(sid <= 0)
+                {
+                    Timber.d("Player without a session id: p/uid=$pid/$uid; sid=$sid; usage=$usage; content=$content")
+                    sessionless.add(entry)
+                    return@next
+                }
+                sessions[sid] = entry
             } catch (ex: NumberFormatException) {
                 Timber.e("Failed to parse match")
                 Timber.e(ex)
@@ -111,7 +121,7 @@ class AudioServiceDumpProvider : ISessionDumpProvider {
         }
 
         Timber.d("Dump processed")
-        return AudioServiceDump(sessions)
+        return AudioServiceDump(sessions, sessionless)
     }
 
     override fun dumpString(context: Context): String {
@@ -135,6 +145,6 @@ class AudioServiceDumpProvider : ISessionDumpProvider {
         // API 30 (No session id)
         private val PLAYBACK_CONF_REGEX_30 = """AudioPlaybackConfiguration.*u\/pid:(\d+)\/(\d+).*usage=(\w+).*content=(\w+)""".toRegex()
         // API 31+
-        private val PLAYBACK_CONF_REGEX_31 = """AudioPlaybackConfiguration.*u\/pid:(\d+)\/(\d+).*usage=(\w+).*content=(\w+).*sessionId:(\d+)""".toRegex()
+        private val PLAYBACK_CONF_REGEX_31 = """AudioPlaybackConfiguration.*u\/pid:(\d+)\/(\d+).*usage=(\w+).*content=(\w+).*sessionId:(-?\d+)""".toRegex()
     }
 }

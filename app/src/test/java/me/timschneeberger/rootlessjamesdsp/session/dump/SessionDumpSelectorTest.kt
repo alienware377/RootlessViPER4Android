@@ -139,6 +139,56 @@ class SessionDumpSelectorTest {
     }
 
     @Test
+    fun sessionlessPlayersAreMatchedWithThePolicyDump() {
+        val chrome = AudioSessionDumpEntry(10228, "pkg.chrome", "USAGE_MEDIA", "CONTENT_TYPE_UNKNOWN")
+        val track = AudioSessionDumpEntry(10228, "pkg.chrome", "AUDIO_USAGE_MEDIA", "AUDIO_CONTENT_TYPE_UNKNOWN")
+        val policyDump = AudioPolicyServiceDump(hashMapOf(4321 to track), hashMapOf("pkg.chrome" to true))
+        var policyCalls = 0
+        val dump = { m: Method ->
+            when (m) {
+                Method.AudioPolicyService -> { policyCalls++; policyDump }
+                Method.AudioService -> AudioServiceDump(hashMapOf(7 to entry), listOf(chrome))
+                Method.AudioFlingerService -> null
+            }
+        }
+
+        val r = SessionDumpSelector.select(order, Method.AudioService, true, true, dump)
+        assertEquals(setOf(7, 4321), r.sessions!!.sessions.keys)
+        assertSame(policyDump, r.policy)
+        assertEquals(1, policyCalls)
+
+        // Without the policy wanted (the root manager) nothing is added.
+        policyCalls = 0
+        val root = SessionDumpSelector.select(order, Method.AudioService, true, false, dump)
+        assertEquals(setOf(7), root.sessions!!.sessions.keys)
+        assertEquals(0, policyCalls)
+    }
+
+    @Test
+    fun aDumpWithOnlySessionlessPlayers() {
+        val chrome = AudioSessionDumpEntry(10228, "pkg.chrome", "USAGE_MEDIA", "CONTENT_TYPE_UNKNOWN")
+        var policyCalls = 0
+        fun dump(policyDump: AudioPolicyServiceDump) = { m: Method ->
+            when (m) {
+                Method.AudioPolicyService -> { policyCalls++; policyDump }
+                Method.AudioService -> AudioServiceDump(hashMapOf(), listOf(chrome))
+                Method.AudioFlingerService -> null
+            }
+        }
+        val empty = AudioPolicyServiceDump(hashMapOf(), hashMapOf())
+
+        // The policy lists nothing for it: a placeholder keeps it in the list, from one policy read.
+        val r = SessionDumpSelector.select(order, Method.AudioService, true, true, dump(empty))
+        assertEquals(setOf(SessionlessPlayers.keyFor(10228)), r.sessions!!.sessions.keys)
+        assertEquals(1, policyCalls)
+
+        // The root manager falls back to the policy method, as it did for an empty dump.
+        val withTrack = AudioPolicyServiceDump(hashMapOf(4321 to chrome), hashMapOf())
+        val root = SessionDumpSelector.select(order, Method.AudioService, true, false, dump(withTrack))
+        assertSame(withTrack, root.sessions)
+    }
+
+    @Test
     fun otherManagersDoNotReadThePolicyForTheLog() {
         val f = Fake(Out.FILLED, Out.FILLED, this)
         val r = run(Method.AudioService, true, false, f)

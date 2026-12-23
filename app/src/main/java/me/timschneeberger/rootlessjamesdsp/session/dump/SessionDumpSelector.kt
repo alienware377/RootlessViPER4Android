@@ -1,5 +1,6 @@
 package me.timschneeberger.rootlessjamesdsp.session.dump
 
+import me.timschneeberger.rootlessjamesdsp.session.dump.data.AudioServiceDump
 import me.timschneeberger.rootlessjamesdsp.session.dump.data.ISessionInfoDump
 import me.timschneeberger.rootlessjamesdsp.session.dump.data.ISessionPolicyInfoDump
 import timber.log.Timber
@@ -13,6 +14,10 @@ class SessionDumps(val sessions: ISessionInfoDump?, val policy: ISessionPolicyIn
  * Only the audio policy dump carries the capture allowlist log. When the policy service is read
  * on the way (as the preferred method or as a fallback), that same dump serves as the log, so a
  * poll never reads it twice.
+ *
+ * When the policy is wanted, players the audio service lists without a session id are matched
+ * to their sessions in the policy dump (see [SessionlessPlayers]). The policy is then read as soon
+ * as such a player shows up, and that read also serves as the log.
  */
 internal object SessionDumpSelector {
 
@@ -24,10 +29,29 @@ internal object SessionDumpSelector {
         dump: (DumpManager.Method) -> ISessionInfoDump?,
     ): SessionDumps {
         var policy: ISessionPolicyInfoDump? = null
+        var policyRead = false
+        fun readPolicy(): ISessionPolicyInfoDump? {
+            if (!policyRead) {
+                policyRead = true
+                policy = try {
+                    // Only AudioPolicyService contains this data
+                    dump(DumpManager.Method.AudioPolicyService) as? ISessionPolicyInfoDump
+                } catch (ex: Exception) {
+                    Timber.e("Exception raised while dumping allowlist info using method ${DumpManager.Method.AudioPolicyService.name}")
+                    Timber.e(ex)
+                    null
+                }
+            }
+            return policy
+        }
         fun read(method: DumpManager.Method): ISessionInfoDump? {
             val result = dump(method)
-            if (method == DumpManager.Method.AudioPolicyService)
+            if (method == DumpManager.Method.AudioPolicyService) {
                 policy = result as? ISessionPolicyInfoDump
+                policyRead = true
+            }
+            if (wantPolicy && result is AudioServiceDump && result.sessionlessPlayers.isNotEmpty())
+                return SessionlessPlayers.resolve(result, readPolicy() as? ISessionInfoDump)
             return result
         }
 
@@ -37,17 +61,7 @@ internal object SessionDumpSelector {
 
         // The sessions themselves may be the policy dump; otherwise the policy service was
         // either read during the fallback or has not been read at all yet.
-        var log = (sessions as? ISessionPolicyInfoDump) ?: policy
-        if (log == null) {
-            // Only AudioPolicyService contains this data
-            log = try {
-                dump(DumpManager.Method.AudioPolicyService) as? ISessionPolicyInfoDump
-            } catch (ex: Exception) {
-                Timber.e("Exception raised while dumping allowlist info using method ${DumpManager.Method.AudioPolicyService.name}")
-                Timber.e(ex)
-                null
-            }
-        }
+        val log = (sessions as? ISessionPolicyInfoDump) ?: readPolicy()
         return SessionDumps(sessions, log)
     }
 

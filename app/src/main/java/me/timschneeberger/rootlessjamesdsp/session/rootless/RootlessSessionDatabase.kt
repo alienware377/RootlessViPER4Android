@@ -59,9 +59,25 @@ class RootlessSessionDatabase(context: Context) : BaseSessionDatabase(context) {
 
     override fun shouldAddSession(id: Int, uid: Int, packageName: String) = true
 
+    /**
+     * Only without mute effects. The screen capture method would capture such a player but could
+     * not silence its original output, so it would be heard twice.
+     */
+    override fun shouldAcceptSessionlessPlayer(key: Int, session: AudioSessionDumpEntry): Boolean {
+        if (attachMuteEffects)
+            Timber.w("No audio session found for ${session.packageName} (uid ${session.uid}); its output cannot be muted, so it is not processed")
+        return !attachMuteEffects
+    }
+
     override fun createSession(id: Int, uid: Int, packageName: String): MutedEffectSession? {
         if (!attachMuteEffects)
             return MutedEffectSession(uid, packageName, null)
+
+        // -1 and 0 are the output stage and the output mix, not an app's session.
+        if (id <= 0) {
+            Timber.w("No mute effect for session $id ($packageName)")
+            return null
+        }
 
         val muteEffect = factory.make(id, packageName)
         if(muteEffect == null)
