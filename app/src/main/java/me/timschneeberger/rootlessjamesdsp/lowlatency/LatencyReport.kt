@@ -19,6 +19,8 @@ object LatencyReport {
         val outputMs: Double?,
         /** Whether the output track got the fast path. */
         val fastTrack: Boolean,
+        /** Frames of silence kept queued against late blocks, part of [outputMs]; 0 when there is no cushion. */
+        val cushionFrames: Int,
         val atMs: Long,
     ) {
         val totalMs: Double? get() = DelayMath.totalMs(captureMs, outputMs)

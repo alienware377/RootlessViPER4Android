@@ -788,8 +788,13 @@
     <string name="audio_format_low_latency_on">On. Sound is processed in small blocks to cut the delay. If it crackles, turn this off or raise the buffer size</string>
     <string name="audio_format_delay_title">Measured delay</string>
     <string name="audio_format_delay_idle">Not measured yet. Start processing and play some audio</string>
-    <string name="audio_format_delay_total">At least %1$d ms (capture %2$d ms, output %3$d ms). The part before capture is not counted, so use this to compare on and off. Output buffer %4$d frames, %5$d dropouts</string>
-    <string name="audio_format_delay_output_only">Output side at least %1$d ms. Capture timing is not available with this device or capture method. Output buffer %2$d frames, %3$d dropouts</string>
+    <string name="audio_format_delay_total">At least %1$d ms (capture %2$d ms, output %3$d ms). The part before capture is not counted, so use this to compare on and off.</string>
+    <string name="audio_format_delay_total_split">At least %1$d ms (capture %2$d ms, safety cushion %3$d ms, output path %4$d ms). The part before capture is not counted, so use this to compare on and off.</string>
+    <string name="audio_format_delay_output_only">Output side at least %1$d ms. Capture timing is not available with this device or capture method.</string>
+    <string name="audio_format_delay_output_only_split">Output side at least %1$d ms (safety cushion %2$d ms, output path %3$d ms). Capture timing is not available with this device or capture method.</string>
+    <string name="audio_format_delay_fast_path_yes">Android gave the output its fast path.</string>
+    <string name="audio_format_delay_fast_path_no">Android did not give the output its fast path, so it plays through the normal one.</string>
+    <string name="audio_format_delay_buffer">Output buffer %1$d frames, %2$d dropouts</string>
     <string name="audio_format_optimization_header">Convolver module optimizations</string>
     <string name="audio_format_optimization_refresh">Refresh benchmarking data</string>
     <string name="audio_format_optimization_benchmark">Use benchmarks to optimize performance</string>
