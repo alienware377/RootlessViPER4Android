@@ -936,7 +936,10 @@ class MainActivity : BaseActivity() {
                     if(ret <= 0)
                     {
                         val msg = JamesDspWrapper.eelErrorCodeToString(ret)
-                        makeSnackbar(getString(R.string.message_liveprog_compile_fail) + " ($msg)").show()
+                        // Up to four cards run scripts, so name the one that failed.
+                        val file = intent.getStringExtra(ProcessorMessage.Param.LiveprogFileId.name)
+                        val detail = if (file.isNullOrBlank()) msg else "$file: $msg"
+                        makeSnackbar(getString(R.string.message_liveprog_compile_fail) + " ($detail)").show()
                     }
                 }
                 else -> {}
