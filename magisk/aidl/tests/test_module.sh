@@ -168,6 +168,14 @@ expect "fallback search with the factory's exe: that process, not one listed bef
 expect "fallback search with an exe nobody runs: the first process listed" "$(fpid /vendor/bin/hw/gone)" 2201
 expect "dumpsys --pid still wins over the exe" \
   "$(RV4A_ROOT=$R RV4A_PROC=$R/proc $SH -c ". '$MOD/common/aidl_common.sh'; dumpsys() { echo 2201; }; rv4a_factory_pid /vendor/bin/hw/android.hardware.audio.service-aidl.aoc")" 2201
+flib() { RV4A_PROC=$R/proc run "rv4a_factory_with_lib $1"; }
+echo "7f03 r-xp 0 0:0 1 /vendor/lib64/soundfx/xlibours.so" >> "$R/proc/2201/maps"
+echo "7f03 r-xp 0 0:0 1 /vendor/lib64/soundfx/libours.so" >> "$R/proc/300/maps"
+expect "the process with a library loaded: found by its full name" "$(flib libours.so)" 300
+echo "7f03 r-xp 0 0:0 1 /vendor/lib64/soundfx/libours.so" >> "$R/proc/2201/maps"
+expect "  two of them: the first one listed" "$(flib libours.so)" 2201
+expect "  none of them: no answer" "$(flib libnone.so)" ""
+sed -i '/libours/d' "$R/proc/300/maps" "$R/proc/2201/maps"
 fsure() { RV4A_ROOT=$R RV4A_PROC=$R/proc $SH -c ". '$MOD/common/aidl_common.sh'; dumpsys() { ${1:-:}; }; rv4a_factory_certain"; echo $?; }
 expect "two processes to choose from and no dumpsys answer: not certain" "$(fsure)" 1
 expect "a dumpsys answer is certain" "$(fsure 'echo 2201')" 0

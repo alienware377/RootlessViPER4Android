@@ -192,11 +192,11 @@ rv4a_factory_certain() {
 
 # The process that has the given library loaded, if any. Only the factory
 # loads ours, so this one is the factory for sure, even when it links its
-# interface code statically and is not in the search above.
+# interface code statically and is not in the search above. One grep over
+# all the maps files, as the watch runs this while the phone is awake.
 rv4a_factory_with_lib() {
-  for m in "$RV4A_PROC"/[0-9]*/maps; do
-    grep -q "/$1\$" "$m" 2>/dev/null && { d="${m%/maps}"; echo "${d##*/}"; return; }
-  done
+  grep -l "/$1\$" "$RV4A_PROC"/[0-9]*/maps 2>/dev/null |
+    sed -n '1{s|/maps$||;s|.*/||;p;}'
 }
 
 # Interface library versions mapped by a process, e.g. "3". Empty when the
