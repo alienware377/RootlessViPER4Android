@@ -483,6 +483,58 @@ fresh; cp "$R/vendor/etc/audio/sku_tuna/audio_effects_config.xml" "$T/keep.xml"
 sed -i "s|bassboost\"|bassboost2\"|" "$R/vendor/etc/audio/sku_tuna/audio_effects_config.xml"; boot
 [ -d "$B/configs.rejected" ] && grep -q "differs" "$B/boot.log"; ok "a stock config changed: configs set aside" $?
 cp "$T/keep.xml" "$R/vendor/etc/audio/sku_tuna/audio_effects_config.xml"
+# What the boot check tells about a config that changed. A folder above one
+# is mounted over at install time, and at boot another module's copy is
+# mounted over the file itself.
+SKU=/vendor/etc/audio/sku_tuna/audio_effects_config.xml; VC=/vendor/etc/audio_effects_config.xml
+mkfactory "$R" /vendor/bin/hw/audiohalservice.qti 2
+printf '8 1 0:3 / /vendor/etc/audio rw - tmpfs tmpfs rw\n' > "$R/proc/1/mountinfo"
+BINDER_V=2 install_case boot "$R" "$T/b.props" >/dev/null; B="$MP"; CF="$B/configs"
+grep -q "^mounts_1=/vendor/etc/audio / tmpfs tmpfs$" "$B/install.prop" && grep -q "^mounts_2=$" "$B/install.prop"
+ok "the install keeps what is mounted over each config" $?
+mkdir -p "$B/seen"; touch "$B/seen/config_9.txt"
+sed -i "s|bassboost\"|bassboost2\"|" "$R$SKU"
+printf '8 1 0:3 / /vendor/etc/audio rw - tmpfs tmpfs rw\n9 8 0:4 /adb/modules/other/system%s %s ro - overlay KSU ro\n' \
+  "$SKU" "$SKU" > "$R/proc/1/mountinfo"
+boot
+[ -d "$B/configs.rejected" ] && grep -q "for safety (the stock config changed)" "$B/status"; ok "a stock config changed: the stop is the same" $?
+n="$(sed -n 's/^  first difference at line \([0-9]*\):$/\1/p' "$B/boot.log")"
+[ -n "$n" ] && [ "$(grep -v rv4a_aidl "$CF.rejected$SKU" | sed -n "${n}p" | grep -c 'bassboost"')" = 1 ] &&
+  grep -q "^    at install: .*bassboost\"" "$B/boot.log" && grep -q "^    seen now:   .*bassboost2\"" "$B/boot.log"
+ok "boot.log: the first line that differs, as at install and as seen now (got line '$n')" $?
+s1="$(wc -c < "$R$SKU" | tr -d ' ')"; s2="$(grep -v rv4a_aidl "$R$SKU" | wc -c | tr -d ' ')"; s3="$(grep -v rv4a_aidl "$CF.rejected$SKU" | wc -c | tr -d ' ')"
+grep -q "^  size: $s1 bytes now, $s2 without our lines, $s3 at install$" "$B/boot.log"; ok "boot.log: the sizes" $?
+grep -q "^  a mount point now: yes$" "$B/boot.log" &&
+  grep -q "^    $SKU /adb/modules/other/system$SKU overlay KSU$" "$B/boot.log" &&
+  grep -q "^    /vendor/etc/audio / tmpfs tmpfs$" "$B/boot.log" &&
+  grep -q "^  mounted there at install: /vendor/etc/audio / tmpfs tmpfs$" "$B/boot.log"
+ok "boot.log: what is mounted over it and its folder, now and at install" $?
+grep -v rv4a_aidl "$R$SKU" | cmp -s - "$B/seen/config_1.xml" && grep -q "^first difference at line $n:" "$B/seen/config_1.txt"
+ok "the file as seen at boot is kept in seen/, with the same lines" $?
+[ ! -e "$B/seen/config_9.txt" ] && [ -z "$(ls -A "$B/seen" | grep -v '^config_1\.')" ] && ! grep -q "differs as well" "$B/boot.log"
+ok "  nothing else in seen/: an older report and the work file are gone, the other config is the same" $?
+# Both differ: the second only by its line endings.
+cp "$T/keep.xml" "$R$SKU"; fresh; sed -i "s|bassboost\"|bassboost2\"|" "$R$SKU"; cp "$R$VC" "$T/keep2.xml"; sed -i 's/$/\r/' "$R$VC"; boot
+grep -q "^$VC differs as well$" "$B/boot.log" && [ -f "$B/seen/config_2.xml" ] &&
+  grep -q "^    seen now:   .*<CR>$" "$B/boot.log" && grep -q "^  a mount point now: no$" "$B/boot.log"
+ok "a second config that differs is reported too, a CR shown as such" $?
+# The diagnostics show what was kept.
+sed "s|^MOD=.*|MOD='$B'|" "$MOD/rv4a-aidl-diag.sh" > "$T/diag.sh"
+mkdir -p "$T/diagbin"   # the phone's own commands answer nothing here
+for c in service dumpsys logcat getprop lshal pidof cmd dmesg ksud apd magisk getenforce; do
+  printf '#!/bin/sh\nexit 0\n' > "$T/diagbin/$c"; chmod +x "$T/diagbin/$c"
+done
+( cd "$T" && PATH="$T/diagbin:$PATH" $SH "$T/diag.sh" "$T/diag.txt" ) >/dev/null 2>&1
+grep -q "^--- seen at boot: config_1.txt$" "$T/diag.txt" && grep -q "^--- seen at boot: config_2.txt$" "$T/diag.txt" &&
+  grep -q "^Stock configs that differed at boot: $SKU $VC $" "$T/diag.txt" &&
+  grep -q "^$n: .*bassboost2\"" "$T/diag.txt" && grep -q "^$n: .*bassboost\"" "$T/diag.txt" &&
+  grep -q "^lines .* of our copy in configs.rejected:$" "$T/diag.txt"
+ok "rv4a-aidl-diag.sh shows the reports and the lines around each difference" $?
+cp "$T/keep.xml" "$R$SKU"; cp "$T/keep2.xml" "$R$VC"
+S="$T/seed"; rm -rf "$S"; mkdir -p "$S/seen"; touch "$S/seen/config_1.txt"
+SEED="$S" BINDER_V=2 install_case reseed "$R" "$T/b.props"; [ $? = 0 ] && [ ! -d "$MP/seen" ]
+ok "a reinstall clears the reports" $?
+fresh; mkdir -p "$B/seen"; boot; [ ! -d "$B/seen" ] && grep -q "^ok: V2" "$B/boot.log"; ok "a boot that passes leaves no report" $?
 fresh; printf '<!-- extra -->\n' >> "$CF/vendor/etc/audio_effects_config.xml"; boot
 [ -d "$B/configs.rejected" ] && grep -q "failed validation" "$B/boot.log"; ok "a damaged config copy: configs set aside" $?
 fresh; rm -f "$B/system/vendor/lib64/soundfx/librv4a_aidl_v2.so"; boot

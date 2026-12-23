@@ -514,6 +514,19 @@ rv4a_foreign_mount() {
     "$RV4A_PROC/1/mountinfo" 2>/dev/null
 }
 
+# What is mounted at a path or at a folder above it, as this process sees it,
+# one "<mount point> <root> <type> <source>" per line. A root manager or
+# another module mounting over a config, or over its folder, changes what is
+# read there.
+rv4a_mounts_over() {
+  mi="$RV4A_PROC/self/mountinfo"; [ -r "$mi" ] || mi="$RV4A_PROC/1/mountinfo"
+  awk -v p="$1" '
+    $5 == p || ($5 != "/" && index(p, $5 "/") == 1) {
+      for (k = 7; k <= NF && $k != "-"; k++) ;
+      print $5, $4, $(k + 1), $(k + 2)
+    }' "$mi" 2>/dev/null
+}
+
 # ---------------------------------------------------------------------------
 # The root manager
 # ---------------------------------------------------------------------------
@@ -761,6 +774,56 @@ rv4a_save_logcat() {
 # post-fs-data: watchdog and drift checks. Prints its log to stdout. Runs
 # before the root manager mounts anything and before the audio HAL starts.
 # ---------------------------------------------------------------------------
+
+# Why a stock config no longer matches this install: the first line that
+# differs from our copy without our lines (the stock file as it was at
+# install time), the sizes, and what is mounted there now and was at install
+# time. Printed indented, and kept with the file as seen now (without our
+# lines) in seen/ for rv4a-aidl-diag.sh.
+rv4a_config_drift() {  # rv4a_config_drift <moddir> <index> <config>
+  sdir="$1/seen"; mkdir -p "$sdir"
+  snow="$sdir/config_$2.xml"; swas="$sdir/.install.$$"
+  rv4a_strip "$RV4A_ROOT$3" > "$snow" 2>/dev/null
+  rv4a_strip "$1/configs$3" > "$swas" 2>/dev/null
+  smounts="$(rv4a_mounts_over "$3")"
+  {
+    echo "config: $3"
+    echo "size: $(wc -c < "$RV4A_ROOT$3" | tr -d ' ') bytes now, $(wc -c < "$snow" | tr -d ' ') without our lines, $(wc -c < "$swas" | tr -d ' ') at install"
+    if [ ! -s "$swas" ]; then
+      echo "our copy is missing or empty, so there is nothing to compare with"
+    elif cmp -s "$swas" "$snow"; then
+      echo "the same lines as at install; only the fingerprint differs"
+    else
+      # Line by line, as diff is not on every phone. A CR is shown as <CR>.
+      awk -v a="$swas" -v b="$snow" '
+        function show(s) { gsub(/\r/, "<CR>", s); return substr(s, 1, 300) }
+        BEGIN {
+          while (1) {
+            n++
+            ra = (getline la < a) > 0; rb = (getline lb < b) > 0
+            if (!ra && !rb) break
+            if (ra && rb && la == lb) continue
+            print "first difference at line " n ":"
+            print "  at install: " (ra ? show(la) : "(end of file)")
+            print "  seen now:   " (rb ? show(lb) : "(end of file)")
+            break
+          }
+        }'
+    fi
+    if echo "$smounts" | awk -v p="$3" '$1 == p { f = 1 } END { exit !f }'; then
+      echo "a mount point now: yes"
+    else
+      echo "a mount point now: no"
+    fi
+    echo "mounted there now (mount point, root, type, source):"
+    if [ -n "$smounts" ]; then echo "$smounts" | sed 's/^/  /'; else echo "  nothing"; fi
+    swere="$(rv4a_prop "mounts_$2" "$1/install.prop")"
+    [ -n "$swere" ] && echo "mounted there at install: $swere"
+  } > "$sdir/config_$2.txt"
+  rm -f "$swas"
+  sed 's/^/  /' "$sdir/config_$2.txt"
+}
+
 rv4a_boot_check_body() {
   MODDIR="$1"
   P="$MODDIR/install.prop"
@@ -848,6 +911,7 @@ rv4a_boot_check_body() {
     rv4a_quarantine "$MODDIR" "the effect HAL is now V$now, this install is V$VER"
     return 0
   fi
+  rm -rf "$MODDIR/seen"
   i=1
   for c in $(rv4a_installed_configs "$P"); do
     if [ "$(rv4a_prop create "$P")" = 1 ]; then
@@ -867,6 +931,16 @@ rv4a_boot_check_body() {
     fi
     if [ "$(rv4a_config_sig "$RV4A_ROOT$c")" != "$(rv4a_prop "sig_$i" "$P")" ]; then
       echo "$c differs from the one this install was made from"
+      rv4a_config_drift "$MODDIR" "$i" "$c"
+      # The rest are only looked at for the log.
+      j=0
+      for d in $(rv4a_installed_configs "$P"); do
+        j=$((j + 1))
+        [ $j -gt $i ] && [ -r "$RV4A_ROOT$d" ] || continue
+        [ "$(rv4a_config_sig "$RV4A_ROOT$d")" = "$(rv4a_prop "sig_$j" "$P")" ] && continue
+        echo "$d differs as well"
+        rv4a_config_drift "$MODDIR" "$j" "$d"
+      done
       rv4a_quarantine "$MODDIR" "the stock config changed"
       return 0
     fi
