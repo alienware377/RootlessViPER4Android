@@ -44,9 +44,9 @@
     <string name="record_unavailable_global">Recording is not available in global mode.</string>
     <string name="record_root_needs_microphone">Recording needs the audio recording permission. It is only used to take the sound that is playing, never the microphone.</string>
     <string name="record_root_silent_hint">No sound has come in for a few seconds, although something is playing. Some apps, such as Spotify, do not let their sound be recorded this way, so the file may stay silent.</string>
-    <string name="record_root_capture_lost">The recording stopped because the sound could not be captured any more.</string>
     <string name="record_stopped_capture_lost">Recording saved. It stopped because the sound could not be captured any more.</string>
     <string name="record_stopped_capture_ended">Recording saved. It stopped because screen capture ended, for example when another app started recording the screen.</string>
+    <string name="record_nothing_capture_lost">Nothing was recorded. The sound could not be captured any more.</string>
     <string name="record_nothing_capture_ended">Nothing was recorded. Screen capture ended, for example when another app started recording the screen.</string>
     <string name="notification_recording_root_text">Saving the sound with your effects on.</string>
 
