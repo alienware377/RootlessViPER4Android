@@ -20,10 +20,14 @@ class SettingsDeviceProfilesFragment : SettingsBaseFragment() {
         setPreferencesFromResource(R.xml.app_device_profiles_preferences, rootKey)
 
         profilesInfo?.setOnPreferenceClickListener {
-            context?.showAlert(
-                R.string.profiles_info_title,
-                R.string.profiles_info_content
-            )
+            // A separate string, so existing translations of the main text stay valid
+            context?.let {
+                it.showAlert(
+                    it.getString(R.string.profiles_info_title),
+                    it.getString(R.string.profiles_info_content) + "\n\n" +
+                        it.getString(R.string.profiles_info_links)
+                )
+            }
             true
         }
 

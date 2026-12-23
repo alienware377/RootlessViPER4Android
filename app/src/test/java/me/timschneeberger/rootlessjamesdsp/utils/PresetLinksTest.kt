@@ -2,6 +2,8 @@ package me.timschneeberger.rootlessjamesdsp.utils
 
 import me.timschneeberger.rootlessjamesdsp.utils.PresetLinks.Resolved
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class PresetLinksTest {
@@ -73,5 +75,18 @@ class PresetLinksTest {
         val cleared = PresetLinks.copied(links, "usb_dac", listOf("analog"))
         assertEquals(null, cleared["analog"])
         assertEquals("Bass.tar", cleared["bluetooth_aa_bb"])
+    }
+
+    @Test
+    fun `settings from a linked preset never count as own settings`() {
+        val linked = Resolved.Linked("Bass.tar")
+        val missing = Resolved.Missing("Bass.tar")
+        // Known from the last load: that wins, even when the link changed since
+        assertTrue(PresetLinks.playingFromLink(true, Resolved.Own))
+        assertFalse(PresetLinks.playingFromLink(false, linked))
+        // Not known (the app restarted): a link in use means the preset is playing
+        assertTrue(PresetLinks.playingFromLink(null, linked))
+        assertFalse(PresetLinks.playingFromLink(null, missing))
+        assertFalse(PresetLinks.playingFromLink(null, Resolved.Own))
     }
 }

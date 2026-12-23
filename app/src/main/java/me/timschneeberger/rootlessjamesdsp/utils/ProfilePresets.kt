@@ -71,6 +71,16 @@ object PresetLinks {
     fun withoutProfiles(links: Map<String, String>, ids: Collection<String>): Map<String, String> =
         links.filterKeys { it !in ids }
 
+    /**
+     * Whether the settings playing on an output came from its linked preset.
+     * Those are never written into the output's own snapshot, so removing the
+     * link, or losing the file, brings back what it had before it was linked.
+     * [loadedFromLink] is what the last load did, or null when that is not
+     * known (after the app restarted); the link decides then.
+     */
+    fun playingFromLink(loadedFromLink: Boolean?, link: Resolved): Boolean =
+        loadedFromLink ?: (link is Resolved.Linked)
+
     /** Copying one output to others copies its link too, or clears theirs when it has none */
     fun copied(links: Map<String, String>, sourceId: String, destIds: Collection<String>): Map<String, String> {
         val source = links[sourceId]
@@ -207,14 +217,13 @@ object ProfilePresets : KoinComponent {
     private fun choose(context: Context, profile: ProfileManager.Profile, name: String?) {
         if (links()[profile.id] == name)
             return
+        val wasLinked = resolve(profile.id) is PresetLinks.Resolved.Linked
         setLink(profile.id, name)
         // Switching only happens when the output changes, so the output
-        // playing now gets its new preset straight away
-        if (name != null) {
-            val app = context.applicationContext as? MainApplication ?: return
-            if (app.profileManager.applyLinkNow(profile.id))
-                context.toast(context.getString(R.string.filelibrary_preset_loaded, displayName(name)))
-        }
+        // playing now gets its new preset, or its own settings, straight away
+        val app = context.applicationContext as? MainApplication ?: return
+        if (app.profileManager.onLinkChanged(profile.id, wasLinked) && name != null)
+            context.toast(context.getString(R.string.filelibrary_preset_loaded, displayName(name)))
     }
 
     /** Write the current settings into the preset the playing output loads */
