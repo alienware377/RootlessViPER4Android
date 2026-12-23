@@ -146,24 +146,57 @@ rv4a_factory_pid() {
     [ "$RV4A_FACTORY_PID" = none ] || echo "$RV4A_FACTORY_PID"
     return
   fi
-  p="$(dumpsys --pid "$RV4A_FACTORY" 2>/dev/null | tr -dc '0-9')"
-  if [ -n "$p" ] && [ -d "$RV4A_PROC/$p" ]; then echo "$p"; return; fi
+  p="$(rv4a_dumpsys_pid)"
+  if [ -n "$p" ]; then echo "$p"; return; fi
   # Last resort, for an older dumpsys without --pid and for the moment the
   # factory is not registered: a process that maps an effect HAL interface
-  # library. audioserver maps one too (it is the client), so it is skipped.
-  # Other vendor processes can map one as well, and /proc is listed by name,
-  # not by age, so a process running the given exe is preferred.
-  p=""
+  # library. Other vendor processes can map one as well, and /proc is listed
+  # by name, not by age, so a process running the given exe comes first, then
+  # one that has effect libraries loaded, as the factory does from its config.
+  rv4a_factory_candidates | awk -v want="$1" '
+    want != "" && $3 == want { print $1; found = 1; exit }
+    $2 == "yes" && fx == "" { fx = $1 }
+    first == "" { first = $1 }
+    END { if (!found) { p = fx != "" ? fx : first; if (p != "") print p } }'
+}
+
+rv4a_dumpsys_pid() {
+  p="$(dumpsys --pid "$RV4A_FACTORY" 2>/dev/null | tr -dc '0-9')"
+  [ -n "$p" ] && [ -d "$RV4A_PROC/$p" ] && echo "$p"
+}
+
+# Every process that maps an effect HAL interface library, one
+# "<pid> <effect libraries loaded: yes|no> <exe>" per line. audioserver maps
+# one too (it is the client), so it is left out.
+rv4a_factory_candidates() {
   for m in "$RV4A_PROC"/[0-9]*/maps; do
     d="${m%/maps}"
     e="$(readlink "$d/exe" 2>/dev/null)"
     case "$e" in */audioserver) continue ;; esac
-    if grep -q "android\.hardware\.audio\.effect-V[0-9]*-ndk" "$m" 2>/dev/null; then
-      if [ -z "$1" ] || [ "$e" = "$1" ]; then echo "${d##*/}"; return; fi
-      [ -n "$p" ] || p="${d##*/}"
-    fi
+    grep -q "android\.hardware\.audio\.effect-V[0-9]*-ndk" "$m" 2>/dev/null || continue
+    fx=no
+    grep -q '/soundfx/[^/]*\.so$' "$m" 2>/dev/null && fx=yes
+    echo "${d##*/} $fx $e"
   done
-  [ -z "$p" ] || echo "$p"
+}
+
+# Is the factory's pid known for sure? Only dumpsys can say. The /proc search
+# is no proof, not even when a single process there has effect libraries
+# loaded: a factory that links its interface code statically is never in the
+# search, and a helper can be the only one there. A guess is not kept for
+# later boots, where it could keep naming the wrong process.
+rv4a_factory_certain() {
+  [ -n "$RV4A_FACTORY_PID" ] && return 0
+  [ -n "$(rv4a_dumpsys_pid)" ]
+}
+
+# The process that has the given library loaded, if any. Only the factory
+# loads ours, so this one is the factory for sure, even when it links its
+# interface code statically and is not in the search above.
+rv4a_factory_with_lib() {
+  for m in "$RV4A_PROC"/[0-9]*/maps; do
+    grep -q "/$1\$" "$m" 2>/dev/null && { d="${m%/maps}"; echo "${d##*/}"; return; }
+  done
 }
 
 # Interface library versions mapped by a process, e.g. "3". Empty when the
@@ -195,8 +228,9 @@ rv4a_factory_binaries() {
 
 # Every audio effects config name or path written in those binaries, one per
 # line, e.g. "audio_effects_config.xml" or "/vendor/etc/audio_effects_config.xml".
+# Takes one pid, or several when the factory could be any of them.
 rv4a_factory_config_strings() {
-  rv4a_factory_binaries "$1" | while read -r b; do
+  for p in $1; do rv4a_factory_binaries "$p"; done | sort -u | while read -r b; do
     [ -f "$RV4A_ROOT$b" ] || continue
     tr -c 'A-Za-z0-9_./-' '\n' < "$RV4A_ROOT$b" 2>/dev/null | grep -E 'audio_effects[A-Za-z0-9_]*\.xml$'
   done | sort -u
@@ -253,9 +287,10 @@ rv4a_config_names() {
   done
 }
 
+# The APEX argument of these is a list: the factory may be one of several
+# processes, and a config the factory ignores is harmless.
 rv4a_config_dirs() {
-  apex="$1"
-  [ -n "$apex" ] && echo "/apex/$apex/etc"
+  for apex in $1; do echo "/apex/$apex/etc"; done
   echo /odm/etc
   sku="$(rv4a_getprop ro.boot.product.vendor.sku)"
   [ -n "$sku" ] && echo "/vendor/etc/audio/sku_$sku"
@@ -277,10 +312,11 @@ rv4a_real_path() {
 # The one file AOSP's order says the factory reads, by its real path, as
 # rv4a_candidate_configs lists it. Empty when there is none.
 rv4a_primary_config() {
-  apex="$1"
-  if [ -n "$apex" ] && [ -f "$RV4A_ROOT/apex/$apex/etc/audio_effects_config.xml" ]; then
-    rv4a_real_path "/apex/$apex/etc/audio_effects_config.xml"; return
-  fi
+  for apex in $1; do
+    if [ -f "$RV4A_ROOT/apex/$apex/etc/audio_effects_config.xml" ]; then
+      rv4a_real_path "/apex/$apex/etc/audio_effects_config.xml"; return
+    fi
+  done
   sku="$(rv4a_getprop ro.boot.product.vendor.sku)"
   for d in /odm/etc ${sku:+/vendor/etc/audio/sku_$sku} /vendor/etc /system/etc; do
     if [ -r "$RV4A_ROOT$d/audio_effects_config.xml" ]; then
@@ -969,19 +1005,49 @@ rv4a_service_check() {
   fi
 
   # The executable seen at install time helps when dumpsys cannot say.
-  host="$(rv4a_factory_pid "$(rv4a_prop factory_exe "$P")")"
+  # Without either, the pid may be a guess, and a guess is never restarted,
+  # counted as a crash or used to judge the version.
+  fexe="$(rv4a_prop factory_exe "$P")"
+  sure=no
+  host="$(rv4a_dumpsys_pid)"
+  if [ -n "$host" ]; then
+    sure=yes
+  else
+    host="$(rv4a_factory_pid "$fexe")"
+    if [ -n "$fexe" ]; then
+      # Only a process running that exe is taken; the search may have named
+      # another one that maps the same library.
+      if [ "$(rv4a_factory_exe "$host")" = "$fexe" ]; then
+        sure=yes
+      else
+        f="$(rv4a_pid_of_exe "$fexe")"
+        if [ -n "$f" ] && [ "$(rv4a_factory_exe "$f")" = "$fexe" ]; then host="$f"; sure=yes; fi
+      fi
+    fi
+    if [ "$sure" = no ]; then
+      # Also when nothing was found: a factory that links its interface code
+      # statically is not in the search, but it is the one with our library.
+      l="$(rv4a_factory_with_lib "$LIB")"
+      if [ -n "$l" ]; then host="$l"; sure=yes; fi
+    fi
+  fi
   exe="$(rv4a_factory_exe "$host")"
   as="$(pidof audioserver 2>/dev/null | awk '{ print $1 }')"
   rv4a_log "factory registered after ${j}s: pid $host ($exe), audioserver pid $as"
+  [ -n "$host" ] && [ "$sure" = no ] && rv4a_log "dumpsys could not name the factory, so pid $host is a guess"
 
   if [ -f "$MODDIR/.late_load" ] && [ -n "$host" ]; then
-    rv4a_late_load_restart || return 0
+    if [ "$sure" = yes ]; then
+      rv4a_late_load_restart || return 0
+    else
+      rv4a_log "late-load: the factory's process is not known for sure, so nothing is restarted"
+    fi
   fi
 
   # 2. Watch from now on. Three restarts of the factory's process or of
   #    audioserver within three minutes is a crash loop, before or after boot
   #    completes. One on its own is not ours to judge.
-  restarts=""
+  restarts=""; owed=no
   booted=no; checked=no; t=0; quiet=0; snaps=0
   while rv4a_active "$MODDIR"; do
     if [ -n "$RV4A_MONITOR_LIMIT" ] && [ $t -ge "$RV4A_MONITOR_LIMIT" ]; then break; fi
@@ -1005,7 +1071,13 @@ rv4a_service_check() {
         h="$(rv4a_pid_of_exe "$exe")"
         if [ -z "$h" ] && rv4a_service_registered "$RV4A_FACTORY"; then
           h="$(rv4a_factory_pid "$exe")"
-          [ -n "$h" ] && [ "$(rv4a_factory_exe "$h")" = "$exe" ] || h=""
+          # A factory that links its interface code statically is not in
+          # that search, which then names another process or none, but it
+          # has our library loaded again once it is up.
+          if [ "$(rv4a_factory_exe "$h")" != "$exe" ]; then
+            h="$(rv4a_factory_with_lib "$LIB")"
+            [ "$(rv4a_factory_exe "$h")" = "$exe" ] || h=""
+          fi
         fi
       else
         h="$(rv4a_factory_pid)"
@@ -1014,11 +1086,39 @@ rv4a_service_check() {
     fi
     # A process that was not up yet at the first look is not a restart.
     [ -z "$host" ] && [ -n "$h" ] && host="$h"
+    # Nor is a new answer for a guessed pid: the guess may be a helper that
+    # restarts for its own reasons. Our library, once loaded, names the
+    # factory for sure. Until then only audioserver restarts are counted.
+    if [ "$sure" = no ] && [ -n "$h" ] && [ "$h" != "$host" ]; then
+      l="$(rv4a_factory_with_lib "$LIB")"
+      if [ -n "$l" ]; then
+        h="$l"; exe="$(rv4a_factory_exe "$h")"; sure=yes
+        rv4a_log "pid $h has $LIB loaded, so it is the factory"
+      else
+        rv4a_log "the guessed factory pid moved from $host to $h; not counted as a restart"
+      fi
+      host="$h"
+    fi
     [ -z "$as" ] && [ -n "$a" ] && as="$a"
+    # A new audioserver counts on its own while the factory is not found, and
+    # the factory showing up again after it is part of that same restart.
+    change=""
     if [ -n "$h" ] && [ -n "$a" ] && { [ "$h" != "$host" ] || [ "$a" != "$as" ]; }; then
+      if [ "$owed" = yes ] && [ "$a" = "$as" ]; then
+        rv4a_log "the factory is back as pid $h"
+      else
+        change="factory $host -> $h, audioserver $as -> $a"
+      fi
+      host="$h"; as="$a"
+    elif [ -z "$h" ] && [ -n "$a" ] && [ "$a" != "$as" ]; then
+      change="factory ${host:-?} -> not found, audioserver $as -> $a"
+      as="$a"; [ -n "$host" ] && owed=yes
+    fi
+    [ -n "$h" ] && owed=no
+    if [ -n "$change" ]; then
       now="$(date +%s)"
-      rv4a_log "restart: factory $host -> $h, audioserver $as -> $a"
-      host="$h"; as="$a"; quiet=0
+      rv4a_log "restart: $change"
+      quiet=0
       restarts="$restarts $now"
       if [ $snaps -lt 5 ]; then snaps=$((snaps + 1)); rv4a_save_logcat "$MODDIR" "after a restart" "restart$snaps"; fi
       n="$(rv4a_restart_window "$now" "$restarts")"
@@ -1045,7 +1145,7 @@ rv4a_service_check() {
       rv4a_newer_watcher && return 0
       # Action may have switched it off during the last sleep.
       rv4a_active "$MODDIR" || break
-      rv4a_health "$host" || return 0
+      rv4a_health "$host" "$sure" || return 0
       rm -f "$MODDIR/.boot_incomplete" "$MODDIR/.boot_strikes"
       rv4a_save_logcat "$MODDIR" "after boot" boot
     fi
@@ -1100,16 +1200,28 @@ rv4a_late_load_restart() {
   rv4a_log "late-load: the factory is back as pid $host, audioserver pid $as"
 }
 
-# The one-off check after boot. Returns 1 when it gave up.
+# The one-off check after boot: rv4a_health <pid> <sure: yes|no>. The
+# interface library of a guessed pid does not judge the version, as it does
+# not choose it at install time. Returns 1 when it gave up.
 rv4a_health() {
+  hp="$1"; hs="$2"
   loaded=no
-  grep -q "$LIB" "$RV4A_PROC/$1/maps" 2>/dev/null && loaded=yes
-  ndk="$(rv4a_factory_ndk_versions "$1")"
+  grep -q "$LIB" "$RV4A_PROC/$hp/maps" 2>/dev/null && loaded=yes
+  if [ "$loaded" = no ]; then
+    l="$(rv4a_factory_with_lib "$LIB")"
+    if [ -n "$l" ]; then
+      rv4a_log "$LIB is loaded in pid $l, not in pid ${hp:-?}, so pid $l is the factory"
+      hp="$l"; hs=yes; loaded=yes
+    fi
+  fi
+  ndk="$(rv4a_factory_ndk_versions "$hp")"
   bv="$(rv4a_binder_version)"
-  rv4a_log "factory pid $1: $LIB loaded: $loaded, interface library V${ndk:-none}, binder V${bv:-?}"
+  rv4a_log "factory pid $hp: $LIB loaded: $loaded, interface library V${ndk:-none}, binder V${bv:-?}"
   bad=""
   if [ -n "$bv" ]; then
     [ "$bv" = "$VER" ] || bad="V$bv over binder"
+  elif [ -n "$ndk" ] && [ "$hs" = no ]; then
+    rv4a_log "no binder answer, and pid $hp is a guess: its interface library does not judge the version"
   elif [ -n "$ndk" ]; then
     case " $ndk " in *" $VER "*) ;; *) bad="the V$ndk interface library" ;; esac
   fi
