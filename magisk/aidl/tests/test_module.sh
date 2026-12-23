@@ -634,7 +634,10 @@ echo; echo "[6] the watch from late_start on (service.sh)"
 # other process restarts at each of these times, under a new pid),
 # NOLINK="<pid> ..." (the executable of these processes cannot be read, as
 # for one that exits between the look for our library and the readlink),
+# GHOST="<pid> ..." (processes with our library loaded and no executable to
+# read),
 # LIMIT=<passes> (how long the watch runs, 40 passes by default).
+# $LIBLOOKS then holds the time of every walk over /proc for our library.
 svc_case() {  # svc_case <factory pids> <audioserver pids>: service check on a fresh install
   fresh; boot >/dev/null
   [ -n "${NOEXE:-}" ] && sed -i 's/^factory_exe=.*/factory_exe=/' "$B/install.prop"
@@ -695,6 +698,9 @@ svc_case() {  # svc_case <factory pids> <audioserver pids>: service check on a f
       d_prev="$d_new"
     done
   fi
+  for p in ${GHOST:-}; do
+    mkdir -p "$PR/$p"; echo '7f01 r-xp 0 0:0 1 /vendor/lib64/soundfx/librv4a_aidl_v2.so' > "$PR/$p/maps"
+  done
   for p in ${NOLINK:-}; do rm -f "$PR/$p/exe" "$PR/.later/$p/exe"; done
   [ -n "${TAKEOVER_AT:-}" ] && echo "$((c0 + TAKEOVER_AT)) echo 99999 > '$B/.watcher'" >> "$T/events"
   if [ -n "${LATE:-}" ]; then touch "$B/.late_load"; else rm -f "$B/.late_load"; fi
@@ -710,11 +716,11 @@ svc_case() {  # svc_case <factory pids> <audioserver pids>: service check on a f
   if [ -n "${DUMPSYS:-}" ]; then printf '%s\n' $DUMPSYS > "$T/seq_dumpsys"; sd="$T/seq_dumpsys"; fi
   if [ -n "${PIDOF:-}" ]; then printf '%s\n' $PIDOF > "$T/seq_pidof"; sp="$T/seq_pidof"; fi
   [ -n "${BACK_AT:-}" ] && ul=1
-  rm -f "$T/notify" "$T/umount" "$T/lookups"
+  rm -f "$T/notify" "$T/umount" "$T/lookups" "$T/liblooks"
   grep -v boot_completed "$T/b.props" > "$T/s.props"
   [ -n "${NOBOOT:-}" ] || printf 'sys.boot_completed=1\n' >> "$T/s.props"
   ( export RV4A_ROOT="$R" RV4A_PROPS="$T/s.props" RV4A_PROC="$PR" RV4A_MONITOR_LIMIT="${LIMIT:-40}" \
-           SEQ_HOST="$T/seq_host" SEQ_AS="$T/seq_as" LOOKUPS="$T/lookups" NOTIFY="$T/notify" UMOUNT="$T/umount" KILLS="$T/kills" \
+           SEQ_HOST="$T/seq_host" SEQ_AS="$T/seq_as" LOOKUPS="$T/lookups" LIBLOOKS="$T/liblooks" NOTIFY="$T/notify" UMOUNT="$T/umount" KILLS="$T/kills" \
            NO_FACTORY="${SVC_NO_FACTORY:-}" BINDER_V="${BINDER_V:-}" TAP_LEFT="${TAP_LEFT:-}" TAP_MOD="$B" \
            SEQ_DUMPSYS="$sd" SEQ_PIDOF="$sp" EVENTS="$T/events" UNREGISTER_ON_KILL="$ul"
     $SH -c ". '$MOD/common/aidl_common.sh'; . '$STUB'; rv4a_service_check '$B'" ) >/dev/null 2>&1
@@ -877,6 +883,22 @@ ok "  the next one is, and its crash loop is switched off" $?
 NOEXE=1 DECOY=2201 DECOY_FX=1 FIRST_LOADED=libother.so DUMPSYS="-" PIDOF="-" LOOP_AT="100" LIMIT=80 svc_case "28939 31375" "29220"
 expect "a factory that loads our library later is found by a look that backs off" \
   "$(sed -n 's/^t=\([0-9]*\): pid 31375 has librv4a_aidl_v2.so loaded.*/\1/p' "$B/boot.log")" "$((c0 + 210))"
+# A process with our library whose executable can never be read: it is looked
+# for again on the next pass, but only a few times in a row, as every look is
+# a walk over all of /proc. The first look is at registration.
+looks() { awk -v z="$c0" '{ printf "%s%d", (NR > 1 ? " " : ""), $1 - z } END { print "" }' "$T/liblooks"; }
+NOEXE=1 DUMPSYS="-" PIDOF="-" NOLINK=28939 svc_case "28939" "29220"
+expect "a guess whose library host has no readable exe: looked for on the next pass, then less often" "$(looks)" "0 3 6 9 69"
+grep -q "has librv4a_aidl_v2.so loaded, so it is the factory" "$B/boot.log"; [ $? != 0 ]; ok "  and it is never taken for sure" $?
+DUMPSYS="28939 -" PIDOF="-" NOLINK=31375 svc_case "28939 31375" "29220"
+[ "$(wc -l < "$T/liblooks")" -le 12 ]; ok "a factory known for sure that is gone, its replacement with no readable exe: few looks (40 passes)" $?
+# The check after boot finds our library in a process that is already gone:
+# nothing is judged, written or cleared, and the check comes again later.
+BINDER_V=2 LOADED=libother.so GHOST=31375 svc_case "100" "200"
+! grep -q "running" "$B/status" && [ -f "$B/.boot_incomplete" ] && grep -q "pid 31375 is gone already" "$B/boot.log" &&
+  ! grep -q "watchdog cleared" "$B/boot.log"
+ok "the check after boot, our library in a gone process: no running status, watchdog markers kept" $?
+n=$(grep -c "is gone already" "$B/boot.log"); [ "$n" -ge 2 ] && [ "$n" -le 4 ]; ok "  and it is repeated a few times, not on every pass (got $n)" $?
 # Linked statically and no dumpsys --pid: the search finds nothing, but our
 # library names the factory.
 NOEXE=1 STATIC=1 BINDER_V=2 DUMPSYS="-" svc_case "28939" "29220"
