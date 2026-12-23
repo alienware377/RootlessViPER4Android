@@ -293,9 +293,9 @@ class BackupManager(private val context: Context): KoinComponent {
     private fun markOldProfiles(profiles: File) {
         val file = File(profiles, ProfileCarryOver.FILE_STATE)
         runCatching {
-            val state = ProfileCarryOver.afterOldBackup(ProfileCarryOver.decodeState(file.readText()))
+            val state = ProfileCarryOver.afterOldBackup(ProfileCarryOver.decodeState(ProfileCarryOver.readStateFile(file)))
             if (state != null)
-                file.writeText(ProfileCarryOver.encodeState(state))
+                ProfileCarryOver.writeStateFile(file, ProfileCarryOver.encodeState(state))
         }
     }
 

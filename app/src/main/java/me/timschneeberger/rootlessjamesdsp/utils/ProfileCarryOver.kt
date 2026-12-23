@@ -5,6 +5,8 @@ import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import timber.log.Timber
 import java.io.File
+import java.nio.file.AtomicMoveNotSupportedException
+import java.nio.file.StandardCopyOption
 
 /**
  * Settings saved under an output's old profile id, carried to its new one.
@@ -102,10 +104,16 @@ object ProfileCarryOver {
     fun offAfterCopy(off: Set<String>, from: String, to: String): Set<String> =
         if (from in off) off + to else off
 
-    /** Null when nothing was saved; unreadable text never lets anything be copied */
+    /**
+     * Null when nothing was saved. Unreadable text never lets anything be
+     * copied, and neither does an empty file: one cut short while it was
+     * written must not count as never looked at.
+     */
     fun decodeState(json: String?): State? {
-        if (json.isNullOrBlank())
+        if (json == null)
             return null
+        if (json.isBlank())
+            return State(open = false)
         return try {
             Json.decodeFromString<State>(json).let { it.copy(done = it.done.filter(String::isNotBlank).toSet()) }
         } catch (ex: Exception) {
@@ -117,6 +125,24 @@ object ProfileCarryOver {
     /** Sorted, so an unchanged state gives an unchanged backup */
     fun encodeState(state: State): String =
         Json.encodeToString(state.copy(done = state.done.sorted().toCollection(LinkedHashSet())))
+
+    /** What [file] holds: null when there is none, empty when it cannot be read */
+    fun readStateFile(file: File): String? {
+        if (!file.exists())
+            return null
+        return runCatching { file.readText() }.getOrDefault("")
+    }
+
+    /** Written next to [file] and moved over it, so it is never left half written */
+    fun writeStateFile(file: File, json: String) {
+        val tmp = File(file.parentFile, ".${file.name}.tmp")
+        tmp.writeText(json)
+        try {
+            java.nio.file.Files.move(tmp.toPath(), file.toPath(), StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE)
+        } catch (ex: AtomicMoveNotSupportedException) {
+            java.nio.file.Files.move(tmp.toPath(), file.toPath(), StandardCopyOption.REPLACE_EXISTING)
+        }
+    }
 
     /** Run once at start and after a restore, before any output comes on */
     fun settle(store: Store) {
@@ -161,11 +187,11 @@ object ProfileCarryOver {
     class Files(private val root: File, private val power: Power, private val links: Links) : Store {
         private val stateFile get() = File(root, FILE_STATE)
 
-        override fun readState(): String? = runCatching { stateFile.readText() }.getOrNull()
+        override fun readState(): String? = readStateFile(stateFile)
 
         override fun writeState(json: String) {
             root.mkdirs()
-            stateFile.writeText(json)
+            writeStateFile(stateFile, json)
         }
 
         override fun hasData(id: String): Boolean {

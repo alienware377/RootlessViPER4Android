@@ -105,7 +105,8 @@ class ProfileCarryOverTest {
         assertEquals("""{"open":true,"done":["bluetooth_cc_dd","usb_dac"]}""", ProfileCarryOver.encodeState(state))
         assertEquals(State(open = false), ProfileCarryOver.decodeState("""{"open":false}"""))
         assertNull(ProfileCarryOver.decodeState(null))
-        assertNull(ProfileCarryOver.decodeState(""))
+        // An empty file was cut short while it was written: settled, and closed
+        assertEquals(State(open = false), ProfileCarryOver.decodeState(""))
         // Unreadable text never lets anything be copied
         assertEquals(State(open = false), ProfileCarryOver.decodeState("not json"))
         assertEquals(State(open = false), ProfileCarryOver.decodeState("""["bluetooth_cc_dd"]"""))
@@ -149,7 +150,7 @@ class ProfileCarryOverTest {
 
     @Test
     fun `nothing is written when nothing is due`() {
-        for (state in listOf(null, ProfileCarryOver.encodeState(State(open = false)), "not json")) {
+        for (state in listOf(null, ProfileCarryOver.encodeState(State(open = false)), "not json", "")) {
             val store = FakeStore(state, mutableSetOf("other"))
             assertEquals(Step.None, ProfileCarryOver.run(store, carProfile, "other"))
             assertTrue(store.copies.isEmpty())
@@ -325,6 +326,37 @@ class ProfileCarryOverTest {
         assertNull(files().activeId())
         File(tmp.root, ProfileManager.FILE_PROFILE).writeText("not json")
         assertNull(files().activeId())
+    }
+
+    @Test
+    fun `the state file is replaced whole`() {
+        val store = files()
+        val file = File(tmp.root, ProfileCarryOver.FILE_STATE)
+        assertNull(store.readState())
+        store.writeState(ProfileCarryOver.encodeState(open))
+        store.writeState(ProfileCarryOver.encodeState(open.copy(done = setOf(car))))
+        assertEquals(open.copy(done = setOf(car)), ProfileCarryOver.decodeState(file.readText()))
+        // Nothing is left next to it
+        assertEquals(listOf(ProfileCarryOver.FILE_STATE), tmp.root.list()!!.toList())
+    }
+
+    @Test
+    fun `a state file cut short or unreadable counts as closed`() {
+        saveOwn("other")
+        val file = File(tmp.root, ProfileCarryOver.FILE_STATE)
+        file.writeText("")
+        val store = files()
+        // Not settled anew, which would find this version's Unknown and open it
+        ProfileCarryOver.settle(store)
+        assertEquals("", file.readText())
+        assertEquals(Step.None, ProfileCarryOver.run(store, carProfile, "other"))
+        assertFalse(File(tmp.root, car).exists())
+
+        file.delete()
+        file.mkdirs()
+        assertEquals("", store.readState())
+        assertEquals(Step.None, ProfileCarryOver.run(store, carProfile, "other"))
+        assertFalse(File(tmp.root, car).exists())
     }
 
     @Test
