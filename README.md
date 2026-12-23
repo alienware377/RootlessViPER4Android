@@ -247,7 +247,7 @@ Processing can be switched on and off from other apps with a broadcast, the same
 Android only delivers these when the broadcast names the app, so always set the **package**:
 * Rootless: `com.alienware377.viper4android.rootless`
 * Rooted: `com.alienware377.viper4android.rootful`
-* Debug builds from Actions add `.debug` to the end.
+* APKs from Releases and Actions use these names as they are. Only a debug build you compile yourself (`assemble...Debug`) adds `.debug` to the end.
 
 **adb**
 ```
