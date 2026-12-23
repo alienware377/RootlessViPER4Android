@@ -34,6 +34,14 @@ class RepostGateTest {
     }
 
     @Test
+    fun aNewLanguageGoesThroughWithTheSameText() {
+        val gate = RepostGate()
+        assertTrue(gate.shouldPost(idle.copy(locales = "en-US"), 0))
+        assertTrue(gate.shouldPost(idle.copy(locales = "de-DE"), 10))
+        assertFalse(gate.shouldPost(idle.copy(locales = "de-DE"), 20))
+    }
+
+    @Test
     fun goingBackToEarlierTextPostsAgain() {
         val gate = RepostGate()
         gate.shouldPost(idle, 0)
