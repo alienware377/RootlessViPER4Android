@@ -109,6 +109,25 @@ object GlobalMode {
 
     fun recentBroadcasts(): List<BroadcastEntry> = synchronized(broadcasts) { broadcasts.toList() }
 
+    /**
+     * The players among [entries] (newest first, as recentBroadcasts gives
+     * them) whose last word was an open, not too long ago, and not from this
+     * app. A player that never says goodbye would otherwise keep an effect
+     * for as long as the app runs.
+     */
+    fun openSessions(
+        entries: List<BroadcastEntry>,
+        nowMs: Long,
+        ownPackage: String?,
+        maxAgeMs: Long = OPEN_SESSION_MAX_AGE_MS,
+    ): List<BroadcastEntry> {
+        val seen = HashSet<Int>()
+        return entries.filter { seen.add(it.session) }
+            .filter { it.open && it.session > 0 && it.pkg != ownPackage && nowMs - it.atMs <= maxAgeMs }
+    }
+
+    const val OPEN_SESSION_MAX_AGE_MS = 30 * 60_000L
+
     /** Last time a background start of the service was refused, for the check screen. */
     @Volatile var lastStartRefusedAtMs: Long = 0L
 }
