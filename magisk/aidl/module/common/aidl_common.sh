@@ -1089,15 +1089,27 @@ rv4a_service_check() {
     # Nor is a new answer for a guessed pid: the guess may be a helper that
     # restarts for its own reasons. Our library, once loaded, names the
     # factory for sure. Until then only audioserver restarts are counted.
+    # A guess that stays up never gives a new answer, while the factory may
+    # load our library only later, so it is also looked for every tenth
+    # pass. That walks /proc, which a pid known for sure never needs.
+    found=no
     if [ "$sure" = no ] && [ -n "$h" ] && [ "$h" != "$host" ]; then
       l="$(rv4a_factory_with_lib "$LIB")"
       if [ -n "$l" ]; then
-        h="$l"; exe="$(rv4a_factory_exe "$h")"; sure=yes
-        rv4a_log "pid $h has $LIB loaded, so it is the factory"
+        h="$l"; found=yes
       else
         rv4a_log "the guessed factory pid moved from $host to $h; not counted as a restart"
       fi
       host="$h"
+    elif [ "$sure" = no ] && [ $((t % 10)) = 0 ]; then
+      l="$(rv4a_factory_with_lib "$LIB")"
+      [ -n "$l" ] && { h="$l"; host="$l"; found=yes; }
+    fi
+    if [ "$found" = yes ]; then
+      exe="$(rv4a_factory_exe "$h")"; sure=yes
+      rv4a_log "pid $h has $LIB loaded, so it is the factory"
+      # The check after boot judged the guess; judge the factory instead.
+      if [ "$checked" = yes ]; then rv4a_health "$host" yes || return 0; fi
     fi
     [ -z "$as" ] && [ -n "$a" ] && as="$a"
     # A new audioserver counts on its own while the factory is not found, and
@@ -1202,7 +1214,9 @@ rv4a_late_load_restart() {
 
 # The one-off check after boot: rv4a_health <pid> <sure: yes|no>. The
 # interface library of a guessed pid does not judge the version, as it does
-# not choose it at install time. Returns 1 when it gave up.
+# not choose it at install time. A process found by our library is the
+# factory from then on, so $host, $sure and $exe of the watch follow it.
+# Returns 1 when it gave up.
 rv4a_health() {
   hp="$1"; hs="$2"
   loaded=no
@@ -1212,6 +1226,7 @@ rv4a_health() {
     if [ -n "$l" ]; then
       rv4a_log "$LIB is loaded in pid $l, not in pid ${hp:-?}, so pid $l is the factory"
       hp="$l"; hs=yes; loaded=yes
+      host="$l"; sure=yes; exe="$(rv4a_factory_exe "$l")"
     fi
   fi
   ndk="$(rv4a_factory_ndk_versions "$hp")"

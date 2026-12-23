@@ -718,6 +718,27 @@ grep -q "pid 2201 is a guess" "$B/boot.log" &&
 ok "the check after boot hands over to the process with our library" $?
 [ -d "$CF" ] && [ ! -d "$B/configs.rejected" ] && grep -q "running" "$B/status" && ! grep -q "restart: factory" "$B/boot.log"
 ok "  status running, and the helper's V3 library switches nothing off" $?
+NOEXE=1 DECOY=2201 DECOY_FX=1 FIRST_LOADED=libother.so DUMPSYS="-" PIDOF="-" LOOP_AT="3 30 33 36" \
+  svc_case "28939 31375 31376 31377 31378" "29220"
+grep -q "so pid 31375 is the factory" "$B/boot.log" && grep -q "restart: factory 31375 -> 31376" "$B/boot.log" &&
+  grep -q "restart: factory 31377 -> 31378" "$B/boot.log" && [ -d "$B/configs.rejected" ] && grep -q "kept restarting" "$B/status"
+ok "  and the watch follows that process: its restarts after the check are counted" $?
+# The helper never moves and the factory loads our library only after the
+# check after boot: it is found by the look every tenth pass.
+NOEXE=1 DECOY=2201 DECOY_FX=1 FIRST_LOADED=libother.so DUMPSYS="-" PIDOF="-" LOOP_AT="20 23 26 29" \
+  svc_case "28939 31375 31376 31377 31378" "29220"
+expect "a guess that never moves: the factory with our library is found later, logged once" \
+  "$(grep -c "pid 31378 has librv4a_aidl_v2.so loaded, so it is the factory" "$B/boot.log") $(grep -c "so it is the factory" "$B/boot.log")" "1 1"
+grep -q "factory pid 31378: librv4a_aidl_v2.so loaded: yes" "$B/boot.log" && grep -q "running" "$B/status" &&
+  [ -d "$CF" ] && ! grep -q "restart: factory" "$B/boot.log"
+ok "  the check is made again on it and the status says running" $?
+NOEXE=1 DECOY=2201 DECOY_FX=1 FIRST_LOADED=libother.so DUMPSYS="-" PIDOF="-" LOOP_AT="20 23 26 29 32 35 38" \
+  svc_case "28939 31375 31376 31377 31378 31379 31380 31381" "29220"
+grep -q "pid 31378 has librv4a_aidl_v2.so loaded, so it is the factory" "$B/boot.log" &&
+  ! grep -q -e "restart: factory 2201" -e "-> 31378" "$B/boot.log" &&
+  grep -q "restart: factory 31378 -> 31379" "$B/boot.log" && grep -q "restart: factory 31380 -> 31381" "$B/boot.log"
+ok "  a crash loop found that way: the restarts after it are counted" $?
+[ -d "$B/configs.rejected" ] && grep -q "kept restarting" "$B/status"; ok "  and it is switched off" $?
 # Linked statically and no dumpsys --pid: the search finds nothing, but our
 # library names the factory.
 NOEXE=1 STATIC=1 BINDER_V=2 DUMPSYS="-" svc_case "28939" "29220"
