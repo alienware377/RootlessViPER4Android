@@ -43,14 +43,16 @@ static uint32_t below(uint32_t n) { return n ? rnd() % n : 0; }
 /* Every id the HAL and EffectParams.h handle, with the fork enable ids. */
 static const int32_t kIds[] = {
 	112, 115, 116, 128, 137, 150, 188, 1200, 1201, 1202, 1203, 1204, 1205, 1206, 1208,
-	1210, 1212, 1213, 1500, 8888, 9997, 9999, 10004, 10006, 10009, 10010, 10011, 12000,
-	12001, 12002, 19998, 19999, 20000, 20001, 20002, 25000, 25001, 25002, 25003, 25004,
+	1210, 1212, 1213, 1214, 1215, 1216, 1500, 8888, 9997, 9999, 10004, 10006, 10009, 10010,
+	10011, 10012, 10013, 10014, 12000, 12001, 12002, 12003, 19998, 19999, 20000, 20001, 20002,
+	25000, 25001, 25002, 25003, 25004, 25005, 25006, 25007,
 	26000, 26001, 26002, 26003, 26004, 26005, 26006, 26007, 26008, 26009, 26010, 26011,
 	26012, 26013, 26014, 26015, 26016, 26017, 26018, 26019, 26020, 26021, 26022, 26023,
 	26024, 26100, 26101, 26102, 26103, 26104, 26105, 26106, 26107, 26108, 26109, 26110,
 	26113, 26114, 26115, 26116, 26117, 26118, 26119, 26120, 26121, 26122, 26123, 26124,
 	26029, 26129, 26030, 26031, 26131, 26032, 26132, 26033, 26133,
-	26200, 30000, 30001, 30002, 30003, 30004 };
+	26200, 30000, 30001, 30002, 30003, 30004, 30005, 30006, 30007,
+	30010, 30011, 30012, 30013 };
 static const int kNumIds = sizeof(kIds) / sizeof(kIds[0]);
 
 static float nastyFloat()
@@ -199,21 +201,36 @@ static void payload()
 	const bool text = below(2);
 	if (text)
 	{
+		/* Now and then a script that compiles, so the Liveprog cards really
+		   run in between the rest. */
+		const bool script = below(3) == 0;
 		int32_t info[2] = { (int32_t)below(6), below(4) ? 256 : (int32_t)rnd() };
 		if (below(8) == 0) info[0] = (int32_t)rnd();
+		if (script) { info[0] = 1; info[1] = 256; }
 		g_buf.assign(sizeof(effect_param_t) + 12, 0);
 		effect_param_t *p = (effect_param_t *)g_buf.data();
 		p->psize = 4; p->vsize = 8;
 		int32_t id = 8888; memcpy(p->data, &id, 4); memcpy(p->data + 4, info, 8);
 		command(EFFECT_CMD_SET_PARAM, (uint32_t)g_buf.size(), g_buf.data(), NULL, NULL);
-		const int slices = (int)below(7);
+		const int slices = script ? 1 : (int)below(7);
 		for (int i = 0; i < slices; i++)
 		{
 			g_buf.assign(sizeof(effect_param_t) + 4 + 256, 0);
 			p = (effect_param_t *)g_buf.data();
-			p->psize = 4; p->vsize = below(6) ? 256 : below(300);
+			p->psize = 4; p->vsize = script || below(6) ? 256 : below(300);
 			id = 12001; memcpy(p->data, &id, 4);
-			for (int k = 0; k < 256; k++) p->data[4 + k] = (char)(below(4) ? ' ' + below(95) : rnd());
+			if (script)
+			{
+				const char *scripts[] = {
+					"@init\ng=0.5;\n@sample\nspl0=spl0*g;\nspl1=spl1*g;\n",
+					"@init\nx=0;\n@sample\nx=spl0;\nspl0=spl1;\nspl1=x;\n",
+					"@init\nn=0;\n@sample\nn+=1;\nspl0=spl0*sin(n);\n",
+				};
+				const char *t = scripts[below(3)];
+				memcpy(p->data + 4, t, strlen(t));
+			}
+			else
+				for (int k = 0; k < 256; k++) p->data[4 + k] = (char)(below(4) ? ' ' + below(95) : rnd());
 			command(EFFECT_CMD_SET_PARAM, (uint32_t)g_buf.size(), g_buf.data(), NULL, NULL);
 		}
 	}
@@ -234,12 +251,12 @@ static void payload()
 	}
 	if (below(4))
 	{
-		const int32_t commits[] = { 10004, 10006, 10009, 10010, 10011, 9997 };
+		const int32_t commits[] = { 10004, 10006, 10009, 10010, 10011, 9997, 10012, 10013, 10014 };
 		int16_t one = 1;
 		g_buf.assign(sizeof(effect_param_t) + 8, 0);
 		effect_param_t *p = (effect_param_t *)g_buf.data();
 		p->psize = 4; p->vsize = 2;
-		memcpy(p->data, &commits[below(6)], 4); memcpy(p->data + 4, &one, 2);
+		memcpy(p->data, &commits[below(sizeof commits / sizeof commits[0])], 4); memcpy(p->data + 4, &one, 2);
 		command(EFFECT_CMD_SET_PARAM, (uint32_t)g_buf.size(), g_buf.data(), NULL, NULL);
 	}
 }

@@ -14,7 +14,8 @@
 // from rootless: cards that could not be switched off, a Liveprog script that
 // could never be enabled, settings lost on SET_CONFIG, a leaked engine, the
 // linear phase switch, the processing order reset, true-stereo impulse
-// responses, and the rate impulse responses are resampled to.
+// responses, the rate impulse responses are resampled to, and Liveprog
+// cards 2 to 4, which root mode did not run at all before engine v10.
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -430,7 +431,7 @@ int main()
 	// ---- 12: text payloads in slices of any length (12003, engine v9) ------
 	printf("\n[12] text payloads: one call per 16 KB (12003) against 256-byte slices (12001)\n");
 	{
-		check("the descriptor says engine v9", strstr(rv4a_descriptor.name, "engine v9") != nullptr,
+		check("the descriptor says engine v10", strstr(rv4a_descriptor.name, "engine v10") != nullptr,
 			  rv4a_descriptor.name);
 
 		// 12003 as the app sends it: the same geometry as 12001, then slices
@@ -557,6 +558,176 @@ int main()
 			setParamRaw(12003, s.data(), 300);
 			check("12003 without a buffer is ignored", C()->stringBuf == nullptr && !C()->haveLiveprog, "");
 		}
+		EffectRelease(h);
+	}
+
+	// ---- 13: Liveprog cards 2 to 4 (engine v10) -----------------------------
+	// What JamesDspRemoteEngine.setLiveprogSlotInternal sends for card n+1:
+	// the text on 12003, commit 10011+n, hash 25004+n, switch 1213+n; it reads
+	// the hash back on 30004+n and, when that differs, the parser's result on
+	// 30010+n.
+	printf("\n[13] Liveprog cards 2 to 4: commits, hashes, switches and results\n");
+	{
+		auto send = [&](int slot, const char *script, int32_t hash, bool on)
+		{
+			const std::string t = script;
+			int32_t info[2] = { (int32_t)((t.size() + 255) / 256), 256 };
+			setParamRaw(8888, info, 8);
+			for (size_t off = 0; off < t.size(); off += 16384)
+				setParamRaw(12003, t.data() + off, (uint32_t)(t.size() - off < 16384 ? t.size() - off : 16384));
+			setShort(slot == 0 ? 10010 : 10011 + slot, 1);
+			setInt(slot == 0 ? 25002 : 25004 + slot, hash);
+			setShort(1213 + slot, on ? 1 : 0);
+		};
+		auto hashOf = [&](int slot) { return getInt(slot == 0 ? 30002 : 30004 + slot); };
+		auto enabled = [&](int slot) { return slot == 0 ? C()->dsp.liveprogEnabled : C()->dsp.liveprogExtraEnabled[slot - 1]; };
+		auto prog = [&](int slot) -> LiveProg & { return slot == 0 ? C()->dsp.eel : C()->dsp.eelExtra[slot - 1]; };
+		const char *half = "desc: half\n@init\ng=0.5;\n@sample\nspl0=spl0*g;\nspl1=spl1*g;\n";
+
+		create(); config(48000); cmd(EFFECT_CMD_ENABLE, 0, 0);
+		bool rcFresh = true;
+		for (int s2 = 0; s2 < 4; s2++) rcFresh &= getInt(30010 + s2) == 1;
+		check("30010-30013 answer before any script, and say no error", rcFresh, "");
+		for (int slot = 1; slot <= 3; slot++) setShort(1213 + slot, 1);
+		snprintf(d, sizeof d, "enabled %d %d %d", enabled(1), enabled(2), enabled(3));
+		check("1214-1216 refused while their card has no script", !enabled(1) && !enabled(2) && !enabled(3), d);
+
+		// Each card gets its own script; none of them touches another.
+		send(0, half, 500, true);
+		const void *slot0Handle = C()->dsp.eel.codehandleProcess;
+		bool each = true; char first[120] = "";
+		for (int slot = 1; slot <= 3; slot++)
+		{
+			char script[160];
+			snprintf(script, sizeof script, "desc: card %d\n@init\ng=0.%d;\n@sample\nspl0=spl0*g;\nspl1=spl1*g;\n", slot + 1, slot + 1);
+			send(slot, script, 600 + slot, true);
+			const bool ok = hashOf(slot) == 600 + slot && enabled(slot) == 1 &&
+							prog(slot).compileSucessfully == 1 && getInt(30010 + slot) == 1 &&
+							C()->haveLiveprogSlot[slot - 1];
+			if (!ok && each)
+				snprintf(first, sizeof first, "card %d: hash %d enabled %d compiled %d rc %d", slot + 1,
+						 hashOf(slot), enabled(slot), prog(slot).compileSucessfully, getInt(30010 + slot));
+			each &= ok;
+		}
+		check("each card's script compiles, its hash reads back, its switch takes", each, first);
+		bool apart = C()->dsp.eel.codehandleProcess == slot0Handle && hashOf(0) == 500 && enabled(0) == 1;
+		for (int a = 1; a <= 3; a++)
+			for (int b = a + 1; b <= 3; b++)
+				apart &= prog(a).vm != prog(b).vm && prog(a).codehandleProcess != prog(b).codehandleProcess;
+		check("cards 2 to 4 leave the first card and each other alone", apart, "");
+		{
+			// The value each card's own script set, read from its own machine.
+			bool own = true;
+			for (int slot = 1; slot <= 3; slot++)
+			{
+				float *g = NSEEL_VM_regvar(prog(slot).vm, "g");
+				own &= g && fabsf(*g - (slot + 1) / 10.0f) < 1e-6f;
+			}
+			check("each card runs its own script", own, "");
+		}
+		setShort(1215, 0);
+		check("1215 switches card 3 off again, and only card 3",
+			  enabled(2) == 0 && enabled(1) == 1 && enabled(3) == 1, "");
+
+		// Refused scripts: hash 0, the parser's code on 30010+n, switch refused.
+		struct { const char *what, *script; int rc; } bad[] = {
+			{ "no @init",              "@sample\nspl0=spl0;\n", 0 },
+			{ "syntax error in @init", "@init\ng=(;\n@sample\nspl0=spl0;\n", -1 },
+			{ "no @sample",            "@init\ng=1;\n", -2 },
+			{ "syntax error in @sample", "@init\ng=1;\n@sample\nspl0=spl0*(;\n", -3 },
+		};
+		for (auto &b : bad)
+		{
+			EffectRelease(h); create(); config(48000);
+			send(2, b.script, 777, true);
+			snprintf(d, sizeof d, "hash %d rc %d enabled %d (wanted rc %d)", hashOf(2), getInt(30012), enabled(2), b.rc);
+			char what[80]; snprintf(what, sizeof what, "card 3, %s: refused, says why", b.what);
+			check(what, hashOf(2) == 0 && getInt(30012) == b.rc && !enabled(2) && !C()->haveLiveprogSlot[1], d);
+		}
+		// A refused script after a good one: the card stops and its hash goes.
+		send(2, half, 801, true);
+		const bool goodFirst = enabled(2) == 1 && hashOf(2) == 801 && getInt(30012) == 1;
+		send(2, "@init\ng=1;\n@sample\nspl0=spl0*(;\n", 802, true);
+		snprintf(d, sizeof d, "good first %d, then hash %d rc %d compiled %d", (int)goodFirst, hashOf(2),
+				 getInt(30012), prog(2).compileSucessfully);
+		check("a refused script after a good one is not hashed", goodFirst && hashOf(2) == 0 &&
+			  getInt(30012) == -3 && prog(2).compileSucessfully == 0, d);
+		check("and the other cards' results are untouched", getInt(30011) == 1 && getInt(30013) == 1, "");
+		// A header refused: no script arrived, which is not a parse error.
+		{
+			int32_t info[2] = { 0, 256 };
+			setParamRaw(8888, info, 8);
+			setShort(10014, 1);
+			setInt(25007, 900);
+			snprintf(d, sizeof d, "hash %d rc %d", hashOf(3), getInt(30013));
+			check("a commit with no script keeps no hash, says not received",
+				  hashOf(3) == 0 && getInt(30013) == RV4A_LIVEPROG_NOT_RECEIVED, d);
+		}
+		// The first card follows the same rule now.
+		send(0, "@init\ng=1;\n", 901, true);
+		snprintf(d, sizeof d, "hash %d rc %d", hashOf(0), getInt(30010));
+		check("the first card's refusal says why on 30010", hashOf(0) == 0 && getInt(30010) == -2, d);
+		// The hashes stay out of each other's way and out of the head set's.
+		setInt(25004, 55);
+		check("25004 is still the head set's hash", getInt(30004) != 55 && hashOf(1) != 55, "");
+		EffectRelease(h);
+	}
+
+	// ---- 14: audio through card 2 -------------------------------------------
+	// A -8 dB gain script, as the bundled gainControl.eel sets by default, on
+	// card 2 only: the output must drop by 8 dB, and come back when it is off.
+	printf("\n[14] audio: a -8 dB script on card 2 changes the output by -8 dB\n");
+	{
+		create(); config(48000); cmd(EFFECT_CMD_ENABLE, 0, 0);
+		const int frames = 1024;
+		std::vector<float> in(frames * 2), out(frames * 2);
+		double phase = 0;
+		auto run = [&](int blocks)
+		{
+			double ei = 0, eo = 0;
+			for (int k = 0; k < blocks; k++)
+			{
+				for (int i = 0; i < frames; i++)
+				{
+					const float v = 0.1f * (float)sin(phase);
+					phase += 2 * M_PI * 997.0 / 48000.0;
+					in[i * 2] = in[i * 2 + 1] = v;
+				}
+				audio_buffer_t ib, ob;
+				ib.frameCount = ob.frameCount = frames;
+				ib.f32 = in.data(); ob.f32 = out.data();
+				(*h)->process(h, &ib, &ob);
+				if (k < blocks / 2) continue;      // let anything settle
+				for (int i = 0; i < frames * 2; i++) { ei += (double)in[i] * in[i]; eo += (double)out[i] * out[i]; }
+			}
+			return 10 * log10(eo / ei);
+		};
+		const double dry = run(40);
+		const char *gain = "desc: gain\n@init\ng=10^(-8/20);\n@sample\nspl0=spl0*g;\nspl1=spl1*g;\n";
+		const std::string t = gain;
+		int32_t info[2] = { (int32_t)((t.size() + 255) / 256), 256 };
+		setParamRaw(8888, info, 8);
+		setParamRaw(12003, t.data(), (uint32_t)t.size());
+		setShort(10012, 1); setInt(25005, 1); setShort(1214, 1);
+		const double wet = run(40);
+		setShort(1214, 0);
+		const double after = run(40);
+		snprintf(d, sizeof d, "dry %.2f dB, card 2 on %.2f dB, off again %.2f dB", dry, wet, after);
+		check("card 2 takes the level down by 8 dB", fabs((wet - dry) + 8.0) < 0.1, d);
+		check("and switching it off brings it back", fabs(after - dry) < 0.1, "");
+		// Cards 3 and 4 as well, each on its own.
+		bool others = true; char od[120] = "";
+		for (int slot = 2; slot <= 3; slot++)
+		{
+			setParamRaw(8888, info, 8);
+			setParamRaw(12003, t.data(), (uint32_t)t.size());
+			setShort(10011 + slot, 1); setInt(25004 + slot, 1); setShort(1213 + slot, 1);
+			const double w = run(40);
+			setShort(1213 + slot, 0);
+			if (fabs((w - dry) + 8.0) >= 0.1 && others) snprintf(od, sizeof od, "card %d: %.2f dB", slot + 1, w - dry);
+			others &= fabs((w - dry) + 8.0) < 0.1;
+		}
+		check("cards 3 and 4 do the same", others, od);
 		EffectRelease(h);
 	}
 

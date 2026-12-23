@@ -83,3 +83,30 @@ internal class EffectSlot<T : Any>(private val release: (T) -> Unit) {
         true
     }
 }
+
+/**
+ * Decides which Liveprog parse results the root engine passes on, for the
+ * whole process.
+ *
+ * Root mode has one effect per audio session, and a script the module
+ * refuses keeps no hash, so every sync of every session sends it again and is
+ * refused again. Each refusal of the same script on the same card is said
+ * once; a different script on that card, or the same one after it compiled,
+ * is new again.
+ */
+internal class LiveprogResultFilter {
+    private val refused = HashMap<Int, Int>()
+
+    /** Whether a refusal of the script with [crc] on [slot] should be shown. */
+    @Synchronized
+    fun shouldReportRefusal(slot: Int, crc: Int): Boolean = refused.put(slot, crc) != crc
+
+    /** The script on [slot] compiled; whether that is news after a refusal. */
+    @Synchronized
+    fun compiled(slot: Int): Boolean = refused.remove(slot) != null
+
+    companion object {
+        /** The parser's own codes for a refused script, as JamesDspWrapper.eelErrorCodeToString names them. */
+        fun isParseError(rc: Int): Boolean = rc in -3..0
+    }
+}

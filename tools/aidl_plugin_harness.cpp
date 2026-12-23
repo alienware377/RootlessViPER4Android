@@ -352,6 +352,9 @@ static bool applySettings(Side& s) {
     ok &= s.bigCharBuffer(10009, kVdc) & s.setInt(25001, 1234) & s.setShort(1212, 1);
     const char* script = "desc: half gain\n@init\ng=0.5;\n@sample\nspl0=spl0*g;\nspl1=spl1*g;\n";
     ok &= s.bigCharBuffer(10010, script) & s.setInt(25002, 999) & s.setShort(1213, 1);
+    // engine v10: a second Liveprog card, which swaps the channels after the first
+    const char* swap = "desc: swap\n@init\nx=0;\n@sample\nx=spl0;\nspl0=spl1;\nspl1=x;\n";
+    ok &= s.bigCharBuffer(10012, swap) & s.setInt(25005, 1001) & s.setShort(1214, 1);
     std::vector<float> ir(3000 * 2, 0.0f);
     uint32_t seed = 7;
     for (size_t i = 0; i < ir.size(); i++) {
@@ -433,8 +436,8 @@ int main(int argc, char** argv) {
     check("type and implementation uuids", desc.common.id.type == kType && desc.common.id.uuid == kImpl,
           desc.common.id.toString());
     snprintf(d, sizeof d, "'%s' by %s", desc.common.name.c_str(), desc.common.implementor.c_str());
-    check("name says RootfulViPER4Android engine v9 AIDL and never v3",
-          desc.common.name.find("RootfulViPER4Android engine v9 AIDL") != std::string::npos &&
+    check("name says RootfulViPER4Android engine v10 AIDL and never v3",
+          desc.common.name.find("RootfulViPER4Android engine v10 AIDL") != std::string::npos &&
                   desc.common.name.find("v3") == std::string::npos,
           d);
     check("insert, first in the chain, no volume control",
@@ -550,6 +553,17 @@ int main(int argc, char** argv) {
         char dd[64];
         snprintf(dd, sizeof dd, "aidl %d legacy %d", a, l);
         check(d, a == wantHash[i] && a == l, dd);
+    }
+    {
+        // The second Liveprog card: its hash and its parser result come back
+        // through the plugin as they do from the legacy effect.
+        int32_t ha = -1, hl = -2, ra = -1, rl = -2;
+        aidl.get(30005, &ha);
+        legacy.get(30005, &hl);
+        aidl.get(30011, &ra);
+        legacy.get(30011, &rl);
+        snprintf(d, sizeof d, "hash aidl %d legacy %d, result aidl %d legacy %d", ha, hl, ra, rl);
+        check("Liveprog card 2: hash on 30005 and result on 30011", ha == 1001 && hl == ha && ra == 1 && rl == ra, d);
     }
     check("START", aidl.remote->command(CommandId::START).isOk());
     aidl.remote->getState(&state);

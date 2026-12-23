@@ -65,6 +65,29 @@ class EngineNameTest {
     }
 
     @Test
+    fun `only engine v10 and later runs Liveprog cards 2 to 4`() {
+        assertTrue(EngineName.takesLiveprogSlots("RootfulViPER4Android engine v10"))
+        assertTrue(EngineName.takesLiveprogSlots("RootfulViPER4Android engine v10 AIDL"))
+        assertTrue(EngineName.takesLiveprogSlots("RootfulViPER4Android engine v11"))
+        assertFalse(EngineName.takesLiveprogSlots("RootfulViPER4Android engine v9"))
+        assertFalse(EngineName.takesLiveprogSlots("RootfulViPER4Android engine v9 AIDL"))
+        assertFalse(EngineName.takesLiveprogSlots("RootfulViPER4Android engine v1"))
+        assertFalse(EngineName.takesLiveprogSlots("RootfulViPER4Android"))
+        assertFalse(EngineName.takesLiveprogSlots("JamesDSP v4.01"))
+        assertFalse(EngineName.takesLiveprogSlots(null))
+    }
+
+    @Test
+    fun `a module without Liveprog cards 2 to 4 is still usable`() {
+        // v8 and v9 modules keep working with this app; only those cards grey out.
+        assertEquals(PluginState.Available, EngineName.state("RootfulViPER4Android engine v9"))
+        assertEquals(PluginState.Available, EngineName.state("RootfulViPER4Android engine v9 AIDL"))
+        assertEquals(8, EngineName.REQUIRED_VERSION)
+        assertTrue(EngineName.LIVEPROG_SLOTS_VERSION > EngineName.REQUIRED_VERSION)
+        assertTrue(EngineName.LIVEPROG_SLOTS_VERSION <= EngineName.LATEST_VERSION)
+    }
+
+    @Test
     fun `a module without large text parts is still usable`() {
         assertEquals(PluginState.Available, EngineName.state("RootfulViPER4Android engine v${EngineName.LARGE_TEXT_SLICES_VERSION - 1}"))
         assertTrue(EngineName.LARGE_TEXT_SLICES_VERSION > EngineName.REQUIRED_VERSION)
