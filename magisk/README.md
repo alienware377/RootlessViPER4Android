@@ -143,6 +143,11 @@ overlays the config itself.
 **If you run more than one audio mod, install AML.** Without it, whichever mod
 was installed last wins and the others fall silent.
 
+**Switching from another audio mod** (another ViPER4Android or JamesDSP
+module, for example): disable or remove it and reboot before installing this
+one. Its copy of the effects list stays mounted until that reboot, and the
+installer refuses to build on it.
+
 ## Status
 
 The library loads, initialises the engine, processes audio and applies the

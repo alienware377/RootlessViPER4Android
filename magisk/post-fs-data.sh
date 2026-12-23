@@ -253,15 +253,17 @@ stop_mounting() {
       fi
     done < "$MODDIR/.source_config"
     if [ -n "$stale" ]; then
-      echo "the system has probably been updated; our overlay is stale"
+      echo "the list is not the one our copy was made from: the system has probably been updated,"
+      echo "  or the list read at install was another audio mod's copy, mounted at the time"
       find_configs | while read -r f; do
-        mv "$f" "$f.rejected" 2>/dev/null && echo "rejected $f (stale after a system update)"
+        mv "$f" "$f.rejected" 2>/dev/null && echo "rejected $f (made from a list no longer in place)"
       done
       # Our copy in place already says the manager mounted first, whatever
       # it is.
       [ -n "$mounted" ] && MOUNTED_FIRST=1
       stop_mounting
-      echo "reinstall the module to pick up the new configuration"
+      echo "reinstall the module to pick up the list now in place; if another audio mod was"
+      echo "  installed when this one was, disable or remove it and reboot before reinstalling"
     elif [ -z "$mounted" ] && [ -n "$now_build" ] && [ "$then_build" != "$now_build" ]; then
       # Every config was the phone's own and unchanged, so this build is
       # known to match our copies.

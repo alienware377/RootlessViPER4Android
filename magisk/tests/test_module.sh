@@ -28,7 +28,7 @@ trap '[ -n "${KEEP:-}" ] || rm -rf "$T"' EXIT
 if [ -n "${BUSYBOX:-}" ]; then
   mkdir -p "$T/bin"
   for a in sh awk sed grep cmp head tail cut tr sort wc cat cp mv rm mkdir ln date \
-           readlink basename dirname touch printf find ls; do
+           readlink basename dirname touch printf find ls stat; do
     ln -s "$BUSYBOX" "$T/bin/$a"
   done
   PATH="$T/bin:$PATH"
@@ -539,12 +539,95 @@ installs "with AML" aml "$R" "$T/samsung.props"
 grep -q "Effects list in use: /vendor/etc/audio_effects_sec.xml" "$LOGF"; ok "  the log still says which list the loader reads" $?
 rm -rf "$R/data/adb/modules"
 mkdir -p "$R/data/adb/modules/dolby/system/vendor/etc"; cp "$R/vendor/etc/audio_effects_sec.xml" "$R/data/adb/modules/dolby/system/vendor/etc/"
-installs "another module ships the same list" other "$R" "$T/samsung.props"
+refused "an enabled module whose copy is the list in place" other "$R" "$T/samsung.props" "is still dolby's copy"
+sed -i 's|bassboost"|bassboost_dolby"|' "$R/data/adb/modules/dolby/system/vendor/etc/audio_effects_sec.xml"
+installs "another module ships its own copy of the list" other1 "$R" "$T/samsung.props"
 grep -q "Also replaced by: dolby" "$LOGF"; ok "  it is named" $?
+cp "$R/vendor/etc/audio_effects_sec.xml" "$R/data/adb/modules/dolby/system/vendor/etc/"
 touch "$R/data/adb/modules/dolby/disable"
-install_case other2 "$R" "$T/samsung.props"
-grep -q "Also replaced by" "$LOGF"; [ $? != 0 ]; ok "  a disabled one is not" $?
+installs "a disabled one, and nothing says since when: installs" other2 "$R" "$T/samsung.props"
+grep -q "Also replaced by" "$LOGF"; [ $? != 0 ]; ok "  it is not named as a second copy" $?
+grep -q "the same as the copy in dolby, which is" "$LOGF" && grep -q "reboot and install" "$LOGF"
+ok "  but there is a warning to reboot first if it was switched off since" $?
 rm -rf "$R/data/adb/modules"
+
+# Another audio mod's copy still mounted over the list. Its files stay in
+# place until the reboot after it is disabled, so a copy made from it carries
+# that mod's entries, and on the next boot the real list differs and the boot
+# check stops our mount.
+MI_BASE='1 0 253:5 / / ro,relatime shared:1 - ext4 /dev/block/dm-5 ro,seclabel
+22 1 253:6 / /vendor ro,relatime shared:2 - ext4 /dev/block/dm-6 ro,seclabel
+40 1 253:40 / /data rw,nosuid,nodev,noatime shared:20 - f2fs /dev/block/dm-40 rw,seclabel'
+bind_line() {  # bind_line <module>: Magisk binding that module's _sec list over the real one
+  echo "90 22 253:40 /adb/modules/$1/system/vendor/etc/audio_effects_sec.xml /vendor/etc/audio_effects_sec.xml ro,relatime shared:2 - f2fs /dev/block/dm-40 rw,seclabel"
+}
+overlay_line() {  # overlay_line <module>: an overlay on /vendor with that module as a layer
+  echo "95 1 0:60 / /vendor ro,relatime shared:3 - overlay KSU ro,seclabel,lowerdir=/data/adb/modules/$1/system/vendor:/vendor"
+}
+mounts() {  # mounts <root> [lines]: init's mount table
+  r="$1"; shift; mkdir -p "$r/proc/1"
+  printf '%s\n' "$MI_BASE" "$@" > "$r/proc/1/mountinfo"
+}
+booted() { mkdir -p "$1/proc"; printf 'cpu  10 0 20 300\nbtime %s\nprocesses 900\n' "$2" > "$1/proc/stat"; }
+NOW="$(date +%s)"
+V4="data/adb/modules/v4are/system/vendor/etc/audio_effects_sec.xml"
+v4a() {  # v4a <root> [stock]: a Samsung phone with another mod in v4are, its list in place
+  samsung "$1"; mkdir -p "$(dirname "$1/$V4")"
+  if [ "${2:-}" = stock ]; then
+    cp "$1/vendor/etc/audio_effects_sec.xml" "$1/$V4"
+  else
+    sed 's|^    </effects>|        <effect name="v4a" library="v4a_fx" uuid="90380da3-8536-4744-a6a3-5731970e640f"/>\n    </effects>|' \
+      "$1/vendor/etc/audio_effects_sec.xml" > "$1/$V4"
+    cp "$1/$V4" "$1/vendor/etc/audio_effects_sec.xml"
+  fi
+}
+R="$T/v4a"; v4a "$R"; mounts "$R" "$(bind_line v4are)"
+refused "another mod's list bound over the real one (Magisk)" v4a1 "$R" "$T/samsung.props" "is still v4are's copy"
+[ ! -d "$MP/system" ]; ok "  refused before anything is staged, the engine included" $?
+grep -q "Disable or remove v4are, reboot, then" "$LOGF" && grep -q "install AML first" "$LOGF"; ok "  says what to do" $?
+touch "$R/data/adb/modules/v4are/disable"; booted "$R" $((NOW + 1000))
+refused "  still refused once it is disabled, while it stays mounted" v4a2 "$R" "$T/samsung.props" "is still v4are's copy"
+rm -f "$R/data/adb/modules/v4are/disable"; touch "$R/data/adb/modules/v4are/remove"
+refused "  and once it is marked for removal" v4a3 "$R" "$T/samsung.props" "is still v4are's copy"
+mounts "$R" "$(bind_line rv4a_engine)" "$(bind_line v4are)"
+refused "  with our earlier copy under it, the one on top counts" v4a4 "$R" "$T/samsung.props" "is still v4are's copy"
+mounts "$R" "$(bind_line v4are)" "$(bind_line rv4a_engine)"
+write "$R/vendor/etc/audio_effects_sec.xml" "$SEC_XML"
+installs "our earlier copy on top of another mod's: installs" v4a5 "$R" "$T/samsung.props"
+mounts "$R" "$(bind_line rv4a_engine_old)"
+refused "a module whose name only starts like ours is not us" v4a6 "$R" "$T/samsung.props" "is still rv4a_engine_old's copy"
+mounts "$R" "91 22 0:70 /audio_effects_sec.xml /vendor/etc/audio_effects_sec.xml ro,relatime shared:2 - tmpfs magisk rw,seclabel"
+installs "a mount of the real file (not from a module) is not another mod's" v4a7 "$R" "$T/samsung.props"
+v4a "$R"; mkdir -p "$R/data/adb/modules/aml"; mounts "$R" "$(bind_line v4are)"
+installs "with AML, another mod's list in place is left to AML" v4a8 "$R" "$T/samsung.props"
+[ -f "$MP/aml.sh" ] && [ -z "$(staged)" ]; ok "  aml.sh written, no config of our own" $?
+
+# An overlay does not say which layer a file comes from, so a module whose
+# copy is the file in place is the owner while it is enabled, or while the
+# mount table still lists it as a layer.
+R="$T/v4o"; v4a "$R"; mounts "$R"
+refused "an enabled module whose copy is in place, no mount shown" v4o1 "$R" "$T/samsung.props" "is still v4are's copy"
+touch "$R/data/adb/modules/v4are/disable"; mounts "$R" "$(overlay_line v4are)"
+refused "a disabled one that is still a layer of an overlay" v4o2 "$R" "$T/samsung.props" "is still v4are's copy"
+v4a "$R" stock; touch "$R/data/adb/modules/v4are/disable"; mounts "$R" "$(overlay_line dolby)"
+installs "a disabled one the overlay does not list: installs" v4o3 "$R" "$T/samsung.props"
+grep -q "not since when" "$LOGF"; [ $? != 0 ]; ok "  with no warning" $?
+mounts "$R" "$(overlay_line v4are_extra)"
+installs "  also beside a layer whose name only starts the same" v4o4 "$R" "$T/samsung.props"
+# Nothing in the mount table names a module: the switch-off flag is
+# compared with the boot time.
+mounts "$R"; booted "$R" $((NOW + 1000))
+installs "disabled before this boot, nothing mounted from modules: installs" v4o5 "$R" "$T/samsung.props"
+grep -q "not since when" "$LOGF"; [ $? != 0 ]; ok "  with no warning" $?
+v4a "$R"; touch "$R/data/adb/modules/v4are/disable"; mounts "$R"; booted "$R" $((NOW - 1000))
+refused "disabled since this boot, nothing mounted from modules" v4o6 "$R" "$T/samsung.props" "is still v4are's copy"
+rm -f "$R/proc/stat" "$R/proc/1/mountinfo"
+installs "disabled, since when cannot be told: installs" v4o7 "$R" "$T/samsung.props"
+grep -q "the same as the copy in v4are" "$LOGF"; ok "  with a warning" $?
+v4a "$R" stock; sed -i 's|bassboost"|bassboost_v4a"|' "$R/$V4"; mounts "$R"
+installs "an enabled module with a different copy: installs" v4o8 "$R" "$T/samsung.props"
+grep -q "Also replaced by: v4are" "$LOGF"; ok "  and it is named as a second copy" $?
+rm -rf "$R/data/adb"
 
 samsung "$R"; install_case fresh "$R" "$T/samsung.props"; FRESH="$MP"
 # 4.4.0 put its lines straight after the opening tags, in the file the
@@ -674,7 +757,21 @@ ok "a new build with the real list unchanged: recorded, nothing stopped" $?
 fresh; sed -i 's|</effects>|        <effect name="new" library="bundle" uuid="11111111-2222-3333-4444-555555555555"/>\n    </effects>|' "$R/vendor/etc/audio_effects_sec.xml"; pfd
 [ -f "$C.rejected" ] && [ ! -f "$C" ] && [ -f "$B/skip_mount" ] && grep -q "SOURCE CONFIG CHANGED" "$B/boot.log"
 ok "a system update changed the list: our copy set aside, mounting stopped" $?
+grep -q "another audio mod's copy" "$B/boot.log" && grep -q "disable or remove it and reboot before reinstalling" "$B/boot.log"
+ok "  the log names another mod's copy as a cause too, and what to do" $?
 rm -f "$B/.boot_incomplete"; pfd; [ ! -f "$C" ]; ok "  and it stays aside on the next boot" $?
+# Switching from another audio mod: refused while its copy is mounted, even
+# though it is disabled. After the reboot the real list is back, the install
+# goes through, and the boot after keeps our copy.
+R="$T/switch"; v4a "$R"; touch "$R/data/adb/modules/v4are/disable"; mounts "$R" "$(bind_line v4are)"
+refused "switching mods: disabled, not rebooted yet" switch1 "$R" "$T/samsung.props" "is still v4are's copy"
+write "$R/vendor/etc/audio_effects_sec.xml" "$SEC_XML"; mounts "$R"; booted "$R" $((NOW + 1000))
+install_case switch2 "$R" "$T/samsung.props"; ok "  after the reboot it installs" $?
+B="$MP"; C="$B/system/vendor/etc/audio_effects_sec.xml"
+expect "  the copy is made from the real list" "$(grep -c 'name="v4a"' "$C")" 0
+pfd
+grep -q "source unchanged: /vendor/etc/audio_effects_sec.xml" "$B/boot.log" && [ -f "$C" ] && [ ! -f "$B/skip_mount" ]
+ok "  and the next boot keeps our copy" $?
 fresh; rm "$R/vendor/etc/audio_effects_sec.xml"; pfd
 [ -f "$C.rejected" ] && grep -q "SOURCE CONFIG GONE" "$B/boot.log"; ok "the list is gone: our copy set aside" $?
 R="$T/asus"; install_case boot2 "$R" "$T/plain.props" >/dev/null; B="$MP"
