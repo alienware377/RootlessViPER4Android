@@ -528,21 +528,26 @@ rv4a_foreign_mount() {
 # one "<mount point> <root> <type> <source>" per line. A root manager or
 # another module mounting over a config, or over its folder, changes what is
 # read there. The root of an overlay does not name the module behind it, so
-# the modules in its options (lowerdir= and the like) follow in brackets.
+# the modules in its options (lowerdir= and the like) follow in brackets, or
+# its lowerdir when no module is named there. A mount of this module's own
+# files is marked as such: an update reads the configs through the older
+# copy of it, which is not mounted yet when post-fs-data looks.
 rv4a_mounts_over() {
   mi="$RV4A_PROC/self/mountinfo"; [ -r "$mi" ] || mi="$RV4A_PROC/1/mountinfo"
-  awk -v p="$1" '
+  awk -v p="$1" -v me="$RV4A_MODID" '
     $5 == p || ($5 != "/" && index(p, $5 "/") == 1) {
       for (k = 7; k <= NF && $k != "-"; k++) ;
       line = $5 " " $4 " " $(k + 1) " " $(k + 2)
+      if (index($4 "/", "/" me "/")) line = line " (this module)"
       if ($(k + 1) == "overlay") {
         ids = ""; s = $(k + 3)
-        while (match(s, /\/data\/adb\/modules\/[^\/:,]+/)) {
-          id = substr(s, RSTART + 18, RLENGTH - 18)
+        while (match(s, /\/data\/adb\/(modules|metamodule\/mnt)\/[^\/:,]+/)) {
+          id = substr(s, RSTART, RLENGTH); sub(/.*\//, "", id)
           if (!index(" " ids " ", " " id " ")) ids = ids (ids == "" ? "" : " ") id
           s = substr(s, RSTART + RLENGTH)
         }
         if (ids != "") line = line " (modules: " ids ")"
+        else if (match($(k + 3), /lowerdir=[^,]*/)) line = line " (" substr($(k + 3), RSTART, RLENGTH > 209 ? 209 : RLENGTH) ")"
       }
       print line
     }' "$mi" 2>/dev/null
@@ -815,18 +820,28 @@ rv4a_config_drift() {  # rv4a_config_drift <moddir> <index> <config>
     elif cmp -s "$swas" "$snow"; then
       echo "the lines match what was installed; only the checksum differs (the checksum tool or our copy changed)"
     else
-      # Line by line, as diff is not on every phone. A CR is shown as <CR>.
+      # Line by line, as diff is not on every phone. A CR is shown as <CR>
+      # and a tab as <TAB>, in brackets so that trailing spaces show. A long
+      # line is shown from a little before its first differing character.
       awk -v a="$swas" -v b="$snow" '
-        function show(s) { gsub(/\r/, "<CR>", s); return substr(s, 1, 300) }
+        function show(s, from,  t) {
+          t = substr(s, from); gsub(/\r/, "<CR>", t); gsub(/\t/, "<TAB>", t)
+          t = length(t) > 300 ? "[" substr(t, 1, 300) "]..." : "[" t "]"
+          return (from > 1 ? "(from column " from ") " : "") t
+        }
         BEGIN {
           while (1) {
             n++
             ra = (getline la < a) > 0; rb = (getline lb < b) > 0
             if (!ra && !rb) break
             if (ra && rb && la == lb) continue
+            c = 1
+            if (ra && rb) while (substr(la, c, 1) == substr(lb, c, 1)) c++
+            from = c > 60 ? c - 40 : 1
             print "first difference at line " n ":"
-            print "  at install: " (ra ? show(la) : "(end of file)")
-            print "  seen now:   " (rb ? show(lb) : "(end of file)")
+            print "  at install: " (ra ? show(la, from) : "(end of file)")
+            print "  seen now:   " (rb ? show(lb, from) : "(end of file)")
+            if (ra && rb) print "  first differing character: column " c ", in lines of " length(la) " and " length(lb) " characters"
             break
           }
         }'

@@ -498,7 +498,35 @@ printf '%s\n' "9 8 0:4 / /vendor ro - overlay KSU ro,lowerdir=/data/adb/modules/
   "11 8 0:6 /adb/modules/other/system/vendor/etc/audio /vendor/etc/audio ro - ext4 /dev/x rw" > "$MI/self/mountinfo"
 expect "mounts over a config: an overlay names its modules, once each" \
   "$(RV4A_PROC=$MI run 'rv4a_mounts_over /vendor/etc/audio/x.xml' | tr '\n' ';')" \
-  "/vendor / overlay KSU (modules: dolby_mod rv4a_engine_aidl);/vendor/etc / overlay overlay;/vendor/etc/audio /adb/modules/other/system/vendor/etc/audio ext4 /dev/x;"
+  "/vendor / overlay KSU (modules: dolby_mod rv4a_engine_aidl);/vendor/etc / overlay overlay (lowerdir=/vendor/etc);/vendor/etc/audio /adb/modules/other/system/vendor/etc/audio ext4 /dev/x;"
+# A metamodule keeps module files in its own image, and on an update the
+# configs are read through the older copy of this module, still mounted.
+printf '%s\n' "9 8 0:4 / /vendor ro - overlay KSU ro,lowerdir=/data/adb/metamodule/mnt/dolby_mod/system/vendor:/vendor" \
+  "10 8 0:5 / /vendor/etc ro - overlay KSU ro,lowerdir=/mnt/img/a/system/vendor/etc:/vendor/etc,upperdir=/u" \
+  "11 8 0:6 /adb/modules/rv4a_engine_aidl/configs/vendor/etc/audio/x.xml /vendor/etc/audio/x.xml ro - ext4 /dev/x rw" > "$MI/self/mountinfo"
+expect "  a metamodule's image names its modules, a bare overlay its lowerdir, our own mount is marked" \
+  "$(RV4A_PROC=$MI run 'rv4a_mounts_over /vendor/etc/audio/x.xml' | tr '\n' ';')" \
+  "/vendor / overlay KSU (modules: dolby_mod);/vendor/etc / overlay KSU (lowerdir=/mnt/img/a/system/vendor/etc:/vendor/etc);/vendor/etc/audio/x.xml /adb/modules/rv4a_engine_aidl/configs/vendor/etc/audio/x.xml ext4 /dev/x (this module);"
+# How a line that differs is shown: far to the right, by trailing spaces only,
+# by a tab.
+DR="$T/drift"; DM="$T/drift-mod"
+drift() {  # drift <line at install> <line seen now>
+  rm -rf "$DR" "$DM"; mkdir -p "$DR/vendor/etc" "$DM/configs/vendor/etc"
+  printf '<a/>\n%s\n' "$1" > "$DM/configs/vendor/etc/x.xml"; printf '<a/>\n%s\n' "$2" > "$DR/vendor/etc/x.xml"
+  RV4A_ROOT=$DR RV4A_PROC=$DR/proc run "rv4a_config_drift '$DM' 1 /vendor/etc/x.xml"
+}
+z="$(printf '%0320d' 0)"; out="$(drift "<!-- $z a -->" "<!-- $z b -->")"
+echo "$out" | grep -q "^    at install: (from column 287) \[0\{39\} a -->\]$" &&
+  echo "$out" | grep -q "^    seen now:   (from column 287) \[0\{39\} b -->\]$" &&
+  echo "$out" | grep -q "^    first differing character: column 327, in lines of 331 and 331 characters$"
+ok "a line that differs past column 300: shown from a little before the difference, with its column" $?
+out="$(drift '<b attr="1"/>' '<b attr="1"/> ')"
+echo "$out" | grep -q '^    at install: \[<b attr="1"/>\]$' && echo "$out" | grep -q '^    seen now:   \[<b attr="1"/> \]$' &&
+  echo "$out" | grep -q "column 14, in lines of 13 and 14 characters$"
+ok "  a trailing space shows" $?
+out="$(drift "$(printf '\t<b/>')" '    <b/>')"
+echo "$out" | grep -q '^    at install: \[<TAB><b/>\]$' && echo "$out" | grep -q '^    seen now:   \[    <b/>\]$'
+ok "  a tab shows as <TAB>" $?
 # What the boot check tells about a config that changed. A folder above one
 # is mounted over at install time, and at boot another module's copy is
 # mounted over the file itself.
@@ -532,7 +560,7 @@ ok "  nothing else in seen/: an older report and the work file are gone, the oth
 # Both differ: the second only by its line endings.
 cp "$T/keep.xml" "$R$SKU"; fresh; sed -i "s|bassboost\"|bassboost2\"|" "$R$SKU"; cp "$R$VC" "$T/keep2.xml"; sed -i 's/$/\r/' "$R$VC"; boot
 grep -q "^$VC differs as well$" "$B/boot.log" && [ -f "$B/seen/config_2.xml" ] &&
-  grep -q "^    seen now:   .*<CR>$" "$B/boot.log" && grep -q "^  a mount point now: no$" "$B/boot.log"
+  grep -q "^    seen now:   .*<CR>\]$" "$B/boot.log" && grep -q "^  a mount point now: no$" "$B/boot.log"
 ok "a second config that differs is reported too, a CR shown as such" $?
 grep -q "^mounted there at install: nothing$" "$B/seen/config_2.txt"; ok "  nothing mounted over it at install: said so" $?
 # The diagnostics show what was kept.
@@ -544,7 +572,7 @@ done
 ( cd "$T" && PATH="$T/diagbin:$PATH" $SH "$T/diag.sh" "$T/diag.txt" ) >/dev/null 2>&1
 grep -q "^--- seen at boot: config_1.txt$" "$T/diag.txt" && grep -q "^--- seen at boot: config_2.txt$" "$T/diag.txt" &&
   grep -q "^Stock configs that differed at boot: $SKU $VC $" "$T/diag.txt" &&
-  grep -q "^$n: .*bassboost2\"" "$T/diag.txt" && grep -q "^$n: .*bassboost\"" "$T/diag.txt" &&
+  grep -q "^$n: \[.*bassboost2\".*\]$" "$T/diag.txt" && grep -q "^$n: \[.*bassboost\".*\]$" "$T/diag.txt" &&
   grep -q "^lines .* of our copy in configs.rejected:$" "$T/diag.txt"
 ok "rv4a-aidl-diag.sh shows the reports and the lines around each difference" $?
 cp "$T/keep.xml" "$R$SKU"; cp "$T/keep2.xml" "$R$VC"

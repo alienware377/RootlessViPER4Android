@@ -225,7 +225,8 @@ if [ -d "$MOD" ]; then
   done
   # A stock config that no longer matched at boot: what the boot check saw,
   # and the lines around the first difference, as seen then and as our copy
-  # has them (both without our lines).
+  # has them (both without our lines). Each line is in brackets, so trailing
+  # spaces show, with <CR> for a CR and <TAB> for a tab.
   for t in "$MOD"/seen/config_*.txt; do
     [ -f "$t" ] || continue
     x="${t%.txt}.xml"
@@ -239,12 +240,12 @@ if [ -d "$MOD" ]; then
     fi
     a=$((n - 8)); [ $a -lt 1 ] && a=1; b=$((n + 8))
     say "lines $a-$b seen at boot:"
-    awk -v a=$a -v b=$b 'NR >= a && NR <= b { l = $0; gsub(/\r/, "<CR>", l); print NR ": " l }' "$x" >> "$BODY"
+    awk -v a=$a -v b=$b 'NR >= a && NR <= b { l = $0; gsub(/\r/, "<CR>", l); gsub(/\t/, "<TAB>", l); print NR ": [" l "]" }' "$x" >> "$BODY"
     for d in configs configs.rejected configs.disabled configs.off; do
       [ -n "$c" ] && [ -f "$MOD/$d$c" ] || continue
       say "lines $a-$b of our copy in $d:"
       awk '!index($0, "<library name=\"rv4a_aidl\"") && !index($0, "library=\"rv4a_aidl\"")' "$MOD/$d$c" |
-        awk -v a=$a -v b=$b 'NR >= a && NR <= b { l = $0; gsub(/\r/, "<CR>", l); print NR ": " l }' >> "$BODY"
+        awk -v a=$a -v b=$b 'NR >= a && NR <= b { l = $0; gsub(/\r/, "<CR>", l); gsub(/\t/, "<TAB>", l); print NR ": [" l "]" }' >> "$BODY"
       break
     done
   done
