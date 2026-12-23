@@ -303,12 +303,20 @@ flag_time() {
   echo "$t"
 }
 
+# A module as the manager lists it: the name from its module.prop, with the
+# folder name after it. Just the folder name when there is no name.
+module_label() {
+  ml_name="$(sed -n 's/^name=//p' "$RV4A_ROOT/data/adb/modules/$1/module.prop" 2>/dev/null | head -n 1 | tr -d '\r')"
+  if [ -n "$ml_name" ] && [ "$ml_name" != "$1" ]; then echo "$ml_name ($1)"; else echo "$1"; fi
+}
+
 # Refuses when a file in $CONFIGS is still another module's copy. The mount
 # table answers first. Where it does not (an overlay does not say which
 # layer a file comes from), a module whose copy is byte for byte the file in
-# place counts while it is enabled, or while it is still mounted although
-# switched off. Where even that cannot be told, the switch-off flag is
-# compared with the boot time, and failing that there is only a warning.
+# place counts while it is mounted this boot, or, when the mount table cannot
+# say, while it is enabled. Where even that cannot be told for one switched
+# off, the switch-off flag is compared with the boot time, and failing that
+# there is only a warning.
 check_live_owner() {
   for lo_cfg in $CONFIGS; do
     lo_owner="$(mounted_module "$lo_cfg")"
@@ -323,11 +331,11 @@ check_live_owner() {
           if [ -f "$lo_c" ] && cmp -s "$lo_c" "$RV4A_ROOT$lo_cfg"; then lo_same=1; break; fi
         done
         [ -n "$lo_same" ] || continue
-        if [ ! -f "$lo_d/disable" ] && [ ! -f "$lo_d/remove" ]; then lo_owner="$lo_id"; break; fi
         case "$(mounted_this_boot "$lo_id")" in
           yes) lo_owner="$lo_id"; break ;;
           no) continue ;;
         esac
+        if [ ! -f "$lo_d/disable" ] && [ ! -f "$lo_d/remove" ]; then lo_owner="$lo_id"; break; fi
         lo_bt="$(boot_time)"; lo_ft="$(flag_time "$lo_d")"
         if [ -n "$lo_bt" ] && [ -n "$lo_ft" ]; then
           if [ "$lo_ft" -gt "$lo_bt" ]; then lo_owner="$lo_id"; break; fi
@@ -337,18 +345,20 @@ check_live_owner() {
       done
     fi
     if [ -n "$lo_owner" ]; then
+      lo_name="$(module_label "$lo_owner")"
       say " "
-      say "! $lo_cfg is still $lo_owner's copy."
+      say "! $lo_cfg is still the copy from $lo_name."
       say "  It stays in place until a reboot, even once that module"
-      say "  is disabled. Disable or remove $lo_owner, reboot, then"
+      say "  is disabled. Disable or remove $lo_name, reboot, then"
       say "  install this again. To keep both mods, install AML first."
       return 1
     fi
     for lo_id in $lo_unsure; do
-      say "! $lo_cfg is the same as the copy in $lo_id, which is"
-      say "  switched off, but not since when. If that was after the"
-      say "  last reboot, its copy is still in place: reboot and install"
-      say "  this again, or the engine will not load."
+      say "! $lo_cfg is the same as the copy in $(module_label "$lo_id"),"
+      say "  which is switched off. When that happened cannot be read."
+      say "  If it was after the last reboot, its copy is still in"
+      say "  place: reboot and install this again, or the engine will"
+      say "  not load."
     done
   done
   return 0
