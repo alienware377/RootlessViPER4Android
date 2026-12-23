@@ -180,16 +180,14 @@ rv4a_factory_candidates() {
   done
 }
 
-# Is the factory's pid known for sure: from dumpsys, or because exactly one
-# process in the /proc search has effect libraries loaded? A lone process
-# without any is no proof: a factory that links its interface code
-# statically is never in the search, and a helper can be the only one there.
-# A guess is not kept for later boots, where it could keep naming the wrong
-# process.
+# Is the factory's pid known for sure? Only dumpsys can say. The /proc search
+# is no proof, not even when a single process there has effect libraries
+# loaded: a factory that links its interface code statically is never in the
+# search, and a helper can be the only one there. A guess is not kept for
+# later boots, where it could keep naming the wrong process.
 rv4a_factory_certain() {
   [ -n "$RV4A_FACTORY_PID" ] && return 0
-  [ -n "$(rv4a_dumpsys_pid)" ] && return 0
-  [ "$(rv4a_factory_candidates | grep -c '^[0-9]* yes ')" = 1 ]
+  [ -n "$(rv4a_dumpsys_pid)" ]
 }
 
 # The process that has the given library loaded, if any. Only the factory
@@ -1010,19 +1008,30 @@ rv4a_service_check() {
   # Without either, the pid may be a guess, and a guess is never restarted,
   # counted as a crash or used to judge the version.
   fexe="$(rv4a_prop factory_exe "$P")"
-  host="$(rv4a_factory_pid "$fexe")"
-  exe="$(rv4a_factory_exe "$host")"
   sure=no
-  if [ -n "$host" ] && [ -n "$fexe" ] && [ "$exe" = "$fexe" ]; then
-    sure=yes
-  elif [ -n "$host" ] && rv4a_factory_certain; then
+  host="$(rv4a_dumpsys_pid)"
+  if [ -n "$host" ]; then
     sure=yes
   else
-    # Also when nothing was found: a factory that links its interface code
-    # statically is not in the search, but it is the one with our library.
-    l="$(rv4a_factory_with_lib "$LIB")"
-    if [ -n "$l" ]; then host="$l"; exe="$(rv4a_factory_exe "$host")"; sure=yes; fi
+    host="$(rv4a_factory_pid "$fexe")"
+    if [ -n "$fexe" ]; then
+      # Only a process running that exe is taken; the search may have named
+      # another one that maps the same library.
+      if [ "$(rv4a_factory_exe "$host")" = "$fexe" ]; then
+        sure=yes
+      else
+        f="$(rv4a_pid_of_exe "$fexe")"
+        if [ -n "$f" ] && [ "$(rv4a_factory_exe "$f")" = "$fexe" ]; then host="$f"; sure=yes; fi
+      fi
+    fi
+    if [ "$sure" = no ]; then
+      # Also when nothing was found: a factory that links its interface code
+      # statically is not in the search, but it is the one with our library.
+      l="$(rv4a_factory_with_lib "$LIB")"
+      if [ -n "$l" ]; then host="$l"; sure=yes; fi
+    fi
   fi
+  exe="$(rv4a_factory_exe "$host")"
   as="$(pidof audioserver 2>/dev/null | awk '{ print $1 }')"
   rv4a_log "factory registered after ${j}s: pid $host ($exe), audioserver pid $as"
   [ -n "$host" ] && [ "$sure" = no ] && rv4a_log "dumpsys could not name the factory, so pid $host is a guess"
@@ -1038,7 +1047,7 @@ rv4a_service_check() {
   # 2. Watch from now on. Three restarts of the factory's process or of
   #    audioserver within three minutes is a crash loop, before or after boot
   #    completes. One on its own is not ours to judge.
-  restarts=""
+  restarts=""; owed=no
   booted=no; checked=no; t=0; quiet=0; snaps=0
   while rv4a_active "$MODDIR"; do
     if [ -n "$RV4A_MONITOR_LIMIT" ] && [ $t -ge "$RV4A_MONITOR_LIMIT" ]; then break; fi
@@ -1063,9 +1072,12 @@ rv4a_service_check() {
         if [ -z "$h" ] && rv4a_service_registered "$RV4A_FACTORY"; then
           h="$(rv4a_factory_pid "$exe")"
           # A factory that links its interface code statically is not in
-          # that search, but it has our library loaded again once it is up.
-          [ -n "$h" ] || h="$(rv4a_factory_with_lib "$LIB")"
-          [ -n "$h" ] && [ "$(rv4a_factory_exe "$h")" = "$exe" ] || h=""
+          # that search, which then names another process or none, but it
+          # has our library loaded again once it is up.
+          if [ "$(rv4a_factory_exe "$h")" != "$exe" ]; then
+            h="$(rv4a_factory_with_lib "$LIB")"
+            [ "$(rv4a_factory_exe "$h")" = "$exe" ] || h=""
+          fi
         fi
       else
         h="$(rv4a_factory_pid)"
@@ -1088,10 +1100,25 @@ rv4a_service_check() {
       host="$h"
     fi
     [ -z "$as" ] && [ -n "$a" ] && as="$a"
+    # A new audioserver counts on its own while the factory is not found, and
+    # the factory showing up again after it is part of that same restart.
+    change=""
     if [ -n "$h" ] && [ -n "$a" ] && { [ "$h" != "$host" ] || [ "$a" != "$as" ]; }; then
+      if [ "$owed" = yes ] && [ "$a" = "$as" ]; then
+        rv4a_log "the factory is back as pid $h"
+      else
+        change="factory $host -> $h, audioserver $as -> $a"
+      fi
+      host="$h"; as="$a"
+    elif [ -z "$h" ] && [ -n "$a" ] && [ "$a" != "$as" ]; then
+      change="factory ${host:-?} -> not found, audioserver $as -> $a"
+      as="$a"; [ -n "$host" ] && owed=yes
+    fi
+    [ -n "$h" ] && owed=no
+    if [ -n "$change" ]; then
       now="$(date +%s)"
-      rv4a_log "restart: factory $host -> $h, audioserver $as -> $a"
-      host="$h"; as="$a"; quiet=0
+      rv4a_log "restart: $change"
+      quiet=0
       restarts="$restarts $now"
       if [ $snaps -lt 5 ]; then snaps=$((snaps + 1)); rv4a_save_logcat "$MODDIR" "after a restart" "restart$snaps"; fi
       n="$(rv4a_restart_window "$now" "$restarts")"

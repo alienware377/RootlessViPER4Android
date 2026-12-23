@@ -174,7 +174,7 @@ expect "a dumpsys answer is certain" "$(fsure 'echo 2201')" 0
 echo "7f02 r-xp 0 0:0 1 /vendor/lib64/soundfx/libbundleaidl.so" >> "$R/proc/300/maps"
 expect "fallback search without an exe: the process with effect libraries loaded" "$(fpid)" 300
 expect "the given exe still comes before effect libraries" "$(fpid /vendor/bin/hw/vendor.audio.helper)" 2201
-expect "only one of them has effect libraries loaded: certain" "$(fsure)" 0
+expect "only one of them has effect libraries loaded: still not certain" "$(fsure)" 1
 rm -rf "$R/proc/2201"
 mv "$R/proc/300" "$R/proc/.300"; mkdir -p "$R/proc/2201"; ln -sfn /vendor/bin/hw/vendor.audio.helper "$R/proc/2201/exe"
 echo "7f00 r-xp 0 0:0 1 /vendor/lib64/android.hardware.audio.effect-V2-ndk.so" > "$R/proc/2201/maps"
@@ -290,8 +290,8 @@ ok "factory not certain: every process it could be is listed" $?
 expect "  and install.prop keeps no exe for the boot scripts" "$(sed -n 's/^factory_exe=//p' "$MP/install.prop")" ""
 echo "7f02 r-xp 0 0:0 1 /vendor/lib64/soundfx/libqcompostprocbundle.so" >> "$R/proc/100/maps"
 BINDER_V=2 FPID=search install_case guessfx "$R" "$T/d1.props"
-expect "the one with effect libraries loaded is taken and kept" "$(sed -n 's/^factory_exe=//p' "$MP/install.prop")" /vendor/bin/hw/audiohalservice.qti
-grep -q "dumpsys could not name it" "$T/install-guessfx.log"; [ $? != 0 ]; ok "  without a list of guesses" $?
+expect "the only one with effect libraries loaded is still a guess: no exe kept" "$(sed -n 's/^factory_exe=//p' "$MP/install.prop")" ""
+grep -q "dumpsys could not name it" "$T/install-guessfx.log"; ok "  and every process it could be is listed" $?
 # The guess is the helper, listed first, and it loads an older interface library.
 mkfactory "$R" /vendor/bin/hw/audiohalservice.qti 3; rm -rf "$R/proc/300"; mv "$R/proc/100" "$R/proc/300"
 mkvintf "$R/vendor/etc/vintf/manifest.xml" 3
@@ -333,6 +333,24 @@ expect "  a guess that agrees with the manifest but not with the factory's answe
 FPID=search install_case lonehelpermfvv "$R" "$T/d1.props"
 expect "  and with no answer, the guess that agrees with the manifest is used" \
   "$(sed -n 's/^hal_version=//p;s/^version_source=//p' "$MP/install.prop" | tr '\n' ' ')" "2 mapped "
+# With effect libraries loaded the helper is still a guess, so its interface
+# library cannot veto the factory's answer.
+echo "7f02 r-xp 0 0:0 1 /vendor/lib64/soundfx/libhelperfx.so" >> "$R/proc/2201/maps"
+mkvintf "$R/vendor/etc/vintf/manifest.xml" 3
+BINDER_V=3 FPID=search install_case lonehelperfx "$R" "$T/d1.props"; rc=$?
+expect "  a lone helper with effect libraries loaded is a guess too: the answer decides" \
+  "$(sed -n 's/^hal_version=//p;s/^version_source=//p;s/^factory_exe=/e:/p' "$MP/install.prop" | tr '\n' ' ')" "3 binder e: "
+[ $rc = 0 ] || sed 's/^/        | /' "$T/install-lonehelperfx.log"
+# No answer, and the manifests name no single version: the guess alone is
+# not enough to go by.
+mkvintf "$R/vendor/etc/vintf/manifest.xml" 2 hidl
+FPID=search refused "  no answer and no manifest version: the guess is not used, refused" lonehelpernovv "$R" "$T/d1.props" \
+  "the factory gave no answer and the manifests name no single version"
+grep -q "do not agree with it" "$T/install-lonehelpernovv.log"; [ $? != 0 ]; ok "  without saying the manifests disagree" $?
+mkvintf "$R/vendor/etc/vintf/manifest.xml" 2; mkvintf "$R/vendor/etc/vintf/manifest/extra.xml" 3
+FPID=search refused "  manifests that name two versions: the same" lonehelpertwovv "$R" "$T/d1.props" \
+  "the manifests name no single version"
+rm -f "$R/vendor/etc/vintf/manifest/extra.xml"
 rm -rf "$R/proc/2201" "$R/proc/300"; mkfactory "$R" /vendor/bin/hw/audiohalservice.qti 2; mkvintf "$R/vendor/etc/vintf/manifest.xml" 2
 
 # The factory runs from an APEX with its own config, and the guess is a helper.
@@ -601,7 +619,7 @@ LOADED=libother.so svc_case "100" "200"
 grep -q "did not load" "$B/status" && [ -d "$CF" ]; ok "library not loaded: reported, nothing switched off" $?
 HIDDEN=1 LOADED=libother.so svc_case "100" "200"
 grep -q "none of our config copies is visible" "$B/status"; ok "our copies hidden: reported as such" $?
-NOBOOT=1 svc_case "100 101 102 103" "200"
+NOBOOT=1 LOOP_AT="3 6 9" svc_case "100 101 102 103" "200"
 [ -d "$B/configs.rejected" ] && [ -f "$B/.boot_incomplete" ] && grep -q "kept restarting" "$B/status"
 ok "three restarts before boot completes: switched off, marker kept" $?
 grep -q "notification" "$T/notify"; ok "a notification is posted" $?
@@ -710,6 +728,30 @@ grep -q "factory pid 28939: librv4a_aidl_v2.so loaded: yes" "$B/boot.log"; ok " 
 NOEXE=1 STATIC=1 DUMPSYS="-" PIDOF="-" LOOP_AT="3 6 9" svc_case "100 101 102 103" "200"
 [ -d "$B/configs.rejected" ] && grep -q "restart: factory 102 -> 103" "$B/boot.log"
 ok "  and its crash loop, pidof never knowing its name, is caught" $?
+NOEXE=1 STATIC=1 DECOY=2201 DUMPSYS="-" PIDOF="-" LOOP_AT="3 6 9" svc_case "100 101 102 103" "200"
+[ -d "$B/configs.rejected" ] && grep -q "restart: factory 102 -> 103" "$B/boot.log"
+ok "  also with another process mapping the interface library" $?
+STATIC=1 DECOY=2201 DUMPSYS="-" PIDOF="-" LOOP_AT="3 6 9" svc_case "100 101 102 103" "200 201 202 203"
+[ -d "$B/configs.rejected" ] && grep -q "registered after 0s: pid 100 " "$B/boot.log"
+ok "  and with the exe from the install" $?
+# Linked statically and running the exe from the install, while a helper with
+# effect libraries loaded is all the search finds.
+LATE=1 FIRST_LOADED=libother.so STATIC=1 DECOY=2201 DECOY_FX=1 BINDER_V=2 DUMPSYS="-" svc_case "28939 31375" "29220 32184"
+expect "late-load, linked statically: the process running the exe is restarted, not the helper" "$(cat "$T/kills" 2>/dev/null)" "kill -9 28939"
+grep -q "registered after 0s: pid 28939 (/vendor/bin/hw/audiohalservice.qti)" "$B/boot.log" && grep -q "back as pid 31375" "$B/boot.log"
+ok "  and it is the one followed" $?
+LATE=1 LOADED=libother.so STATIC=1 DECOY=2201 DECOY_FX=1 BINDER_V=2 DUMPSYS="-" PIDOF="-" svc_case "28939" "29220"
+[ ! -s "$T/kills" ] && grep -q "pid 2201 is a guess" "$B/boot.log" && grep -q "not known for sure, so nothing is restarted" "$B/boot.log"
+ok "  nothing running the exe can be found: the helper is a guess and is never restarted" $?
+# The factory is gone and not found again, and audioserver keeps restarting.
+BINDER_V=2 DUMPSYS="-" PIDOF="-" CRASH_AT=3 GAP=300 svc_case "100 101" "200 201 202 203"
+[ -d "$B/configs.rejected" ] && grep -q "restart: factory 100 -> not found, audioserver 202 -> 203" "$B/boot.log"
+ok "audioserver restarts are counted while the factory is not found" $?
+# audioserver is back first, the factory a few seconds later: one restart.
+BINDER_V=2 DUMPSYS="-" PIDOF="-" CRASH_AT=3 GAP=6 svc_case "100 101" "200 201"
+expect "  and a factory back after audioserver is the same restart" \
+  "$(grep -c "restart:" "$B/boot.log") $(grep -c "the factory is back as pid 101" "$B/boot.log")" "1 1"
+grep -q "running" "$B/status"; ok "  status running" $?
 BINDER_V=2 TAKEOVER_AT=3 CRASH_AT=6 svc_case "100 101" "200"
 grep -q "a newer service.sh (pid 99999) is watching now" "$B/boot.log" && ! grep -q "restart: factory" "$B/boot.log" &&
   ! grep -q "running" "$B/status" && [ -f "$B/.boot_incomplete" ] && [ -d "$CF" ]

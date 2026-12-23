@@ -123,6 +123,8 @@ VV="$(rv4a_vintf_effect_version)"
 if [ -n "$GUESSED" ] && [ -n "$FNDK" ]; then
   if [ -n "$BV" ]; then
     if [ "$FNDK" != "$BV" ]; then FNDK_DROP="the factory's answer does not agree with it."; fi
+  elif [ -z "$VV" ]; then
+    FNDK_DROP="the factory gave no answer and the manifests name no single version."
   elif [ "$FNDK" != "$VV" ]; then
     FNDK_DROP="the factory gave no answer and the manifests do not agree with it."
   fi
