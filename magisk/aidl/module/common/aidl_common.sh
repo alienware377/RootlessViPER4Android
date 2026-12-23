@@ -517,13 +517,24 @@ rv4a_foreign_mount() {
 # What is mounted at a path or at a folder above it, as this process sees it,
 # one "<mount point> <root> <type> <source>" per line. A root manager or
 # another module mounting over a config, or over its folder, changes what is
-# read there.
+# read there. The root of an overlay does not name the module behind it, so
+# the modules in its options (lowerdir= and the like) follow in brackets.
 rv4a_mounts_over() {
   mi="$RV4A_PROC/self/mountinfo"; [ -r "$mi" ] || mi="$RV4A_PROC/1/mountinfo"
   awk -v p="$1" '
     $5 == p || ($5 != "/" && index(p, $5 "/") == 1) {
       for (k = 7; k <= NF && $k != "-"; k++) ;
-      print $5, $4, $(k + 1), $(k + 2)
+      line = $5 " " $4 " " $(k + 1) " " $(k + 2)
+      if ($(k + 1) == "overlay") {
+        ids = ""; s = $(k + 3)
+        while (match(s, /\/data\/adb\/modules\/[^\/:,]+/)) {
+          id = substr(s, RSTART + 18, RLENGTH - 18)
+          if (!index(" " ids " ", " " id " ")) ids = ids (ids == "" ? "" : " ") id
+          s = substr(s, RSTART + RLENGTH)
+        }
+        if (ids != "") line = line " (modules: " ids ")"
+      }
+      print line
     }' "$mi" 2>/dev/null
 }
 
@@ -792,7 +803,7 @@ rv4a_config_drift() {  # rv4a_config_drift <moddir> <index> <config>
     if [ ! -s "$swas" ]; then
       echo "our copy is missing or empty, so there is nothing to compare with"
     elif cmp -s "$swas" "$snow"; then
-      echo "the same lines as at install; only the fingerprint differs"
+      echo "the lines match what was installed; only the checksum differs (the checksum tool or our copy changed)"
     else
       # Line by line, as diff is not on every phone. A CR is shown as <CR>.
       awk -v a="$swas" -v b="$snow" '
@@ -817,8 +828,13 @@ rv4a_config_drift() {  # rv4a_config_drift <moddir> <index> <config>
     fi
     echo "mounted there now (mount point, root, type, source):"
     if [ -n "$smounts" ]; then echo "$smounts" | sed 's/^/  /'; else echo "  nothing"; fi
-    swere="$(rv4a_prop "mounts_$2" "$1/install.prop")"
-    [ -n "$swere" ] && echo "mounted there at install: $swere"
+    # An install made before this was kept has no such line at all.
+    if grep -q "^mounts_$2=" "$1/install.prop" 2>/dev/null; then
+      swere="$(rv4a_prop "mounts_$2" "$1/install.prop")"
+      echo "mounted there at install: ${swere:-nothing}"
+    else
+      echo "mounted there at install: not recorded by this install"
+    fi
   } > "$sdir/config_$2.txt"
   rm -f "$swas"
   sed 's/^/  /' "$sdir/config_$2.txt"
@@ -936,7 +952,8 @@ rv4a_boot_check_body() {
       j=0
       for d in $(rv4a_installed_configs "$P"); do
         j=$((j + 1))
-        [ $j -gt $i ] && [ -r "$RV4A_ROOT$d" ] || continue
+        [ $j -gt $i ] || continue
+        if [ ! -r "$RV4A_ROOT$d" ]; then echo "$d is gone as well"; continue; fi
         [ "$(rv4a_config_sig "$RV4A_ROOT$d")" = "$(rv4a_prop "sig_$j" "$P")" ] && continue
         echo "$d differs as well"
         rv4a_config_drift "$MODDIR" "$j" "$d"

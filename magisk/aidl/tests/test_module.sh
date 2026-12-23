@@ -491,6 +491,14 @@ fresh; cp "$R/vendor/etc/audio/sku_tuna/audio_effects_config.xml" "$T/keep.xml"
 sed -i "s|bassboost\"|bassboost2\"|" "$R/vendor/etc/audio/sku_tuna/audio_effects_config.xml"; boot
 [ -d "$B/configs.rejected" ] && grep -q "differs" "$B/boot.log"; ok "a stock config changed: configs set aside" $?
 cp "$T/keep.xml" "$R/vendor/etc/audio/sku_tuna/audio_effects_config.xml"
+# An overlay's root does not say which module is behind it; its options do.
+MI="$T/mi"; mkdir -p "$MI/self"
+printf '%s\n' "9 8 0:4 / /vendor ro - overlay KSU ro,lowerdir=/data/adb/modules/dolby_mod/system/vendor:/data/adb/modules/rv4a_engine_aidl/system/vendor:/data/adb/modules/dolby_mod/vendor:/vendor" \
+  "10 8 0:5 / /vendor/etc rw - overlay overlay rw,lowerdir=/vendor/etc" \
+  "11 8 0:6 /adb/modules/other/system/vendor/etc/audio /vendor/etc/audio ro - ext4 /dev/x rw" > "$MI/self/mountinfo"
+expect "mounts over a config: an overlay names its modules, once each" \
+  "$(RV4A_PROC=$MI run 'rv4a_mounts_over /vendor/etc/audio/x.xml' | tr '\n' ';')" \
+  "/vendor / overlay KSU (modules: dolby_mod rv4a_engine_aidl);/vendor/etc / overlay overlay;/vendor/etc/audio /adb/modules/other/system/vendor/etc/audio ext4 /dev/x;"
 # What the boot check tells about a config that changed. A folder above one
 # is mounted over at install time, and at boot another module's copy is
 # mounted over the file itself.
@@ -526,6 +534,7 @@ cp "$T/keep.xml" "$R$SKU"; fresh; sed -i "s|bassboost\"|bassboost2\"|" "$R$SKU";
 grep -q "^$VC differs as well$" "$B/boot.log" && [ -f "$B/seen/config_2.xml" ] &&
   grep -q "^    seen now:   .*<CR>$" "$B/boot.log" && grep -q "^  a mount point now: no$" "$B/boot.log"
 ok "a second config that differs is reported too, a CR shown as such" $?
+grep -q "^mounted there at install: nothing$" "$B/seen/config_2.txt"; ok "  nothing mounted over it at install: said so" $?
 # The diagnostics show what was kept.
 sed "s|^MOD=.*|MOD='$B'|" "$MOD/rv4a-aidl-diag.sh" > "$T/diag.sh"
 mkdir -p "$T/diagbin"   # the phone's own commands answer nothing here
@@ -539,6 +548,17 @@ grep -q "^--- seen at boot: config_1.txt$" "$T/diag.txt" && grep -q "^--- seen a
   grep -q "^lines .* of our copy in configs.rejected:$" "$T/diag.txt"
 ok "rv4a-aidl-diag.sh shows the reports and the lines around each difference" $?
 cp "$T/keep.xml" "$R$SKU"; cp "$T/keep2.xml" "$R$VC"
+# The first differs and the second is gone.
+fresh; sed -i "s|bassboost\"|bassboost2\"|" "$R$SKU"; rm -f "$R$VC"; boot
+grep -q "^$VC is gone as well$" "$B/boot.log" && [ -d "$B/configs.rejected" ]; ok "a later config that is gone is reported too" $?
+cp "$T/keep.xml" "$R$SKU"; cp "$T/keep2.xml" "$R$VC"
+# An install made before the mounts were kept.
+fresh; sed -i '/^mounts_/d' "$B/install.prop"; sed -i "s|bassboost\"|bassboost2\"|" "$R$SKU"; boot
+grep -q "^  mounted there at install: not recorded by this install$" "$B/boot.log"; ok "an install with no mounts kept: said so" $?
+cp "$T/keep.xml" "$R$SKU"
+# The same lines, only the checksum kept at install is another.
+fresh; sed -i 's/^sig_1=.*/sig_1=0000/' "$B/install.prop"; boot
+grep -q "^  the lines match what was installed; only the checksum differs" "$B/boot.log"; ok "the same lines with another checksum: said so" $?
 S="$T/seed"; rm -rf "$S"; mkdir -p "$S/seen"; touch "$S/seen/config_1.txt"
 SEED="$S" BINDER_V=2 install_case reseed "$R" "$T/b.props"; [ $? = 0 ] && [ ! -d "$MP/seen" ]
 ok "a reinstall clears the reports" $?
