@@ -603,7 +603,10 @@ echo; echo "[6] the watch from late_start on (service.sh)"
 # and DECOY_FX=1 (the other process's interface library version, and effect
 # libraries loaded in it too), STATIC=1 (the factory links its interface code
 # statically, so it maps no interface library), DECOY_LOOP_AT="<s> ..." (the
-# other process restarts at each of these times, under a new pid).
+# other process restarts at each of these times, under a new pid),
+# NOLINK="<pid> ..." (the executable of these processes cannot be read, as
+# for one that exits between the look for our library and the readlink),
+# LIMIT=<passes> (how long the watch runs, 40 passes by default).
 svc_case() {  # svc_case <factory pids> <audioserver pids>: service check on a fresh install
   fresh; boot >/dev/null
   [ -n "${NOEXE:-}" ] && sed -i 's/^factory_exe=.*/factory_exe=/' "$B/install.prop"
@@ -664,6 +667,7 @@ svc_case() {  # svc_case <factory pids> <audioserver pids>: service check on a f
       d_prev="$d_new"
     done
   fi
+  for p in ${NOLINK:-}; do rm -f "$PR/$p/exe" "$PR/.later/$p/exe"; done
   [ -n "${TAKEOVER_AT:-}" ] && echo "$((c0 + TAKEOVER_AT)) echo 99999 > '$B/.watcher'" >> "$T/events"
   if [ -n "${LATE:-}" ]; then touch "$B/.late_load"; else rm -f "$B/.late_load"; fi
   rm -f "$T/kills"
@@ -681,7 +685,7 @@ svc_case() {  # svc_case <factory pids> <audioserver pids>: service check on a f
   rm -f "$T/notify" "$T/umount" "$T/lookups"
   grep -v boot_completed "$T/b.props" > "$T/s.props"
   [ -n "${NOBOOT:-}" ] || printf 'sys.boot_completed=1\n' >> "$T/s.props"
-  ( export RV4A_ROOT="$R" RV4A_PROPS="$T/s.props" RV4A_PROC="$PR" RV4A_MONITOR_LIMIT=40 \
+  ( export RV4A_ROOT="$R" RV4A_PROPS="$T/s.props" RV4A_PROC="$PR" RV4A_MONITOR_LIMIT="${LIMIT:-40}" \
            SEQ_HOST="$T/seq_host" SEQ_AS="$T/seq_as" LOOKUPS="$T/lookups" NOTIFY="$T/notify" UMOUNT="$T/umount" KILLS="$T/kills" \
            NO_FACTORY="${SVC_NO_FACTORY:-}" BINDER_V="${BINDER_V:-}" TAP_LEFT="${TAP_LEFT:-}" TAP_MOD="$B" \
            SEQ_DUMPSYS="$sd" SEQ_PIDOF="$sp" EVENTS="$T/events" UNREGISTER_ON_KILL="$ul"
@@ -749,6 +753,10 @@ ok "a factory crash, pidof never knowing its name: the registered factory's pid 
 BINDER_V=2 DECOY=2201 DUMPSYS="28939 -" PIDOF="-" CRASH_AT=9 GAP=6 svc_case "28939 31375" "29220"
 grep -q "restart: factory 28939 -> 31375" "$B/boot.log" && ! grep -q -e "-> 2201" -e "pid 2201" "$B/boot.log" && grep -q "running" "$B/status"
 ok "and while it is not back, the other process is never taken for it" $?
+# dumpsys names the factory once, but its executable cannot be read.
+BINDER_V=2 DECOY=2201 DECOY_FX=1 DUMPSYS="28939 -" PIDOF="-" NOLINK=28939 CRASH_AT=9 svc_case "28939 31375" "29220"
+grep -q "restart: factory 28939 -> 31375" "$B/boot.log" && ! grep -q -e "-> 2201" "$B/boot.log" && grep -q "running" "$B/status"
+ok "a factory known for sure without its exe crashes: found again by our library, never the other process" $?
 PIDOF="-" LOOP_AT="3 6 9" svc_case "100 101 102 103" "200"
 [ -d "$B/configs.rejected" ] && grep -q "kept restarting" "$B/status" && grep -q "restart: factory 102 -> 103" "$B/boot.log"
 ok "a crash loop, pidof never knowing its name: still switched off" $?
@@ -804,7 +812,7 @@ grep -q "so pid 31375 is the factory" "$B/boot.log" && grep -q "restart: factory
   grep -q "restart: factory 31377 -> 31378" "$B/boot.log" && [ -d "$B/configs.rejected" ] && grep -q "kept restarting" "$B/status"
 ok "  and the watch follows that process: its restarts after the check are counted" $?
 # The helper never moves and the factory loads our library only after the
-# check after boot: it is found by the look every tenth pass.
+# check after boot: it is found by the first look for it, after 10 passes.
 NOEXE=1 DECOY=2201 DECOY_FX=1 FIRST_LOADED=libother.so DUMPSYS="-" PIDOF="-" LOOP_AT="20 23 26 29" \
   svc_case "28939 31375 31376 31377 31378" "29220"
 expect "a guess that never moves: the factory with our library is found later, logged once" \
@@ -819,6 +827,28 @@ grep -q "pid 31378 has librv4a_aidl_v2.so loaded, so it is the factory" "$B/boot
   grep -q "restart: factory 31378 -> 31379" "$B/boot.log" && grep -q "restart: factory 31380 -> 31381" "$B/boot.log"
 ok "  a crash loop found that way: the restarts after it are counted" $?
 [ -d "$B/configs.rejected" ] && grep -q "kept restarting" "$B/status"; ok "  and it is switched off" $?
+# The process with our library is gone before its executable is read, as
+# happens in a crash loop. Taking it for sure without its executable would
+# make the watch fall back to the search, which names the helper.
+NOEXE=1 DECOY=2201 DECOY_FX=1 FIRST_LOADED=libother.so DUMPSYS="-" PIDOF="-" NOLINK=31378 LOOP_AT="20 23 26 29 32 35 38 41" \
+  svc_case "28939 31375 31376 31377 31378 31379 31380 31381 31382" "29220"
+! grep -q -e "-> 2201" -e "pid 31378 has" "$B/boot.log" &&
+  grep -q "pid 31379 has librv4a_aidl_v2.so loaded, so it is the factory" "$B/boot.log"
+ok "the process found by our library is gone before its exe is read: not taken, the next one is" $?
+grep -q "restart: factory 31381 -> 31382" "$B/boot.log" && [ -d "$B/configs.rejected" ] && grep -q "kept restarting" "$B/status"
+ok "  and the crash loop is still switched off" $?
+NOEXE=1 DECOY=2201 DECOY_FX=1 FIRST_LOADED=libother.so DUMPSYS="-" PIDOF="-" NOLINK=31375 LOOP_AT="3 30 33 36 39" \
+  svc_case "28939 31375 31376 31377 31378 31379" "29220"
+grep -q "so pid 31375 is the factory" "$B/boot.log" && ! grep -q -e "-> 2201" "$B/boot.log" &&
+  grep -q "pid 31376 has librv4a_aidl_v2.so loaded, so it is the factory" "$B/boot.log"
+ok "the check after boot: a factory gone before its exe is read is judged, but not followed" $?
+grep -q "restart: factory 31378 -> 31379" "$B/boot.log" && [ -d "$B/configs.rejected" ] && grep -q "kept restarting" "$B/status"
+ok "  the next one is, and its crash loop is switched off" $?
+# While the factory is a guess, the look for our library comes less often
+# each time it finds nothing: after 10, 30 and 70 passes.
+NOEXE=1 DECOY=2201 DECOY_FX=1 FIRST_LOADED=libother.so DUMPSYS="-" PIDOF="-" LOOP_AT="100" LIMIT=80 svc_case "28939 31375" "29220"
+expect "a factory that loads our library later is found by a look that backs off" \
+  "$(sed -n 's/^t=\([0-9]*\): pid 31375 has librv4a_aidl_v2.so loaded.*/\1/p' "$B/boot.log")" "$((c0 + 210))"
 # Linked statically and no dumpsys --pid: the search finds nothing, but our
 # library names the factory.
 NOEXE=1 STATIC=1 BINDER_V=2 DUMPSYS="-" svc_case "28939" "29220"
@@ -960,8 +990,8 @@ echo 5 > "$T/tap"; TAP_LEFT="$T/tap" BINDER_V=2 svc_case "100" "200"
 [ -d "$B/configs.off" ] && grep -q "Tap Action again" "$B/status"; ok "Action during the watch: the health check does not report it running" $?
 echo 99 > "$T/tap"; TAP_LEFT="$T/tap" BINDER_V=2 svc_case "100" "200"
 grep -q "running" "$B/status"; ok "and without a tap the same watch reports it running" $?
-# Action tapped after the check after boot, just before the look every tenth
-# pass finds the factory by our library: that find makes no new check.
+# Action tapped after the check after boot, just before the first look for
+# our library finds the factory: that find makes no new check.
 echo 10 > "$T/tap"; TAP_LEFT="$T/tap" NOEXE=1 DECOY=2201 DECOY_FX=1 FIRST_LOADED=libother.so DUMPSYS="-" PIDOF="-" LOOP_AT="20" \
   svc_case "28939 31375" "29220"
 [ -d "$B/configs.off" ] && grep -q "Tap Action again" "$B/status"; ok "Action before a later find of the factory: the status stays off" $?

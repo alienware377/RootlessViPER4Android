@@ -208,6 +208,16 @@ rv4a_factory_ndk_versions() {
 
 rv4a_factory_exe() { readlink "$RV4A_PROC/$1/exe" 2>/dev/null; }
 
+# The process with our library loaded in $l, and its executable in $le. $l
+# alone is set for a process that exited before its executable was read, as
+# one does in a crash loop. Such a pid names nothing to follow, so it is only
+# taken for sure together with its executable.
+rv4a_lib_host() {
+  l="$(rv4a_factory_with_lib "$1")"; le=""
+  [ -n "$l" ] && le="$(rv4a_factory_exe "$l")"
+  return 0
+}
+
 # Name of the APEX the factory runs from, if any.
 rv4a_factory_apex() {
   exe="$(rv4a_factory_exe "$1")"
@@ -1118,8 +1128,8 @@ rv4a_service_check() {
     if [ "$sure" = no ]; then
       # Also when nothing was found: a factory that links its interface code
       # statically is not in the search, but it is the one with our library.
-      l="$(rv4a_factory_with_lib "$LIB")"
-      if [ -n "$l" ]; then host="$l"; sure=yes; fi
+      rv4a_lib_host "$LIB"
+      if [ -n "$le" ]; then host="$l"; sure=yes; fi
     fi
   fi
   exe="$(rv4a_factory_exe "$host")"
@@ -1139,7 +1149,7 @@ rv4a_service_check() {
   #    audioserver within three minutes is a crash loop, before or after boot
   #    completes. One on its own is not ours to judge.
   restarts=""; owed=no
-  booted=no; checked=no; t=0; quiet=0; snaps=0
+  booted=no; checked=no; t=0; quiet=0; snaps=0; look=10; gap=10
   while rv4a_active "$MODDIR"; do
     if [ -n "$RV4A_MONITOR_LIMIT" ] && [ $t -ge "$RV4A_MONITOR_LIMIT" ]; then break; fi
     sleep "$STEP"; t=$((t + 1)); quiet=$((quiet + STEP))
@@ -1170,6 +1180,14 @@ rv4a_service_check() {
             [ "$(rv4a_factory_exe "$h")" = "$exe" ] || h=""
           fi
         fi
+      elif [ "$sure" = yes ]; then
+        # Known for sure, but not its executable: only dumpsys or our library
+        # name it again. The search could name another process.
+        h="$(rv4a_dumpsys_pid)"
+        if [ -z "$h" ]; then
+          rv4a_lib_host "$LIB"
+          [ -n "$le" ] && { h="$l"; exe="$le"; }
+        fi
       else
         h="$(rv4a_factory_pid)"
       fi
@@ -1181,23 +1199,33 @@ rv4a_service_check() {
     # restarts for its own reasons. Our library, once loaded, names the
     # factory for sure. Until then only audioserver restarts are counted.
     # A guess that stays up never gives a new answer, while the factory may
-    # load our library only later, so it is also looked for every tenth
-    # pass. That walks /proc, which a pid known for sure never needs.
+    # load our library only later, so it is also looked for after 10 passes,
+    # then twice as long after each look that finds nothing, up to 160
+    # passes. That walks /proc, which a pid known for sure never needs. A
+    # process found with our library but already gone is looked for again on
+    # the next pass, as its replacement is due.
     found=no
     if [ "$sure" = no ] && [ -n "$h" ] && [ "$h" != "$host" ]; then
-      l="$(rv4a_factory_with_lib "$LIB")"
-      if [ -n "$l" ]; then
+      rv4a_lib_host "$LIB"
+      if [ -n "$le" ]; then
         h="$l"; found=yes
       else
         rv4a_log "the guessed factory pid moved from $host to $h; not counted as a restart"
+        [ -n "$l" ] && look=$((t + 1))
       fi
       host="$h"
-    elif [ "$sure" = no ] && [ $((t % 10)) = 0 ]; then
-      l="$(rv4a_factory_with_lib "$LIB")"
-      [ -n "$l" ] && { h="$l"; host="$l"; found=yes; }
+    elif [ "$sure" = no ] && [ $t -ge $look ]; then
+      rv4a_lib_host "$LIB"
+      if [ -n "$le" ]; then
+        h="$l"; host="$l"; found=yes
+      elif [ -n "$l" ]; then
+        look=$((t + 1))
+      else
+        gap=$((gap * 2)); [ $gap -le 160 ] || gap=160; look=$((t + gap))
+      fi
     fi
     if [ "$found" = yes ]; then
-      exe="$(rv4a_factory_exe "$h")"; sure=yes
+      exe="$le"; sure=yes
       rv4a_log "pid $h has $LIB loaded, so it is the factory"
       # The check after boot judged the guess; judge the factory instead.
       # Action may have switched it off since then, as before that check.
@@ -1310,18 +1338,22 @@ rv4a_late_load_restart() {
 # The one-off check after boot: rv4a_health <pid> <sure: yes|no>. The
 # interface library of a guessed pid does not judge the version, as it does
 # not choose it at install time. A process found by our library is the
-# factory from then on, so $host, $sure and $exe of the watch follow it.
-# Returns 1 when it gave up.
+# factory from then on, so $host, $sure and $exe of the watch follow it, once
+# its executable is read. Returns 1 when it gave up.
 rv4a_health() {
   hp="$1"; hs="$2"
   loaded=no
   grep -q "$LIB" "$RV4A_PROC/$hp/maps" 2>/dev/null && loaded=yes
   if [ "$loaded" = no ]; then
-    l="$(rv4a_factory_with_lib "$LIB")"
+    rv4a_lib_host "$LIB"
     if [ -n "$l" ]; then
       rv4a_log "$LIB is loaded in pid $l, not in pid ${hp:-?}, so pid $l is the factory"
       hp="$l"; hs=yes; loaded=yes
-      host="$l"; sure=yes; exe="$(rv4a_factory_exe "$l")"
+      if [ -n "$le" ]; then
+        host="$l"; sure=yes; exe="$le"
+      else
+        rv4a_log "pid $l is gone already, so the watch keeps looking for the factory"
+      fi
     fi
   fi
   ndk="$(rv4a_factory_ndk_versions "$hp")"
