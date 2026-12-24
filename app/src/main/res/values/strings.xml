@@ -1308,7 +1308,7 @@ Please press \'Continue\' below to re-do the setup wizard.</string>
     <string name="tape_head_bump">Head bump</string>
     <string name="tape_head_bump_summary">The low resonance around 60 Hz a tape head produces.</string>
     <string name="tape_mix">Mix</string>
-    <string name="tape_mix_summary">How much of the tape signal is blended back in. At 0%% nothing is changed at all.</string>
+    <string name="tape_mix_summary">How much of the tape signal is blended back in. At 0% nothing is changed at all.</string>
     <string name="balance_enable">Balance</string>
     <string name="balance_info">Which ear the sound sits in. Useful for uneven hearing, a headphone with a tired driver, or one earbud that is simply quieter than the other. Balance cuts the far side rather than boosting the near one, so it never costs headroom or pushes the limiter. Mono blends the two channels together, which is what you want if you are listening with a single earbud. Otherwise anything panned to the other side is lost.</string>
     <string name="balance_balance">Balance</string>
@@ -1316,7 +1316,7 @@ Please press \'Continue\' below to re-do the setup wizard.</string>
     <string name="balance_swap">Swap left and right</string>
     <string name="balance_swap_summary">For a miswired cable, an adapter, or a recording that came out the wrong way round.</string>
     <string name="balance_mono">Blend to mono</string>
-    <string name="balance_mono_summary">Mixes the channels together. At 100%% both ears hear everything, which is the one to use with a single earbud.</string>
+    <string name="balance_mono_summary">Mixes the channels together. At 100% both ears hear everything, which is the one to use with a single earbud.</string>
     <string name="lufs_enable">LUFS normalizer</string>
     <string name="lufs_info">Keeps the volume even from one song to the next. It listens to the last few seconds the way streaming services measure loudness (LUFS, ITU-R BS.1770) and slowly turns the volume up or down towards the target. It never turns up during a pause or near silence. When there is a gap of about half a second or more between songs, a boost is let go and a cut is kept, so the next song is judged on its own and a loud one never starts boosted. Songs that run straight into each other (gapless albums, crossfade) leave no gap to notice, so there the volume follows more slowly. The slower the speed, the more of the loud and quiet parts within a song it leaves alone.</string>
     <string name="lufs_target">Target loudness</string>
@@ -1380,7 +1380,7 @@ Please press \'Continue\' below to re-do the setup wizard.</string>
     <string name="vinyl_follow">Follow the music</string>
     <string name="vinyl_follow_summary">A real record crackles constantly, which is what you want while music plays, but obviously synthetic in a silence. Turn this up and the noise fades with the music.</string>
     <string name="vinyl_mix">Mix</string>
-    <string name="vinyl_mix_summary">How much of the record is blended back in. At 0%% nothing is changed at all.</string>
+    <string name="vinyl_mix_summary">How much of the record is blended back in. At 0% nothing is changed at all.</string>
     <string name="exciter_enable">Exciter</string>
     <string name="exciter_info">Adds harmonics that were never in the recording, which the ear reads as detail and weight. Four ranges, each with its own amount, so you can put air on top without also making the bass fuzzy. Character picks the flavour: Warm, Retro and Tape are symmetrical and add odd harmonics (the transistor end); Tube and Triode are lopsided and add even ones, which is the valve sound. The existing Bass exciter card is the older two-band bass-only version and still works; this replaces it for new setups.</string>
     <string name="exciter_character">Character</string>
@@ -1397,7 +1397,7 @@ Please press \'Continue\' below to re-do the setup wizard.</string>
     <string name="exciter_freq2">Low mid ends at</string>
     <string name="exciter_freq3">High starts at</string>
     <string name="exciter_mix">Mix</string>
-    <string name="exciter_mix_summary">How much of the excited signal is blended back in. At 0%% nothing is changed at all.</string>
+    <string name="exciter_mix_summary">How much of the excited signal is blended back in. At 0% nothing is changed at all.</string>
     <string name="lowend_enable">Low end</string>
     <string name="lowend_info">Three things for the bottom of the spectrum. The subsonic filter throws away rumble below anything you can hear, which is pure wasted headroom pushing the limiter around. Weight is one knob for body. Mud eases back the region where recordings pile up and turn thick. Folding bass to mono lives in the stereo imaging card, and putting punch back into a kick lives in Impact. Neither is repeated here.</string>
     <string name="lowend_subsonic">Subsonic filter</string>
@@ -1411,7 +1411,7 @@ Please press \'Continue\' below to re-do the setup wizard.</string>
     <string name="lowend_mud_gain_summary">A wide dip where recordings turn thick. Negative thins it out.</string>
     <string name="lowend_mud_freq">Centred on</string>
     <string name="lowend_mix">Mix</string>
-    <string name="lowend_mix_summary">How much of the treated signal is blended back in. At 0%% nothing is changed at all.</string>
+    <string name="lowend_mix_summary">How much of the treated signal is blended back in. At 0% nothing is changed at all.</string>
     <string name="subharmonic_enable">Sub-harmonic expander</string>
     <string name="subharmonic_info">Adds new notes an octave and more below the bass, the way a subwoofer that is not there would. It follows the bass line note by note and plays a clean tone locked to it at half its pitch, a third, a quarter and so on, rising and dying away with it. It listens to the bass in the middle of the mix, which is where bass sits, and adds the same to both ears. Anything that would land below about 20 Hz is left out, since all it would do there is cost headroom. Best on headphones or speakers that reach low: on a phone speaker it mostly takes loudness away.</string>
     <string name="subharmonic_amounts_header">New notes below the bass</string>
@@ -1427,7 +1427,7 @@ Please press \'Continue\' below to re-do the setup wizard.</string>
     <string name="subharmonic_band">Follow the bass below</string>
     <string name="subharmonic_band_summary">Only the bass under this is followed. Lower sticks to the deepest notes; higher also follows bass lines that sit further up.</string>
     <string name="subharmonic_mix">Mix</string>
-    <string name="subharmonic_mix_summary">How much of the new notes is added. At 0%% nothing is added, and with the output level at 0 dB the sound goes through untouched.</string>
+    <string name="subharmonic_mix_summary">How much of the new notes is added. At 0% nothing is added, and with the output level at 0 dB the sound goes through untouched.</string>
     <string name="subharmonic_output">Output level</string>
     <string name="subharmonic_output_summary">The level of everything once the new notes are in. Turn it down to make room for them, so the limiter does not have to.</string>
     <string name="transient_enable">Impact (attack &amp; sustain)</string>
@@ -1447,7 +1447,7 @@ Please press \'Continue\' below to re-do the setup wizard.</string>
     <string name="transient_range">Range</string>
     <string name="transient_range_summary">The most any range may ever be moved. Zero switches the whole effect off.</string>
     <string name="transient_mix">Mix</string>
-    <string name="transient_mix_summary">How much of the shaped signal is blended back in. At 0%% nothing is changed at all.</string>
+    <string name="transient_mix_summary">How much of the shaped signal is blended back in. At 0% nothing is changed at all.</string>
     <string name="imaging_enable">Stereo imaging (per band)</string>
     <string name="imaging_info">Width, but chosen per frequency range instead of all at once. The plain widener pulls the bass apart along with everything else, which thins the centre and falls apart in mono; here the low end can be folded to mono while the top opens up. Mono recordings are left exactly as they are, whatever the settings.</string>
     <string name="imaging_mono_below">Mono below</string>
@@ -1459,7 +1459,7 @@ Please press \'Continue\' below to re-do the setup wizard.</string>
     <string name="imaging_width_summary">1.0 leaves the range untouched, below narrows toward the centre, above widens.</string>
     <string name="imaging_freq">Centred on</string>
     <string name="imaging_mix">Mix</string>
-    <string name="imaging_mix_summary">How much of the reshaped image is blended back in. At 0%% nothing is changed at all.</string>
+    <string name="imaging_mix_summary">How much of the reshaped image is blended back in. At 0% nothing is changed at all.</string>
     <string name="dyneq_enable">Dynamic EQ</string>
     <string name="dyneq_info">Bands that only act when the music asks. A static cut is always there, so taming a boom that happens on four notes costs body on everything else; each band here watches its own slice of the spectrum and moves only while that slice is over its threshold. Ships tuned to tame low boom, harshness and sibilance.</string>
     <string name="dyneq_freq_summary">Where this band listens, and where it acts.</string>
@@ -1577,9 +1577,9 @@ Please press \'Continue\' below to re-do the setup wizard.</string>
     <string name="voice_isolation_preset_maximum">Maximum</string>
     <string name="voice_isolation_preset_custom">Custom</string>
     <string name="voice_isolation_reduction">Reduce background</string>
-    <string name="voice_isolation_reduction_summary">How far everything that is not voice is turned down. At 100%% only the voice is left.</string>
+    <string name="voice_isolation_reduction_summary">How far everything that is not voice is turned down. At 100% only the voice is left.</string>
     <string name="voice_isolation_voice_reduction">Reduce vocal</string>
-    <string name="voice_isolation_voice_reduction_summary">Turns the voice itself down, for a karaoke version. Set Reduce background to 0%% for that.</string>
+    <string name="voice_isolation_voice_reduction_summary">Turns the voice itself down, for a karaoke version. Set Reduce background to 0% for that.</string>
     <string name="voice_isolation_boost">Boost voice</string>
     <string name="voice_isolation_boost_summary">Raises the voice on top of the mix.</string>
     <string name="voice_isolation_auto">Auto mode</string>
@@ -1637,7 +1637,7 @@ Please press \'Continue\' below to re-do the setup wizard.</string>
     <string name="shaper_listen_summary">Plays only the part being taken away, so you can hear what the card is doing. Switch it off again for normal listening.</string>
     <string name="dyneq_ms_mode_summary">Centre-only catches a vocal without dulling the reverb around it; edges-only tames a wide, harsh mix without touching the lead.</string>
     <string name="dyneq_mix">Mix</string>
-    <string name="dyneq_mix_summary">How much of the corrected signal is blended back in. At 0%% nothing is changed at all.</string>
+    <string name="dyneq_mix_summary">How much of the corrected signal is blended back in. At 0% nothing is changed at all.</string>
     <string name="filelibrary_context_apply_layout">Apply card layout</string>
     <string name="filelibrary_preset_layout_applied">Card layout from \'%1$s\' applied</string>
     <string name="filelibrary_preset_no_layout">\'%1$s\' has no saved card layout</string>
