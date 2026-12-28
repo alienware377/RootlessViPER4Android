@@ -12,6 +12,10 @@
         <item quantity="one">%d customizable parameter</item>
         <item quantity="other">%d customizable parameters</item>
     </plurals>
+    <plurals name="notification_capture_blocked">
+        <item quantity="one">%1$s blocks audio capture</item>
+        <item quantity="other">%1$s block audio capture</item>
+    </plurals>
     <plurals name="unsupported_apps">
         <item quantity="one">%d unsupported app has been automatically excluded. Tap for details.</item>
         <item quantity="other">%d unsupported apps have been automatically excluded. Tap for details.</item>

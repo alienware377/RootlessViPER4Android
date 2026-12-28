@@ -63,6 +63,9 @@ class RootlessSessionDatabase(context: Context) : BaseSessionDatabase(context) {
         "com.kalkiarts.hexabloompro"
     )
 
+    /** Whether [packageName] is one of the apps that are never processed (see [excludedPackages]). */
+    fun isIgnoredPackage(packageName: String) = excludedPackages.contains(packageName)
+
     override fun onDump(dump: ISessionInfoDump) {
         lookupSessions = (dump as? AudioServiceDump)?.resolvedSessions.orEmpty()
         failedLookups.retainAll(lookupSessions)

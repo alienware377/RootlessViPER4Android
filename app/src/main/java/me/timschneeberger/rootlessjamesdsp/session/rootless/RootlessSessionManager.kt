@@ -28,8 +28,15 @@ class RootlessSessionManager(context: Context) : BaseSessionManager(context)
         policyDump?.let { sessionPolicyDatabase.update(it) }
     }
 
+    /**
+     * Called on the main thread after each poll, once the policy and the
+     * session dump have both been handled, with the sessions it read.
+     */
+    var onPollHandled: ((ISessionInfoDump?) -> Unit)? = null
+
     override fun handleSessionDump(sessionDump: ISessionInfoDump?) {
         sessionDump?.let { sessionDatabase.update(it) }
+        onPollHandled?.invoke(sessionDump)
     }
 
     override fun onDumpMethodChange(method: DumpManager.Method) {

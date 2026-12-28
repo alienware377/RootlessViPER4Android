@@ -73,6 +73,15 @@ class AppStateBackupTest {
     }
 
     @Test
+    fun `apps dismissed from the capture block notice go into a backup`() {
+        // A choice, not a fact about this phone, so it is carried over
+        assertFalse(R.string.key_capture_blocked_dismissed in AppStateBackup.localKeys)
+        val dismissed = mapOf("capture_blocked_dismissed" to setOf("com.example.player", "com.example.browser"))
+        val back = AppStateBackup.decodeSettings(AppStateBackup.encodeSettings(dismissed, emptySet()))
+        assertEquals(dismissed, back)
+    }
+
+    @Test
     fun `the new files go into a backup and older versions skip them`() {
         assertTrue(BackupManager.isKnownFile(AppStateBackup.FILE_SETTINGS))
         assertTrue(BackupManager.isKnownFile(AppStateBackup.FILE_EXCLUDED_APPS))

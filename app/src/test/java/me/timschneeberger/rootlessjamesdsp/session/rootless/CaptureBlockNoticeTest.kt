@@ -1,0 +1,149 @@
+package me.timschneeberger.rootlessjamesdsp.session.rootless
+
+import me.timschneeberger.rootlessjamesdsp.model.AudioSessionDumpEntry
+import me.timschneeberger.rootlessjamesdsp.model.rootless.SessionRecordingPolicyEntry
+import me.timschneeberger.rootlessjamesdsp.session.rootless.CaptureBlockNotice.App
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class CaptureBlockNoticeTest {
+
+    private val browser = AudioSessionDumpEntry(10228, "com.example.browser", "USAGE_MEDIA", "CONTENT_TYPE_MUSIC")
+    private val player = AudioSessionDumpEntry(10300, "com.example.player", "USAGE_MEDIA", "CONTENT_TYPE_MUSIC")
+    private val game = AudioSessionDumpEntry(10400, "com.example.game", "USAGE_GAME", "CONTENT_TYPE_SONIFICATION")
+
+    private val browserBlocks = SessionRecordingPolicyEntry(10228, "com.example.browser", isRestricted = true)
+    private val playerBlocks = SessionRecordingPolicyEntry(10300, "com.example.player", isRestricted = true)
+    private val gameAllows = SessionRecordingPolicyEntry(10400, "com.example.game", isRestricted = false)
+
+    private fun CaptureBlockNotice.run(
+        sessions: List<AudioSessionDumpEntry>,
+        policies: List<SessionRecordingPolicyEntry>,
+        screenCapture: Boolean = true,
+        skipped: (Int, String) -> Boolean = { _, _ -> false },
+        dismissed: Set<String> = emptySet(),
+    ) = update(screenCapture, sessions, policies, skipped) { dismissed }
+
+    @Test
+    fun `a playing app that blocks capture gets a notice`() {
+        val result = CaptureBlockNotice().run(listOf(browser, game), listOf(browserBlocks, gameAllows))
+        assertEquals(listOf(App(10228, "com.example.browser")), result.playing)
+        assertEquals(listOf(App(10228, "com.example.browser")), result.fresh)
+    }
+
+    @Test
+    fun `an app that blocks capture but is not playing gets none`() {
+        val result = CaptureBlockNotice().run(listOf(game), listOf(browserBlocks, gameAllows))
+        assertTrue(result.playing.isEmpty())
+        assertTrue(result.fresh.isEmpty())
+    }
+
+    @Test
+    fun `an app that allows capture gets none`() {
+        val result = CaptureBlockNotice().run(listOf(game), listOf(gameAllows))
+        assertTrue(result.playing.isEmpty())
+    }
+
+    @Test
+    fun `a call or notification sound from a blocking app gets none`() {
+        val call = browser.copy(usage = "USAGE_VOICE_COMMUNICATION")
+        val result = CaptureBlockNotice().run(listOf(call), listOf(browserBlocks))
+        assertTrue(result.playing.isEmpty())
+    }
+
+    @Test
+    fun `nothing is said with the Shizuku method`() {
+        val result = CaptureBlockNotice().run(listOf(browser), listOf(browserBlocks), screenCapture = false)
+        assertTrue(result.playing.isEmpty())
+        assertTrue(result.fresh.isEmpty())
+    }
+
+    @Test
+    fun `an app left out by the app list gets none`() {
+        val result = CaptureBlockNotice().run(
+            listOf(browser, player),
+            listOf(browserBlocks, playerBlocks),
+            skipped = { uid, _ -> uid == browser.uid },
+        )
+        assertEquals(listOf("com.example.player"), result.playing.map { it.packageName })
+    }
+
+    @Test
+    fun `an app dismissed for good gets none`() {
+        val result = CaptureBlockNotice().run(listOf(browser), listOf(browserBlocks), dismissed = setOf("com.example.browser"))
+        assertTrue(result.playing.isEmpty())
+        assertTrue(result.fresh.isEmpty())
+    }
+
+    @Test
+    fun `the notice is given once per start`() {
+        val notice = CaptureBlockNotice()
+        assertEquals(1, notice.run(listOf(browser), listOf(browserBlocks)).fresh.size)
+
+        // Still playing: the status line keeps naming it, without a new notice
+        val again = notice.run(listOf(browser), listOf(browserBlocks))
+        assertEquals(1, again.playing.size)
+        assertTrue(again.fresh.isEmpty())
+
+        // Stopped and started playing again in the same run: still no new notice
+        assertTrue(notice.run(emptyList(), listOf(browserBlocks)).playing.isEmpty())
+        assertTrue(notice.run(listOf(browser), listOf(browserBlocks)).fresh.isEmpty())
+
+        // A new processing start
+        notice.reset()
+        assertEquals(1, notice.run(listOf(browser), listOf(browserBlocks)).fresh.size)
+    }
+
+    @Test
+    fun `several apps are each reported once`() {
+        val notice = CaptureBlockNotice()
+        val first = notice.run(listOf(browser, game), listOf(browserBlocks, playerBlocks, gameAllows))
+        assertEquals(listOf("com.example.browser"), first.fresh.map { it.packageName })
+
+        val second = notice.run(listOf(player, browser, game), listOf(browserBlocks, playerBlocks, gameAllows))
+        assertEquals(listOf("com.example.browser", "com.example.player"), second.playing.map { it.packageName })
+        assertEquals(listOf("com.example.player"), second.fresh.map { it.packageName })
+    }
+
+    @Test
+    fun `an app with several sessions is named once`() {
+        val result = CaptureBlockNotice().run(listOf(browser, browser.copy(content = "CONTENT_TYPE_MOVIE")), listOf(browserBlocks))
+        assertEquals(1, result.playing.size)
+        assertEquals(1, result.fresh.size)
+    }
+
+    @Test
+    fun `a session is matched by package when the uid lookup failed`() {
+        val unknownUid = browserBlocks.copy(uid = -1)
+        val result = CaptureBlockNotice().run(listOf(browser), listOf(unknownUid))
+        assertEquals(listOf(App(10228, "com.example.browser")), result.playing)
+    }
+
+    @Test
+    fun `a session listed only by uid is matched by uid`() {
+        // The dump shows the uid as the package when no package was found for it
+        val result = CaptureBlockNotice().run(listOf(browser.copy(packageName = "10228")), listOf(browserBlocks))
+        assertEquals(listOf(App(10228, "com.example.browser")), result.playing)
+    }
+
+    @Test
+    fun `the dismissed list is only read when there is something to report`() {
+        var reads = 0
+        val notice = CaptureBlockNotice()
+        notice.update(true, listOf(game), listOf(browserBlocks, gameAllows), { _, _ -> false }) { reads++; emptySet() }
+        notice.update(true, listOf(browser), emptyList(), { _, _ -> false }) { reads++; emptySet() }
+        assertEquals(0, reads)
+        notice.update(true, listOf(browser), listOf(browserBlocks), { _, _ -> false }) { reads++; emptySet() }
+        assertEquals(1, reads)
+    }
+
+    @Test
+    fun `Shizuku is only suggested on rootless builds with Android 13 or newer`() {
+        assertTrue(CaptureBlockNotice.suggestsShizuku(isRootless = true, sdkInt = 33))
+        assertTrue(CaptureBlockNotice.suggestsShizuku(isRootless = true, sdkInt = 35))
+        assertFalse(CaptureBlockNotice.suggestsShizuku(isRootless = true, sdkInt = 32))
+        assertFalse(CaptureBlockNotice.suggestsShizuku(isRootless = false, sdkInt = 35))
+    }
+}

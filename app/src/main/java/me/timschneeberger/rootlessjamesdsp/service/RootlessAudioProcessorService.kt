@@ -56,6 +56,9 @@ import me.timschneeberger.rootlessjamesdsp.model.room.BlockedApp
 import me.timschneeberger.rootlessjamesdsp.recording.ProcessedRecording
 import me.timschneeberger.rootlessjamesdsp.recording.RecordingState
 import me.timschneeberger.rootlessjamesdsp.model.rootless.SessionRecordingPolicyEntry
+import me.timschneeberger.rootlessjamesdsp.receiver.CaptureBlockedReceiver
+import me.timschneeberger.rootlessjamesdsp.session.dump.data.ISessionInfoDump
+import me.timschneeberger.rootlessjamesdsp.session.rootless.CaptureBlockNotice
 import me.timschneeberger.rootlessjamesdsp.session.rootless.OnRootlessSessionChangeListener
 import me.timschneeberger.rootlessjamesdsp.session.rootless.RootlessSessionDatabase
 import me.timschneeberger.rootlessjamesdsp.session.rootless.RootlessSessionManager
@@ -77,6 +80,7 @@ import me.timschneeberger.rootlessjamesdsp.utils.extensions.PermissionExtensions
 import me.timschneeberger.rootlessjamesdsp.utils.notifications.Notifications
 import me.timschneeberger.rootlessjamesdsp.utils.notifications.ServiceNotificationHelper
 import me.timschneeberger.rootlessjamesdsp.utils.preferences.Preferences
+import me.timschneeberger.rootlessjamesdsp.utils.isRootless
 import me.timschneeberger.rootlessjamesdsp.utils.sdkAbove
 import org.koin.android.ext.android.inject
 import timber.log.Timber
@@ -120,6 +124,11 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
     @Volatile
     private var notificationSessions: Array<IEffectSession> = emptyArray()
 
+    // Apps that are playing but block audio capture, so screen capture cannot process them
+    private val captureBlockNotice = CaptureBlockNotice()
+    @Volatile
+    private var notificationBlockedPackages: List<String> = emptyList()
+
     // Idle detection
     @Volatile
     private var isProcessorIdle = false
@@ -152,7 +161,7 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
     // shows the end state.
     private val statusNotificationPush = Runnable {
         if (!isServiceDisposing)
-            ServiceNotificationHelper.pushServiceNotification(this, notificationSessions)
+            ServiceNotificationHelper.pushServiceNotification(this, notificationSessions, notificationBlockedPackages)
     }
 
     // A new app or system language: the status text is posted again in it.
@@ -267,6 +276,7 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
         sessionManager.sessionDatabase.setOnAppProblemListener(onAppProblemListener)
         sessionManager.sessionDatabase.registerOnSessionChangeListener(onSessionChangeListener)
         sessionManager.sessionPolicyDatabase.registerOnRestrictedSessionChangeListener(onSessionPolicyChangeListener)
+        sessionManager.onPollHandled = ::checkCaptureBlocks
 
         // Setup core engine
         // The settings are sent once the sample rate is known, when the processing
@@ -380,6 +390,10 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
         notificationManager.cancel(Notifications.ID_SERVICE_SESSION_LOSS)
         notificationManager.cancel(Notifications.ID_SERVICE_APPCOMPAT)
         notificationManager.cancel(Notifications.ID_SHIZUKU_CAPTURE_LOST)
+
+        // A new start: each app that blocks capture may be reported once again
+        captureBlockNotice.reset()
+        notificationBlockedPackages = emptyList()
 
         if (wantsShizuku) {
             shizukuStartHasWaiter = (flags and START_FLAG_REDELIVERY) == 0
@@ -621,6 +635,48 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
                 Timber.d("onRestrictedSessionChanged: minor update detected")
             }
         }
+    }
+
+    /**
+     * After each poll, on the main thread: names the playing apps that block
+     * audio capture in the status notification and gives each a notice of its
+     * own once per start. Only screen capture is affected; the Shizuku method
+     * reaches those apps. Uses what the poll already read, nothing more.
+     */
+    private fun checkCaptureBlocks(dump: ISessionInfoDump?) {
+        if (isServiceDisposing) return
+        dump ?: return
+
+        val result = captureBlockNotice.update(
+            screenCapture = !shizukuCapture && mediaProjection != null,
+            sessions = dump.sessions.values,
+            policies = sessionManager.sessionPolicyDatabase.entries(),
+            skipped = ::isLeftOut,
+            dismissed = { CaptureBlockedReceiver.dismissed(this, preferences) },
+        )
+
+        if (result.fresh.isNotEmpty()) {
+            val suggestShizuku = CaptureBlockNotice.suggestsShizuku(isRootless(), Build.VERSION.SDK_INT)
+            result.fresh.forEach {
+                Timber.i("${it.packageName} is playing but blocks audio capture; it cannot be processed with screen capture")
+                ServiceNotificationHelper.pushCaptureBlockedNotification(this, it.packageName, suggestShizuku)
+            }
+        }
+
+        val playing = result.playing.map { it.packageName }
+        if (playing != notificationBlockedPackages) {
+            notificationBlockedPackages = playing
+            scheduleStatusNotification()
+        }
+    }
+
+    /** Whether the app list keeps [uid] out of processing, or it is one of the apps never processed. */
+    private fun isLeftOut(uid: Int, packageName: String): Boolean {
+        if (sessionManager.sessionDatabase.isIgnoredPackage(packageName)) return true
+        val listed = blockedApps.value?.map { it.uid }
+            ?: (if (::storedBlockList.isInitialized) storedBlockList.now() else null)
+            ?: emptyList()
+        return if (allowlistMode) listed.isNotEmpty() && uid !in listed else uid in listed
     }
 
     private fun loadFromPreferences(key: String?){

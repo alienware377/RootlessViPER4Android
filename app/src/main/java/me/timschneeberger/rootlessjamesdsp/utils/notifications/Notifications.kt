@@ -31,10 +31,13 @@ object Notifications {
     const val ID_SHIZUKU_CAPTURE_LOST = 8
     /** The rooted app's recording of the processed sound; it has a notification of its own while it runs. */
     const val ID_ROOT_RECORDING = 9
+    /** One per app that blocks audio capture, told apart by the package name as the tag. */
+    const val CHANNEL_SERVICE_CAPTURE_BLOCKED = "service_capture_blocked"
+    const val ID_CAPTURE_BLOCKED = 10
 
     /**
      * Ids used by global mode. Every id in the app is listed here so two
-     * features cannot pick the same number: 1 to 4, 8 and 9 above, 5 to 7 here,
+     * features cannot pick the same number: 1 to 4 and 8 to 10 above, 5 to 7 here,
      * the backup ones are negative.
      */
     const val ID_GLOBAL_STATUS = 5
@@ -121,6 +124,11 @@ object Notifications {
                         setName(context.getString(R.string.notification_channel_permission_prompt))
                         setGroup(GROUP_SERVICE)
                         setVibrationEnabled(false)
+                    },
+                    buildNotificationChannel(CHANNEL_SERVICE_CAPTURE_BLOCKED, IMPORTANCE_LOW) {
+                        setName(context.getString(R.string.notification_channel_capture_blocked))
+                        setGroup(GROUP_SERVICE)
+                        setShowBadge(false)
                     },
                 )
             )

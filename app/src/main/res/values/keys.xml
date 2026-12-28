@@ -31,6 +31,7 @@
     <string name="key_share_crash_reports" translatable="false">share_crash_reports</string>
     <string name="key_network_autoeq_api_url" translatable="false">network_autoeq_api_url</string>
     <string name="key_session_exclude_restricted" translatable="false">session_exclude_restricted</string>
+    <string name="key_capture_blocked_dismissed" translatable="false">capture_blocked_dismissed</string>
     <string name="key_blocklist_allowlist_mode" translatable="false">blocklist_allowlist_mode</string>
     <string name="key_output_legacy_unknown_type" translatable="false">output_legacy_unknown_type</string>
     <string name="key_output_category" translatable="false">output_category</string>

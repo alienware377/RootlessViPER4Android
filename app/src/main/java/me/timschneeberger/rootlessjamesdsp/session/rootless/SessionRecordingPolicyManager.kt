@@ -106,6 +106,10 @@ class SessionRecordingPolicyManager(private val context: Context) {
         }
     }
 
+    /** A copy of the current log, safe to keep while the next dump updates it. */
+    fun entries(): List<SessionRecordingPolicyEntry> =
+        synchronized(sessionPolicyList) { sessionPolicyList.values.toList() }
+
     fun registerOnRestrictedSessionChangeListener(changeListener: OnSessionRecordingPolicyChangeListener) {
         changeCallbacks.add(changeListener)
     }

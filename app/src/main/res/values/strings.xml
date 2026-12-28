@@ -14,6 +14,7 @@
     <string name="notification_channel_session_loss_alert">Session loss alert</string>
     <string name="notification_channel_permission_prompt">Permission prompt request</string>
     <string name="notification_channel_app_compat_alert">Incompatible app alert</string>
+    <string name="notification_channel_capture_blocked">Apps that block audio capture</string>
     <string name="notification_group_backup">Backup and restore</string>
     <string name="notification_channel_backup_progress">In progress</string>
     <string name="notification_channel_backup_complete">Complete</string>
@@ -27,6 +28,10 @@
     <string name="notification_processing_title">Audio processing active</string>
     <string name="notification_processing_disabled_title">Audio processing disabled</string>
     <string name="notification_processing_legacy">Tap to open RootlessViPER4Android</string>
+    <string name="capture_blocked_title">%1$s can\'t be processed</string>
+    <string name="capture_blocked_text">%1$s doesn\'t let other apps capture its audio, so screen capture can\'t process it.</string>
+    <string name="capture_blocked_text_shizuku">%1$s doesn\'t let other apps capture its audio, so screen capture can\'t process it. To process it, turn on Capture with Shizuku in Settings &gt; Audio processing.</string>
+    <string name="action_capture_blocked_dismiss">Don\'t show again for this app</string>
 
     <!-- Recording the processed audio -->
     <string name="action_record_processed">Record processed audio</string>

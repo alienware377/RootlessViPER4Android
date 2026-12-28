@@ -18,7 +18,9 @@ import me.timschneeberger.rootlessjamesdsp.R
 import me.timschneeberger.rootlessjamesdsp.activity.AppCompatibilityActivity
 import me.timschneeberger.rootlessjamesdsp.activity.EngineLauncherActivity
 import me.timschneeberger.rootlessjamesdsp.activity.MainActivity
+import me.timschneeberger.rootlessjamesdsp.activity.SettingsActivity
 import me.timschneeberger.rootlessjamesdsp.model.IEffectSession
+import me.timschneeberger.rootlessjamesdsp.receiver.CaptureBlockedReceiver
 import me.timschneeberger.rootlessjamesdsp.recording.RecordingState
 import me.timschneeberger.rootlessjamesdsp.service.RootlessAudioProcessorService
 import me.timschneeberger.rootlessjamesdsp.utils.SdkCheck
@@ -60,8 +62,13 @@ object ServiceNotificationHelper: KoinComponent {
             }
     }
 
-    fun pushServiceNotification(context: Context, sessions: Array<IEffectSession>) {
-        postStatus(context, statusContent(context, sessions))
+    /** [blockedPackages] are playing apps that block audio capture; the text names them. */
+    fun pushServiceNotification(
+        context: Context,
+        sessions: Array<IEffectSession>,
+        blockedPackages: List<String> = emptyList()
+    ) {
+        postStatus(context, statusContent(context, sessions, blockedPackages))
     }
 
     fun pushServiceNotificationLegacy(context: Context) {
@@ -97,7 +104,11 @@ object ServiceNotificationHelper: KoinComponent {
         return buildServiceNotification(context, content.title, content.text)
     }
 
-    private fun statusContent(context: Context, sessions: Array<IEffectSession>): RepostGate.Content {
+    private fun statusContent(
+        context: Context,
+        sessions: Array<IEffectSession>,
+        blockedPackages: List<String> = emptyList()
+    ): RepostGate.Content {
         // A player can hold several audio sessions at once, so each app is
         // named only once.
         val apps = sessions.map {
@@ -116,6 +127,16 @@ object ServiceNotificationHelper: KoinComponent {
         // Rootless: if service active it is always processing audio
         val enabled = isRootless() || preferences.get<Boolean>(R.string.key_powered_on)
 
+        // Without other apps the block is the reason for the idle state, so it
+        // replaces that line; with them it goes on a line of its own.
+        val blocked = blockedPackages.takeIf { it.isNotEmpty() }?.let { pkgs ->
+            context.resources.getQuantityString(
+                R.plurals.notification_capture_blocked,
+                pkgs.size,
+                pkgs.map { context.getAppName(it)?.toString() ?: it }.distinct().joinToString(", ")
+            )
+        }
+
         return RepostGate.Content(
             title = context.getString(
                 when {
@@ -125,7 +146,10 @@ object ServiceNotificationHelper: KoinComponent {
                 }
             ),
             text = when {
+                sessions.isNotEmpty() && blocked != null ->
+                    context.getString(R.string.notification_processing, apps) + "\n" + blocked
                 sessions.isNotEmpty() -> context.getString(R.string.notification_processing, apps)
+                blocked != null -> blocked
                 else -> context.getString(R.string.notification_idle)
             },
             recording = isRootless() && RecordingState.isActive,
@@ -144,6 +168,11 @@ object ServiceNotificationHelper: KoinComponent {
         .setCategory(Notification.CATEGORY_SERVICE)
         .setContentTitle(title)
         .setContentText(message)
+        .apply {
+            // A second line only shows when the notification is expanded
+            if (message.contains('\n'))
+                setStyle(NotificationCompat.BigTextStyle().bigText(message))
+        }
         .setSmallIcon(R.drawable.ic_tune_vertical_variant_24dp)
         .setContentIntent(
             PendingIntent.getActivity(
@@ -201,6 +230,62 @@ object ServiceNotificationHelper: KoinComponent {
                 context.getSystemService<NotificationManager>()
                     ?.notify(Notifications.ID_SHIZUKU_CAPTURE_LOST, it)
             }
+
+    /**
+     * Tells once that [packageName] is playing but blocks audio capture, so
+     * screen capture cannot process it. With [suggestShizuku] it also points
+     * to Capture with Shizuku, which can. Low importance: no sound, and it
+     * never stops processing.
+     */
+    fun pushCaptureBlockedNotification(context: Context, packageName: String, suggestShizuku: Boolean) {
+        val name = context.getAppName(packageName)?.toString() ?: packageName
+        val text = context.getString(
+            if (suggestShizuku) R.string.capture_blocked_text_shizuku else R.string.capture_blocked_text,
+            name
+        )
+        // Each app has its own notice, so the request codes must differ as well
+        val requestCode = packageName.hashCode()
+        val dismiss = PendingIntent.getBroadcast(
+            context,
+            requestCode,
+            Intent(context, CaptureBlockedReceiver::class.java).apply {
+                action = CaptureBlockedReceiver.ACTION_DISMISS
+                putExtra(CaptureBlockedReceiver.EXTRA_PACKAGE, packageName)
+            },
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        val open = PendingIntent.getActivity(
+            context,
+            requestCode,
+            Intent(context, if (suggestShizuku) SettingsActivity::class.java else MainActivity::class.java).apply {
+                addFlags(Intent.FLAG_ACTIVITY_CLEAR_TASK
+                        or Intent.FLAG_ACTIVITY_CLEAR_TOP
+                        or Intent.FLAG_ACTIVITY_NEW_TASK)
+            },
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+        NotificationCompat.Builder(context, Notifications.CHANNEL_SERVICE_CAPTURE_BLOCKED)
+            .setContentTitle(context.getString(R.string.capture_blocked_title, name))
+            .setContentText(text)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(text))
+            .setSmallIcon(R.drawable.ic_baseline_warning_24dp)
+            .setOnlyAlertOnce(true)
+            .setAutoCancel(true)
+            .setContentIntent(open)
+            .addAction(
+                NotificationCompat.Action(
+                    IconCompat.createWithResource(context, R.drawable.ic_close_24dp),
+                    context.getString(R.string.action_capture_blocked_dismiss),
+                    dismiss
+                )
+            )
+            .build()
+            .let {
+                context.getSystemService<NotificationManager>()
+                    ?.notify(packageName, Notifications.ID_CAPTURE_BLOCKED, it)
+            }
+    }
 
     fun pushSessionLossNotification(context: Context, mediaProjectionStartIntent: Intent?) =
         NotificationCompat.Builder(context, Notifications.CHANNEL_SERVICE_SESSION_LOSS)
