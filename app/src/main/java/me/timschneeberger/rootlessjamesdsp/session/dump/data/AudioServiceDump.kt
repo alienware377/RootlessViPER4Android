@@ -17,7 +17,8 @@ import me.timschneeberger.rootlessjamesdsp.model.AudioSessionDumpEntry
  * than listed by the audio service itself.
  *
  * [quietSessions] are the keys of [sessions] whose players are all idle, paused or stopped: an
- * app keeps its player around for a while after playback ends. [quietSessionlessUids] are the
+ * app keeps its player around for a while after playback ends. A key of a uid whose started
+ * sessionless player found no session of its own is not quiet (see SessionlessPlayers). [quietSessionlessUids] are the
  * uids whose sessionless players are all in that state.
  */
 data class AudioServiceDump(

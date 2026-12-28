@@ -32,7 +32,7 @@
     <string name="capture_blocked_text">%1$s doesn\'t let other apps capture its audio, so screen capture can\'t process it.</string>
     <string name="capture_blocked_text_muted">%1$s doesn\'t let other apps capture its audio, so screen capture can\'t process it, and it stays muted while processing runs.</string>
     <string name="capture_blocked_hint_shizuku_off">To process it, turn on Capture with Shizuku in Settings &gt; Audio processing.</string>
-    <string name="capture_blocked_hint_shizuku_start">Capture with Shizuku is on, but it couldn\'t be used this time. Make sure Shizuku is running, then start processing again to process it.</string>
+    <string name="capture_blocked_hint_shizuku_start">Capture with Shizuku is on but wasn\'t used this time. Check that Shizuku is ready, then turn processing off and on again.</string>
     <string name="capture_blocked_hint_exclude">To hear it without processing, turn on Exclude unsupported apps in Settings &gt; Troubleshooting.</string>
     <string name="action_capture_blocked_dismiss">Don\'t show again for this app</string>
 

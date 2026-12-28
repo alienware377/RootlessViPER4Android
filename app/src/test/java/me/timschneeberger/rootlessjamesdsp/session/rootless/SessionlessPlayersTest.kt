@@ -2,6 +2,7 @@ package me.timschneeberger.rootlessjamesdsp.session.rootless
 
 import android.content.ContextWrapper
 import me.timschneeberger.rootlessjamesdsp.model.AudioSessionDumpEntry
+import me.timschneeberger.rootlessjamesdsp.model.rootless.SessionRecordingPolicyEntry
 import me.timschneeberger.rootlessjamesdsp.session.dump.SessionlessPlayers
 import me.timschneeberger.rootlessjamesdsp.session.dump.data.AudioPolicyServiceDump
 import me.timschneeberger.rootlessjamesdsp.session.dump.data.AudioServiceDump
@@ -319,5 +320,60 @@ class SessionlessPlayersTest {
         val playing = SessionlessPlayers.resolve(dump.copy(quietSessionlessUids = emptySet()), policy(4321 to media(10228)))
         assertTrue(playing.isPlaying(4321))
         assertTrue(playing.isPlaying(900))
+    }
+
+    @Test
+    fun aStartedPlayerWithoutASessionWakesThePausedSessionsOfItsApp() {
+        // A paused track with a real session, and a started stream whose sessions all opted out
+        // of capture, as an app that blocks capture has them.
+        val dump = AudioServiceDump(
+            hashMapOf(300 to media(10228)),
+            listOf(media(10228)),
+            flingerSessions = mapOf(10228 to setOf(4321)),
+            quietSessions = setOf(300)
+        )
+        val blocked = policy(4321 to track(10228, flags = AudioSessionDumpEntry.FLAG_NO_MEDIA_PROJECTION))
+        val resolved = SessionlessPlayers.resolve(dump, blocked)
+        assertEquals(setOf(300), resolved.sessions.keys)
+        assertTrue(resolved.isPlaying(300))
+        assertEquals(listOf(media(10228)), CaptureBlockNotice.playingSessions(resolved))
+
+        // With the stream paused as well, the app is not playing
+        val paused = SessionlessPlayers.resolve(dump.copy(quietSessionlessUids = setOf(10228)), blocked)
+        assertFalse(paused.isPlaying(300))
+        assertTrue(CaptureBlockNotice.playingSessions(paused).isEmpty())
+
+        // Another app's paused session stays paused
+        val other = SessionlessPlayers.resolve(
+            dump.copy(sessions = hashMapOf(300 to media(10228), 301 to media(10300)), quietSessions = setOf(300, 301)),
+            blocked
+        )
+        assertTrue(other.isPlaying(300))
+        assertFalse(other.isPlaying(301))
+    }
+
+    @Test
+    fun aBlockingStreamWithOnlyAPlaceholderIsNotMuted() {
+        // The stream's sessions carry the capture opt-out the policy adds for an app that blocks
+        // capture, so the player only gets a placeholder, which screen capture never mutes.
+        val blocked = policy(4321 to track(10228, flags = AudioSessionDumpEntry.FLAG_NO_MEDIA_PROJECTION))
+        val resolved = SessionlessPlayers.resolve(
+            AudioServiceDump(hashMapOf(), listOf(media(10228)), mapOf(10228 to setOf(4321))), blocked)
+        assertEquals(setOf(SessionlessPlayers.keyFor(10228)), resolved.sessions.keys)
+
+        val db = database(muteEffects = true)
+        db.update(resolved)
+        assertTrue(db.sessionList.isEmpty())
+
+        // The notice names the app, but does not say it stays muted
+        val result = CaptureBlockNotice().update(
+            screenCapture = true,
+            sessions = CaptureBlockNotice.playingSessions(resolved),
+            policies = listOf(SessionRecordingPolicyEntry(10228, "pkg.u10228", isRestricted = true)),
+            skipped = { _, _ -> false },
+            dismissed = { emptySet() },
+        )
+        val app = result.fresh.single()
+        assertFalse(CaptureBlockNotice.isMuted(excludeRestricted = false, app, db.sessionList.values))
     }
 }

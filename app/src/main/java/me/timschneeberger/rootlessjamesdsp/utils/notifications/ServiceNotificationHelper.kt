@@ -64,13 +64,17 @@ object ServiceNotificationHelper: KoinComponent {
             }
     }
 
-    /** [blocked] are playing apps that block audio capture; the text names them. */
+    /**
+     * [blocked] are playing apps that block audio capture; they are left out
+     * of the "Active apps" line. The text names those of them in [named].
+     */
     fun pushServiceNotification(
         context: Context,
         sessions: Array<IEffectSession>,
-        blocked: List<CaptureBlockNotice.App> = emptyList()
+        blocked: List<CaptureBlockNotice.App> = emptyList(),
+        named: List<CaptureBlockNotice.App> = blocked
     ) {
-        postStatus(context, statusContent(context, sessions, blocked))
+        postStatus(context, statusContent(context, sessions, blocked, named))
     }
 
     fun pushServiceNotificationLegacy(context: Context) {
@@ -109,7 +113,8 @@ object ServiceNotificationHelper: KoinComponent {
     private fun statusContent(
         context: Context,
         allSessions: Array<IEffectSession>,
-        blocked: List<CaptureBlockNotice.App> = emptyList()
+        blocked: List<CaptureBlockNotice.App> = emptyList(),
+        named: List<CaptureBlockNotice.App> = blocked
     ): RepostGate.Content {
         // An app that blocks capture is not processed, even when it is taken
         // in because unsupported apps are not excluded; it gets its own line.
@@ -137,7 +142,7 @@ object ServiceNotificationHelper: KoinComponent {
 
         // Without other apps the block is the reason for the idle state, so it
         // replaces that line; with them it goes on a line of its own.
-        val blockedLine = blocked.takeIf { it.isNotEmpty() }?.let { list ->
+        val blockedLine = named.takeIf { it.isNotEmpty() }?.let { list ->
             val names = list.map { context.getAppName(it.packageName)?.toString() ?: it.packageName }.distinct()
             context.resources.getQuantityString(
                 R.plurals.notification_capture_blocked,
@@ -273,9 +278,7 @@ object ServiceNotificationHelper: KoinComponent {
             context,
             requestCode,
             Intent(context, if (opensSettings) SettingsActivity::class.java else MainActivity::class.java).apply {
-                addFlags(Intent.FLAG_ACTIVITY_CLEAR_TASK
-                        or Intent.FLAG_ACTIVITY_CLEAR_TOP
-                        or Intent.FLAG_ACTIVITY_NEW_TASK)
+                addFlags(CaptureBlockNotice.openFlags(opensSettings))
             },
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
@@ -300,6 +303,21 @@ object ServiceNotificationHelper: KoinComponent {
                 context.getSystemService<NotificationManager>()
                     ?.notify(packageName, Notifications.ID_CAPTURE_BLOCKED, it)
             }
+    }
+
+    /** The packages whose notice about blocking audio capture is still showing. */
+    fun showingCaptureBlockedNotices(context: Context): Set<String> {
+        val manager = context.getSystemService<NotificationManager>() ?: return emptySet()
+        return try {
+            manager.activeNotifications
+                .filter { it.id == Notifications.ID_CAPTURE_BLOCKED }
+                .mapNotNull { it.tag }
+                .toSet()
+        }
+        catch (ex: Exception) {
+            Timber.w(ex, "Could not list the posted notifications")
+            emptySet()
+        }
     }
 
     /** Takes down every notice about an app that blocks audio capture. */

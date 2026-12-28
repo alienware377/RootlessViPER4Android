@@ -21,6 +21,8 @@ import timber.log.Timber
  * A player whose session cannot be found is kept under a placeholder key, one per uid, unless its
  * uid already has a session with a recordable usage in the list. A placeholder never reaches an
  * audio effect; it only lets the app tracking, the app list and idle detection see the player.
+ * When that player has started, those sessions of its uid count as playing, even if their own
+ * players are paused: the app is playing through the player that has no session.
  */
 internal object SessionlessPlayers {
 
@@ -37,6 +39,8 @@ internal object SessionlessPlayers {
         val resolved = mutableSetOf<Int>()
         // Keys that stand in for a player that is not playing are not playing either
         val quiet = mutableSetOf<Int>()
+        // Keys of a uid whose started player has no session of its own: that app is playing
+        val woken = mutableSetOf<Int>()
         val known = policy?.sessions.orEmpty()
 
         dump.sessionlessPlayers.forEach next@ { player ->
@@ -66,18 +70,25 @@ internal object SessionlessPlayers {
                 resolved.addAll(byPid)
                 if (playerQuiet) quiet.addAll(byPid)
             }
-            // Session 0 is the output mix, shared by every app: it does not count as the uid's.
-            else if (sessions.none { (sid, it) -> sid != 0 && it.uid == player.uid && it.isUsageRecordable() }) {
-                Timber.d("No session found for player without a session id ($player)")
-                sessions[keyFor(player.uid)] = player
-                if (playerQuiet) quiet.add(keyFor(player.uid))
+            else {
+                // Session 0 is the output mix, shared by every app: it does not count as the uid's.
+                val ownKeys = sessions.filter { (sid, it) ->
+                    sid != 0 && it.uid == player.uid && it.isUsageRecordable()
+                }.keys
+                if (ownKeys.isEmpty()) {
+                    Timber.d("No session found for player without a session id ($player)")
+                    sessions[keyFor(player.uid)] = player
+                    if (playerQuiet) quiet.add(keyFor(player.uid))
+                }
+                else if (!playerQuiet)
+                    woken.addAll(ownKeys)
             }
         }
 
         return dump.copy(
             sessions = sessions,
             resolvedSessions = dump.resolvedSessions + resolved,
-            quietSessions = dump.quietSessions + quiet
+            quietSessions = dump.quietSessions + quiet - woken
         )
     }
 }

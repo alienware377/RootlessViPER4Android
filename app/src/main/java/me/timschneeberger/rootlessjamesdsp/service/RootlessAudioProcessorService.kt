@@ -126,8 +126,12 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
 
     // Apps that are playing but block audio capture, so screen capture cannot process them
     private val captureBlockNotice = CaptureBlockNotice()
+    // All of them, left out of the "Active apps" line
     @Volatile
     private var notificationBlocked: List<CaptureBlockNotice.App> = emptyList()
+    // Those not turned off with "Don't show again", named in the status text
+    @Volatile
+    private var notificationBlockedNamed: List<CaptureBlockNotice.App> = emptyList()
 
     // Idle detection
     @Volatile
@@ -161,14 +165,26 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
     // shows the end state.
     private val statusNotificationPush = Runnable {
         if (!isServiceDisposing)
-            ServiceNotificationHelper.pushServiceNotification(this, notificationSessions, notificationBlocked)
+            ServiceNotificationHelper.pushServiceNotification(this, notificationSessions, notificationBlocked, notificationBlockedNamed)
     }
 
-    // A new app or system language: the status text is posted again in it.
-    // Anything else leaves the text as it is and the post is skipped.
+    // A new app or system language: the status text and the capture block
+    // notices still showing are posted again in it. Anything else leaves the
+    // text as it is and the post is skipped.
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
         scheduleStatusNotification()
+        repostCaptureBlockedNotices()
+    }
+
+    private fun repostCaptureBlockedNotices() {
+        if (isServiceDisposing) return
+        val locales = resources.configuration.locales.toLanguageTags()
+        val showing = ServiceNotificationHelper.showingCaptureBlockedNotices(this)
+        captureBlockNotice.toRepost(showing, locales).forEach { (pkg, notice) ->
+            ServiceNotificationHelper.pushCaptureBlockedNotification(this, pkg, notice.hint, notice.muted)
+            captureBlockNotice.posted(pkg, notice.copy(locales = locales))
+        }
     }
 
     private fun scheduleStatusNotification() {
@@ -396,6 +412,7 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
         // use the Shizuku method, which reaches those apps)
         captureBlockNotice.reset()
         notificationBlocked = emptyList()
+        notificationBlockedNamed = emptyList()
         ServiceNotificationHelper.cancelCaptureBlockedNotifications(this)
 
         if (wantsShizuku) {
@@ -666,31 +683,39 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
                 Build.VERSION.SDK_INT,
                 settingOn = preferences.get<Boolean>(R.string.key_capture_shizuku)
             )
-            // Not excluded: the app is captured anyway, gives silence and stays muted
-            val muted = !excludeRestrictedSessions
+            val locales = resources.configuration.locales.toLanguageTags()
             result.fresh.forEach {
+                // Not excluded and taken in: the app gives silence and stays muted
+                val muted = CaptureBlockNotice.isMuted(excludeRestrictedSessions, it, notificationSessions.asIterable())
                 Timber.i("${it.packageName} is playing but blocks audio capture; it cannot be processed with screen capture (muted=$muted)")
                 ServiceNotificationHelper.pushCaptureBlockedNotification(this, it.packageName, hint, muted)
+                captureBlockNotice.posted(it.packageName, CaptureBlockNotice.Posted(hint, muted, locales))
             }
         }
 
-        showBlocked(result.playing)
+        showBlocked(result.blocked, result.playing)
     }
 
-    private fun showBlocked(apps: List<CaptureBlockNotice.App>) {
-        if (apps != notificationBlocked) {
-            notificationBlocked = apps
+    private fun showBlocked(all: List<CaptureBlockNotice.App>, named: List<CaptureBlockNotice.App>) {
+        if (all != notificationBlocked || named != notificationBlockedNamed) {
+            notificationBlocked = all
+            notificationBlockedNamed = named
             scheduleStatusNotification()
         }
     }
 
     /** Whether the app list keeps [uid] out of processing, or it is one of the apps never processed. */
     private fun isLeftOut(uid: Int, packageName: String): Boolean {
-        if (sessionManager.sessionDatabase.isIgnoredPackage(packageName)) return true
         val listed = blockedApps.value?.map { it.uid }
             ?: (if (::storedBlockList.isInitialized) storedBlockList.now() else null)
             ?: emptyList()
-        return if (allowlistMode) listed.isNotEmpty() && uid !in listed else uid in listed
+        return CaptureBlockNotice.isLeftOut(
+            allowlistMode,
+            listed,
+            sessionManager.sessionDatabase::isIgnoredPackage,
+            uid,
+            packageName
+        )
     }
 
     private fun loadFromPreferences(key: String?){
@@ -712,9 +737,10 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
                 // A notice turned off for good: the status text stops naming
                 // the app right away, not only at the next poll, which may be
                 // a long time off without continuous polling. A cleared list
-                // asks for a poll, which names the apps again.
+                // asks for a poll, which names the apps again. They stay out
+                // of the "Active apps" line either way.
                 val turnedOff = CaptureBlockedReceiver.dismissed(this, preferences)
-                showBlocked(notificationBlocked.filter { it.packageName !in turnedOff })
+                showBlocked(notificationBlocked, notificationBlockedNamed.filter { it.packageName !in turnedOff })
                 if (turnedOff.isEmpty() && !isServiceDisposing)
                     sessionManager.pollOnce(false)
             }

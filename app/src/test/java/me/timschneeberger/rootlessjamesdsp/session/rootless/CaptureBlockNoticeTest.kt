@@ -1,7 +1,9 @@
 package me.timschneeberger.rootlessjamesdsp.session.rootless
 
 import me.timschneeberger.rootlessjamesdsp.R
+import android.content.Intent
 import me.timschneeberger.rootlessjamesdsp.model.AudioSessionDumpEntry
+import me.timschneeberger.rootlessjamesdsp.model.IEffectSession
 import me.timschneeberger.rootlessjamesdsp.model.rootless.SessionRecordingPolicyEntry
 import me.timschneeberger.rootlessjamesdsp.session.dump.data.AudioPolicyServiceDump
 import me.timschneeberger.rootlessjamesdsp.session.dump.data.AudioServiceDump
@@ -79,6 +81,20 @@ class CaptureBlockNoticeTest {
         val result = CaptureBlockNotice().run(listOf(browser), listOf(browserBlocks), dismissed = setOf("com.example.browser"))
         assertTrue(result.playing.isEmpty())
         assertTrue(result.fresh.isEmpty())
+        // Still not processed, so it stays out of the "Active apps" line
+        assertEquals(listOf(App(10228, "com.example.browser")), result.blocked)
+    }
+
+    @Test
+    fun `every playing blocking app is listed as blocked, named or not`() {
+        val result = CaptureBlockNotice().run(
+            listOf(player, browser),
+            listOf(browserBlocks, playerBlocks),
+            dismissed = setOf("com.example.player"),
+        )
+        assertEquals(listOf("com.example.browser", "com.example.player"), result.blocked.map { it.packageName })
+        assertEquals(listOf("com.example.browser"), result.playing.map { it.packageName })
+        assertEquals(listOf("com.example.browser"), result.fresh.map { it.packageName })
     }
 
     @Test
@@ -215,5 +231,77 @@ class CaptureBlockNoticeTest {
     fun `a dump without player states counts every session as playing`() {
         val dump = AudioPolicyServiceDump(hashMapOf(1 to browser, 2 to player), hashMapOf())
         assertEquals(setOf(browser, player), CaptureBlockNotice.playingSessions(dump).toSet())
+    }
+
+    private data class Taken(override var uid: Int, override var packageName: String) : IEffectSession
+
+    @Test
+    fun `an app is muted only when it was taken in and unsupported apps are not excluded`() {
+        val app = App(10228, "com.example.browser")
+        val taken = listOf(Taken(10228, "com.example.browser"), Taken(10300, "com.example.player"))
+        assertTrue(CaptureBlockNotice.isMuted(excludeRestricted = false, app, taken))
+        // Excluded: never captured, never muted
+        assertFalse(CaptureBlockNotice.isMuted(excludeRestricted = true, app, taken))
+        // Not taken in (only a placeholder for it): it is heard, unprocessed
+        assertFalse(CaptureBlockNotice.isMuted(excludeRestricted = false, app, listOf(Taken(10300, "com.example.player"))))
+        assertFalse(CaptureBlockNotice.isMuted(excludeRestricted = false, app, emptyList()))
+    }
+
+    private val ignored = setOf("com.example.assistant")
+    private fun leftOut(allowlist: Boolean, listed: List<Int>, uid: Int, pkg: String = "pkg.u$uid") =
+        CaptureBlockNotice.isLeftOut(allowlist, listed, ignored::contains, uid, pkg)
+
+    @Test
+    fun `the app list decides which apps are left out`() {
+        // Blocklist: the listed apps are left out, all others are captured
+        assertTrue(leftOut(allowlist = false, listed = listOf(10228), uid = 10228))
+        assertFalse(leftOut(allowlist = false, listed = listOf(10228), uid = 10300))
+        assertFalse(leftOut(allowlist = false, listed = emptyList(), uid = 10300))
+
+        // Allowlist: only the listed apps are captured
+        assertFalse(leftOut(allowlist = true, listed = listOf(10228), uid = 10228))
+        assertTrue(leftOut(allowlist = true, listed = listOf(10228), uid = 10300))
+        // An empty allowlist captures every app
+        assertFalse(leftOut(allowlist = true, listed = emptyList(), uid = 10300))
+
+        // Apps that are never processed are left out in both modes
+        assertTrue(leftOut(allowlist = false, listed = emptyList(), uid = 10500, pkg = "com.example.assistant"))
+        assertTrue(leftOut(allowlist = true, listed = listOf(10500), uid = 10500, pkg = "com.example.assistant"))
+        assertTrue(leftOut(allowlist = true, listed = emptyList(), uid = 10500, pkg = "com.example.assistant"))
+    }
+
+    @Test
+    fun `a notice still showing is posted again in a new language`() {
+        val notice = CaptureBlockNotice()
+        val browserNotice = CaptureBlockNotice.Posted(ShizukuHint.TurnOn, muted = true, locales = "en-US")
+        val playerNotice = CaptureBlockNotice.Posted(ShizukuHint.None, muted = false, locales = "en-US")
+        notice.posted("com.example.browser", browserNotice)
+        notice.posted("com.example.player", playerNotice)
+
+        // Same language: nothing to do
+        assertTrue(notice.toRepost(setOf("com.example.browser", "com.example.player"), "en-US").isEmpty())
+
+        // The player notice was swiped away or turned off: only the other one comes back, as it was
+        assertEquals(
+            mapOf("com.example.browser" to browserNotice),
+            notice.toRepost(setOf("com.example.browser"), "de-DE")
+        )
+
+        // Once posted in the new language it is not posted again
+        notice.posted("com.example.browser", browserNotice.copy(locales = "de-DE"))
+        assertTrue(notice.toRepost(setOf("com.example.browser"), "de-DE").isEmpty())
+
+        // A new start forgets them; their notices were taken down
+        notice.reset()
+        assertTrue(notice.toRepost(setOf("com.example.browser"), "fr-FR").isEmpty())
+    }
+
+    @Test
+    fun `the settings open on top of the app instead of replacing it`() {
+        val settings = CaptureBlockNotice.openFlags(opensSettings = true)
+        assertEquals(0, settings and Intent.FLAG_ACTIVITY_CLEAR_TASK)
+        assertTrue(settings and Intent.FLAG_ACTIVITY_NEW_TASK != 0)
+        val main = CaptureBlockNotice.openFlags(opensSettings = false)
+        assertTrue(main and Intent.FLAG_ACTIVITY_CLEAR_TASK != 0)
     }
 }
