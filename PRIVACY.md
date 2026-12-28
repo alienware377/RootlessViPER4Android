@@ -1,6 +1,6 @@
 # Privacy Policy for RootlessViPER4Android
 
-**Last updated: 9 August 2026**
+**Last updated: 28 December 2026**
 
 RootlessViPER4Android ("the app") is a free, open-source audio processing app for
 Android. This policy explains, in plain language, exactly what the app does and does
@@ -43,14 +43,19 @@ sound already playing on your device.
 | --- | --- |
 | **Record audio** (`RECORD_AUDIO`) | Required by Android to receive the audio stream for processing. Despite the name, this permission is used together with the media projection system to capture *playback* audio, not your microphone. Nothing is saved or sent. |
 | **Media projection** (`FOREGROUND_SERVICE_MEDIA_PROJECTION`) | The Android mechanism that allows a rootless app to capture and process device playback audio. This is what makes the app work without root. |
-| **Foreground service** and **data sync** | Keeps audio processing running reliably while you use other apps, with the required ongoing notification. |
+| **Foreground service**, **data sync** and **media playback** | Keeps audio processing running reliably while you use other apps, with the required ongoing notification. |
 | **Post notifications** | Shows the processing status notification that Android requires for a foreground service. |
-| **Internet** | Used **only** for optional features you explicitly trigger: downloading impulse responses and DDC profiles from public repositories, downloading AutoEq profiles, and opening links you tap. The app does not contact any server on its own for tracking or telemetry. |
+| **Internet** and **network state** | Used for the update check described in section 5, and for features you trigger yourself: downloading impulse responses and DDC profiles from public repositories, downloading AutoEq profiles, and opening links you tap. The app never contacts any server for tracking or telemetry. |
 | **Modify audio settings** | Lets the app configure audio output while processing. |
 | **Receive boot completed** | Optionally restarts processing after a reboot, if you have enabled that setting. |
 | **Wake lock** | Prevents the processing service from being suspended while audio is playing. |
 | **System alert window** | Used for optional on-screen elements such as the effect overlay, where enabled. |
 | **Dump** | Used to read audio session information on supported devices so effects can be applied to the correct output. |
+| **Query all packages** | Lists your installed apps so you can pick which ones to exclude from processing, and shows app names and icons for the apps that are playing. The list stays on your device. |
+| **Install packages** (`REQUEST_INSTALL_PACKAGES`) | Lets the built-in updater hand a release you chose to download from GitHub to Android's own installer. Android asks you to confirm every install. |
+| **Shizuku** | Optional. Used for the one-time setup and for Capture with Shizuku, only if you have Shizuku installed and allow it. |
+| **Notification access** | Optional, off unless you turn it on. Lets the app notice when media players start or stop. The app does not read, store or send the content of your notifications. |
+| **Accessibility service** | Optional, off unless you turn it on for Smooth volume. It only reacts to the volume keys while Smooth volume is working. It does not read the screen or what you type. |
 
 You can revoke any permission at any time through Android's system settings. Doing so
 may stop audio processing from working.
@@ -67,14 +72,22 @@ them. They contain technical diagnostic information, not personal data.
 
 Uninstalling the app removes its settings and locally stored data.
 
-## 5. Optional network features
+## 5. Network use
 
-Some features fetch files from public third-party servers **only when you actively ask
+**Update check.** By default the app asks GitHub whether a newer release of the app
+exists when you open it, at most every six hours. This is a plain request to GitHub's
+public releases API and contains no personal data. If a newer version exists the app
+shows what changed, and nothing is downloaded or installed unless you choose to. You can
+turn the automatic check off under **Settings → Miscellaneous → Check for updates**.
+
+Other features fetch files from public third-party servers **only when you actively ask
 them to**:
 
 - Downloading convolver impulse responses and ViPER DDC profiles from public GitHub
   repositories.
-- Downloading AutoEq headphone correction profiles.
+- Downloading AutoEq headphone correction profiles (from the AutoEq service run by the
+  upstream RootlessJamesDSP author, which you can change in the settings).
+- Downloading an app update you chose to install.
 - Opening project, documentation, or translation links you tap.
 
 When you use these features, your device makes an ordinary web request to that
@@ -83,7 +96,7 @@ website would. The developer does not operate, control, or receive data from tho
 services. Their own privacy policies apply, for example
 [GitHub's Privacy Statement](https://docs.github.com/site-policy/privacy-policies/github-privacy-statement).
 
-The app performs no background network activity for any other purpose.
+Apart from the update check above, the app makes no network requests on its own.
 
 ## 6. Children's privacy
 
