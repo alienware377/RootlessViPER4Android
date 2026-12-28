@@ -388,4 +388,36 @@ class DumpParsersTest {
         println("audio dump ${big.length / 1024} KB: before ${(t1 - t0) / 20_000} us, after ${(t2 - t1) / 20_000} us per parse")
         assertTrue(provider.parse(big, packageOf) { null }.sessions.isNotEmpty())
     }
+
+    @Test
+    fun playersThatAreNotPlayingAreMarked() {
+        val provider = AudioServiceDumpProvider()
+        // 125 is idle, the others have started
+        val parsed = provider.parse(audio31, packageOf) { null }
+        assertEquals(setOf(125), parsed.quietSessions)
+        assertTrue(parsed.isPlaying(123))
+        assertFalse(parsed.isPlaying(125))
+
+        // A session counts as playing while any of its players plays
+        val paused = "AudioPlaybackConfiguration piid:20 deviceId:2 type:android.media.MediaPlayer u/pid:10234/4321 state:paused attr:AudioAttributes: usage=USAGE_MEDIA content=CONTENT_TYPE_MUSIC flags=0x0 tags= bundle=null sessionId:123 mutedState:0\n"
+        assertTrue(provider.parse(audio31 + paused, packageOf) { null }.isPlaying(123))
+        val alone = provider.parse(paused, packageOf) { null }
+        assertEquals(setOf(123), alone.quietSessions)
+
+        // The muted state is not the player state
+        val started = paused.replace("state:paused", "state:started").replace("mutedState:0", "mutedState:paused")
+        assertTrue(provider.parse(started, packageOf) { null }.quietSessions.isEmpty())
+
+        // Older layouts carry the state as well
+        val idle29 = audio29.replace("u/pid:10235/4322 type:android.media.AudioTrack state:started", "u/pid:10235/4322 type:android.media.AudioTrack state:idle")
+        assertEquals(setOf(1001), provider.parse(idle29, packageOf) { refsFor(4321, 4322) }.quietSessions)
+
+        // A sessionless player that is not playing marks its uid
+        val stoppedStream = aaudioLine.replace("state:started", "state:stopped")
+        assertEquals(setOf(10228), provider.parse(stoppedStream + "\n", packageOf) { null }.quietSessionlessUids)
+        assertTrue(provider.parse(audio31Aaudio, packageOf) { null }.quietSessionlessUids.isEmpty())
+    }
+
+    private fun refsFor(vararg pids: Int) =
+        pids.mapIndexed { i, pid -> AudioFlingerServiceDumpUtils.Dataset(1000 + i, pid, null) }
 }

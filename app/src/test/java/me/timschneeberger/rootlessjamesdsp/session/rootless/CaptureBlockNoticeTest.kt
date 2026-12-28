@@ -1,8 +1,12 @@
 package me.timschneeberger.rootlessjamesdsp.session.rootless
 
+import me.timschneeberger.rootlessjamesdsp.R
 import me.timschneeberger.rootlessjamesdsp.model.AudioSessionDumpEntry
 import me.timschneeberger.rootlessjamesdsp.model.rootless.SessionRecordingPolicyEntry
+import me.timschneeberger.rootlessjamesdsp.session.dump.data.AudioPolicyServiceDump
+import me.timschneeberger.rootlessjamesdsp.session.dump.data.AudioServiceDump
 import me.timschneeberger.rootlessjamesdsp.session.rootless.CaptureBlockNotice.App
+import me.timschneeberger.rootlessjamesdsp.session.rootless.CaptureBlockNotice.ShizukuHint
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -141,9 +145,75 @@ class CaptureBlockNoticeTest {
 
     @Test
     fun `Shizuku is only suggested on rootless builds with Android 13 or newer`() {
-        assertTrue(CaptureBlockNotice.suggestsShizuku(isRootless = true, sdkInt = 33))
-        assertTrue(CaptureBlockNotice.suggestsShizuku(isRootless = true, sdkInt = 35))
-        assertFalse(CaptureBlockNotice.suggestsShizuku(isRootless = true, sdkInt = 32))
-        assertFalse(CaptureBlockNotice.suggestsShizuku(isRootless = false, sdkInt = 35))
+        assertEquals(ShizukuHint.TurnOn, CaptureBlockNotice.shizukuHint(isRootless = true, sdkInt = 33, settingOn = false))
+        assertEquals(ShizukuHint.TurnOn, CaptureBlockNotice.shizukuHint(isRootless = true, sdkInt = 35, settingOn = false))
+        assertEquals(ShizukuHint.None, CaptureBlockNotice.shizukuHint(isRootless = true, sdkInt = 32, settingOn = false))
+        assertEquals(ShizukuHint.None, CaptureBlockNotice.shizukuHint(isRootless = false, sdkInt = 35, settingOn = false))
+        assertEquals(ShizukuHint.None, CaptureBlockNotice.shizukuHint(isRootless = false, sdkInt = 35, settingOn = true))
+    }
+
+    @Test
+    fun `with Capture with Shizuku already on the notice does not say to turn it on`() {
+        // This run fell back to screen capture, for example after a restart without Shizuku
+        val hint = CaptureBlockNotice.shizukuHint(isRootless = true, sdkInt = 34, settingOn = true)
+        assertEquals(ShizukuHint.StartShizuku, hint)
+        val parts = CaptureBlockNotice.messageParts(hint, muted = false)
+        assertFalse(R.string.capture_blocked_hint_shizuku_off in parts)
+        assertTrue(R.string.capture_blocked_hint_shizuku_start in parts)
+        assertFalse(CaptureBlockNotice.opensSettings(hint, muted = false))
+    }
+
+    @Test
+    fun `the notice text fits the settings`() {
+        assertEquals(
+            listOf(R.string.capture_blocked_text),
+            CaptureBlockNotice.messageParts(ShizukuHint.None, muted = false)
+        )
+        assertEquals(
+            listOf(R.string.capture_blocked_text, R.string.capture_blocked_hint_shizuku_off),
+            CaptureBlockNotice.messageParts(ShizukuHint.TurnOn, muted = false)
+        )
+        // Unsupported apps not excluded: the app is muted, so the notice says so and how to hear it
+        assertEquals(
+            listOf(R.string.capture_blocked_text_muted, R.string.capture_blocked_hint_exclude),
+            CaptureBlockNotice.messageParts(ShizukuHint.None, muted = true)
+        )
+        assertEquals(
+            listOf(R.string.capture_blocked_text_muted, R.string.capture_blocked_hint_shizuku_off, R.string.capture_blocked_hint_exclude),
+            CaptureBlockNotice.messageParts(ShizukuHint.TurnOn, muted = true)
+        )
+        assertTrue(CaptureBlockNotice.opensSettings(ShizukuHint.TurnOn, muted = false))
+        assertTrue(CaptureBlockNotice.opensSettings(ShizukuHint.None, muted = true))
+        assertFalse(CaptureBlockNotice.opensSettings(ShizukuHint.None, muted = false))
+    }
+
+    @Test
+    fun `a blocked app is left out of the active apps`() {
+        val blocked = listOf(App(10228, "com.example.browser"))
+        assertTrue(CaptureBlockNotice.isBlockedSession(10228, "com.example.browser", blocked))
+        // Rootless sessions may carry only the uid
+        assertTrue(CaptureBlockNotice.isBlockedSession(10228, "10228", blocked))
+        assertFalse(CaptureBlockNotice.isBlockedSession(10300, "com.example.player", blocked))
+        assertFalse(CaptureBlockNotice.isBlockedSession(10228, "com.example.browser", emptyList()))
+    }
+
+    @Test
+    fun `a paused or idle player does not count as playing`() {
+        val dump = AudioServiceDump(
+            hashMapOf(1 to browser, 2 to player, 3 to game),
+            quietSessions = setOf(1, 3)
+        )
+        val playing = CaptureBlockNotice.playingSessions(dump)
+        assertEquals(listOf(player), playing)
+
+        val notice = CaptureBlockNotice()
+        val result = notice.run(playing, listOf(browserBlocks, playerBlocks))
+        assertEquals(listOf("com.example.player"), result.playing.map { it.packageName })
+    }
+
+    @Test
+    fun `a dump without player states counts every session as playing`() {
+        val dump = AudioPolicyServiceDump(hashMapOf(1 to browser, 2 to player), hashMapOf())
+        assertEquals(setOf(browser, player), CaptureBlockNotice.playingSessions(dump).toSet())
     }
 }

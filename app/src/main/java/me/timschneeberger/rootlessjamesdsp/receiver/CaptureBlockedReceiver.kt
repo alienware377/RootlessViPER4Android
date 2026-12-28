@@ -48,5 +48,12 @@ class CaptureBlockedReceiver : BroadcastReceiver(), KoinComponent {
                 .putStringSet(key, dismissed(context, preferences) + packageName)
                 .apply()
         }
+
+        /** Every app is reported again, as before any "don't show again". */
+        fun clearDismissed(context: Context, preferences: Preferences.App) {
+            preferences.preferences.edit()
+                .remove(context.getString(R.string.key_capture_blocked_dismissed))
+                .apply()
+        }
     }
 }

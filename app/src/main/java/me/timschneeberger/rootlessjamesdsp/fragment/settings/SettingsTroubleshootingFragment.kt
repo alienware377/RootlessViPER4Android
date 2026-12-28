@@ -12,12 +12,14 @@ import androidx.preference.Preference
 import me.timschneeberger.rootlessjamesdsp.BuildConfig
 import me.timschneeberger.rootlessjamesdsp.R
 import me.timschneeberger.rootlessjamesdsp.preference.MaterialSwitchPreference
+import me.timschneeberger.rootlessjamesdsp.receiver.CaptureBlockedReceiver
 import me.timschneeberger.rootlessjamesdsp.service.NotificationListenerService
 import me.timschneeberger.rootlessjamesdsp.session.dump.DumpManager
 import me.timschneeberger.rootlessjamesdsp.utils.Constants
 import me.timschneeberger.rootlessjamesdsp.utils.extensions.ContextExtensions.showAlert
 import me.timschneeberger.rootlessjamesdsp.utils.extensions.ContextExtensions.toast
 import me.timschneeberger.rootlessjamesdsp.utils.isRootless
+import me.timschneeberger.rootlessjamesdsp.utils.preferences.Preferences
 import me.timschneeberger.rootlessjamesdsp.utils.sdkAbove
 import org.koin.android.ext.android.inject
 import java.io.File
@@ -27,6 +29,10 @@ import java.io.OutputStreamWriter
 class SettingsTroubleshootingFragment : SettingsBaseFragment() {
 
     private val dumpManager: DumpManager by inject()
+    private val preferences: Preferences.App by inject()
+    private val captureBlockedReset by lazy {
+        findPreference<Preference>(getString(R.string.key_troubleshooting_capture_blocked_reset))
+    }
 
     override fun onCreatePreferences(savedInstanceState: Bundle?, rootKey: String?) {
         preferenceManager.sharedPreferencesName = Constants.PREF_APP
@@ -142,6 +148,29 @@ class SettingsTroubleshootingFragment : SettingsBaseFragment() {
         findPreference<EditTextPreference>(getString(R.string.key_session_continuous_polling_rate))?.setOnBindEditTextListener { editText ->
             editText.inputType = InputType.TYPE_CLASS_NUMBER
         }
+
+        // Only the rootless app tells about apps that block audio capture
+        captureBlockedReset?.isVisible = isRootless()
+        captureBlockedReset?.setOnPreferenceClickListener {
+            CaptureBlockedReceiver.clearDismissed(requireContext(), preferences)
+            requireContext().toast(R.string.capture_blocked_reset_done)
+            updateCaptureBlockedReset()
+            true
+        }
+        updateCaptureBlockedReset()
+    }
+
+    override fun onResume() {
+        super.onResume()
+        // A notice may have been turned off while this screen was in the background
+        updateCaptureBlockedReset()
+    }
+
+    private fun updateCaptureBlockedReset() {
+        val pref = captureBlockedReset ?: return
+        val any = CaptureBlockedReceiver.dismissed(requireContext(), preferences).isNotEmpty()
+        pref.isEnabled = any
+        pref.setSummary(if (any) R.string.capture_blocked_reset_summary else R.string.capture_blocked_reset_summary_none)
     }
 
     companion object {

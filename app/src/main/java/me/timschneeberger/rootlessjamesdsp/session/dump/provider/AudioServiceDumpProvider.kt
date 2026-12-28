@@ -53,6 +53,11 @@ class AudioServiceDumpProvider : ISessionDumpProvider {
         val sessions = hashMapOf<Int, AudioSessionDumpEntry>()
         val sessionless = mutableListOf<AudioSessionDumpEntry>()
         val flingerSessions = mutableMapOf<Int /* uid */, MutableSet<Int> /* sid */>()
+        // A session or sessionless uid is quiet when none of its players has started
+        val seenSessions = mutableSetOf<Int>()
+        val startedSessions = mutableSetOf<Int>()
+        val seenSessionlessUids = mutableSetOf<Int>()
+        val startedSessionlessUids = mutableSetOf<Int>()
 
         // Each pattern is read through once; the older ones only when the newer finds nothing.
         var matches = PLAYBACK_CONF_REGEX_31.findAll(dump).toList()
@@ -107,12 +112,15 @@ class AudioServiceDumpProvider : ISessionDumpProvider {
 
                 val pkg = packageOf(uid) ?: uid.toString()
                 val entry = AudioSessionDumpEntry(uid, pkg, usage, content)
+                val started = isStarted(it.value)
                 // -1: no session, as AAudio streams report. The flinger may list the session of
                 // the AudioTrack behind the stream under the same pid.
                 if(sid < 0)
                 {
                     Timber.d("Player without a session id: p/uid=$pid/$uid; sid=$sid; usage=$usage; content=$content")
                     sessionless.add(entry)
+                    seenSessionlessUids.add(uid)
+                    if (started) startedSessionlessUids.add(uid)
                     sidPidLookupMap[pid]?.takeIf { it > 0 }?.let { flingerSid ->
                         Timber.d("SID lookup via AudioFlinger for p/uid=$pid/$uid => sid=$flingerSid")
                         flingerSessions.getOrPut(uid) { mutableSetOf() }.add(flingerSid)
@@ -120,6 +128,8 @@ class AudioServiceDumpProvider : ISessionDumpProvider {
                     return@next
                 }
                 sessions[sid] = entry
+                seenSessions.add(sid)
+                if (started) startedSessions.add(sid)
             } catch (ex: NumberFormatException) {
                 Timber.e("Failed to parse match")
                 Timber.e(ex)
@@ -127,7 +137,13 @@ class AudioServiceDumpProvider : ISessionDumpProvider {
         }
 
         Timber.d("Dump processed")
-        return AudioServiceDump(sessions, sessionless, flingerSessions)
+        return AudioServiceDump(
+            sessions,
+            sessionless,
+            flingerSessions,
+            quietSessions = seenSessions - startedSessions,
+            quietSessionlessUids = seenSessionlessUids - startedSessionlessUids
+        )
     }
 
     override fun dumpString(context: Context): String {
@@ -143,8 +159,17 @@ class AudioServiceDumpProvider : ISessionDumpProvider {
         return sb.toString()
     }
 
+    /** Whether the player on [line] is playing. A line without a state counts as playing. */
+    private fun isStarted(line: String): Boolean {
+        val state = PLAYER_STATE_REGEX.find(line)?.groupValues?.get(1) ?: return true
+        return state.equals("started", ignoreCase = true)
+    }
+
     companion object {
         const val TARGET_SERVICE = "audio"
+
+        // The player state, such as started, paused, idle or stopped
+        private val PLAYER_STATE_REGEX = """\bstate:(\w+)""".toRegex()
 
         // API 29 (No session id)
         private val PLAYBACK_CONF_REGEX_29 = """ID:\d+.*u\/pid:(\d+)\/(\d+).*usage=(\w+).*content=(\w+)""".toRegex()

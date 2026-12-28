@@ -1,8 +1,10 @@
 package me.timschneeberger.rootlessjamesdsp.session.rootless
 
+import me.timschneeberger.rootlessjamesdsp.R
 import me.timschneeberger.rootlessjamesdsp.capture.ShizukuCapturePolicy
 import me.timschneeberger.rootlessjamesdsp.model.AudioSessionDumpEntry
 import me.timschneeberger.rootlessjamesdsp.model.rootless.SessionRecordingPolicyEntry
+import me.timschneeberger.rootlessjamesdsp.session.dump.data.ISessionInfoDump
 
 /**
  * Decides when to point out that a playing app blocks audio capture.
@@ -14,7 +16,8 @@ import me.timschneeberger.rootlessjamesdsp.model.rootless.SessionRecordingPolicy
  * there.
  *
  * Everything comes from what a poll has already read: the session dump says
- * who is playing, the capture allowlist log says who blocks capture. Each
+ * who is playing (see [playingSessions]), the capture allowlist log says who
+ * blocks capture. Each
  * app is reported once per processing start (see [reset]); an app whose
  * notice was turned off for good is not reported at all.
  *
@@ -40,7 +43,7 @@ class CaptureBlockNotice {
 
     /**
      * @param screenCapture whether processing runs with screen capture right now
-     * @param sessions what the session dump lists
+     * @param sessions the playing sessions of the dump, see [playingSessions]
      * @param policies the capture allowlist log, by package
      * @param skipped whether the app list leaves an app out of processing (by uid and package)
      * @param dismissed the packages whose notice was turned off for good; only read when needed
@@ -66,12 +69,22 @@ class CaptureBlockNotice {
         }
         if (found.isEmpty()) return NONE
 
-        val muted = dismissed()
+        val turnedOff = dismissed()
         val playing = found.values
-            .filter { it.packageName !in muted }
+            .filter { it.packageName !in turnedOff }
             .sortedBy { it.packageName }
         val fresh = playing.filter { reported.add(it.packageName) }
         return Result(playing, fresh)
+    }
+
+    /** What the notice says about Capture with Shizuku. */
+    enum class ShizukuHint {
+        /** Not available: the rooted app, or Android 12 and older. */
+        None,
+        /** The setting is off: turning it on lets the app be processed. */
+        TurnOn,
+        /** The setting is on, but this run fell back to screen capture. */
+        StartShizuku,
     }
 
     companion object {
@@ -85,8 +98,46 @@ class CaptureBlockNotice {
         private fun matches(policy: SessionRecordingPolicyEntry, session: AudioSessionDumpEntry) =
             (policy.uid > 0 && policy.uid == session.uid) || policy.packageName == session.packageName
 
-        /** Whether the notice may point to Capture with Shizuku: rootless builds on Android 13 or newer. */
-        fun suggestsShizuku(isRootless: Boolean, sdkInt: Int): Boolean =
-            isRootless && sdkInt >= ShizukuCapturePolicy.MIN_SDK
+        /**
+         * The sessions of [dump] whose players are playing. An app keeps a
+         * paused or stopped player around for a while, and that is no reason
+         * for a notice. A dump that has no player state counts all of them.
+         */
+        fun playingSessions(dump: ISessionInfoDump): List<AudioSessionDumpEntry> =
+            dump.sessions.filterKeys(dump::isPlaying).values.toList()
+
+        fun shizukuHint(isRootless: Boolean, sdkInt: Int, settingOn: Boolean): ShizukuHint = when {
+            !isRootless || sdkInt < ShizukuCapturePolicy.MIN_SDK -> ShizukuHint.None
+            settingOn -> ShizukuHint.StartShizuku
+            else -> ShizukuHint.TurnOn
+        }
+
+        /**
+         * The sentences of the notice, as string resources, in order. The
+         * first one names the app. [muted] is for apps that are captured
+         * anyway because "Exclude unsupported apps" is off: they stay muted,
+         * so nothing of them is heard at all.
+         */
+        fun messageParts(hint: ShizukuHint, muted: Boolean): List<Int> = buildList {
+            add(if (muted) R.string.capture_blocked_text_muted else R.string.capture_blocked_text)
+            when (hint) {
+                ShizukuHint.None -> {}
+                ShizukuHint.TurnOn -> add(R.string.capture_blocked_hint_shizuku_off)
+                ShizukuHint.StartShizuku -> add(R.string.capture_blocked_hint_shizuku_start)
+            }
+            if (muted)
+                add(R.string.capture_blocked_hint_exclude)
+        }
+
+        /** Whether the notice should open the settings, where each of its hints can be acted on. */
+        fun opensSettings(hint: ShizukuHint, muted: Boolean): Boolean =
+            hint == ShizukuHint.TurnOn || muted
+
+        /**
+         * Whether a session belongs to one of the [blocked] apps. Those are
+         * left out of the "Active apps" line: nothing of them is processed.
+         */
+        fun isBlockedSession(uid: Int, packageName: String, blocked: Collection<App>): Boolean =
+            blocked.any { it.uid == uid || it.packageName == packageName }
     }
 }

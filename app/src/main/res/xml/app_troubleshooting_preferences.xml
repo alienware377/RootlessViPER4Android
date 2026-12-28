@@ -114,6 +114,13 @@
             app:summaryOff="@string/session_exclude_restricted_off"
             app:summaryOn="@string/session_exclude_restricted_on"
             app:iconSpaceReserved="false" />
+
+        <Preference
+            android:key="@string/key_troubleshooting_capture_blocked_reset"
+            android:title="@string/capture_blocked_reset"
+            android:summary="@string/capture_blocked_reset_summary"
+            android:persistent="false"
+            app:iconSpaceReserved="false" />
     </PreferenceCategory>
 
 </PreferenceScreen>

@@ -30,7 +30,10 @@
     <string name="notification_processing_legacy">Tap to open RootlessViPER4Android</string>
     <string name="capture_blocked_title">%1$s can\'t be processed</string>
     <string name="capture_blocked_text">%1$s doesn\'t let other apps capture its audio, so screen capture can\'t process it.</string>
-    <string name="capture_blocked_text_shizuku">%1$s doesn\'t let other apps capture its audio, so screen capture can\'t process it. To process it, turn on Capture with Shizuku in Settings &gt; Audio processing.</string>
+    <string name="capture_blocked_text_muted">%1$s doesn\'t let other apps capture its audio, so screen capture can\'t process it, and it stays muted while processing runs.</string>
+    <string name="capture_blocked_hint_shizuku_off">To process it, turn on Capture with Shizuku in Settings &gt; Audio processing.</string>
+    <string name="capture_blocked_hint_shizuku_start">Capture with Shizuku is on, but it couldn\'t be used this time. Make sure Shizuku is running, then start processing again to process it.</string>
+    <string name="capture_blocked_hint_exclude">To hear it without processing, turn on Exclude unsupported apps in Settings &gt; Troubleshooting.</string>
     <string name="action_capture_blocked_dismiss">Don\'t show again for this app</string>
 
     <!-- Recording the processed audio -->
@@ -749,6 +752,10 @@
     <string name="session_exclude_restricted">Exclude unsupported apps</string>
     <string name="session_exclude_restricted_off">Apps blocking audio capture stay muted (default Android behavior)</string>
     <string name="session_exclude_restricted_on">Apps blocking audio capture are excluded and remain unprocessed (recommended)</string>
+    <string name="capture_blocked_reset">Show capture block notices again</string>
+    <string name="capture_blocked_reset_summary">Brings back the notices you turned off with \"Don\'t show again\" for apps that block audio capture</string>
+    <string name="capture_blocked_reset_summary_none">No notices are turned off</string>
+    <string name="capture_blocked_reset_done">Capture block notices will be shown again</string>
     <string name="output_header">Processed audio output</string>
     <string name="output_legacy_unknown_type">Play processed audio as an unknown type</string>
     <string name="output_legacy_unknown_type_off">Processed audio plays as media, so Android Auto and similar features can send it to the car or another device (recommended)</string>

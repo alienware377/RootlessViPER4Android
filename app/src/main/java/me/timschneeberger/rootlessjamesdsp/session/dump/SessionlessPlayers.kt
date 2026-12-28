@@ -35,11 +35,14 @@ internal object SessionlessPlayers {
 
         val sessions = HashMap(dump.sessions)
         val resolved = mutableSetOf<Int>()
+        // Keys that stand in for a player that is not playing are not playing either
+        val quiet = mutableSetOf<Int>()
         val known = policy?.sessions.orEmpty()
 
         dump.sessionlessPlayers.forEach next@ { player ->
             if (!player.isUsageRecordable())
                 return@next
+            val playerQuiet = player.uid in dump.quietSessionlessUids
 
             val found = known.filter { (sid, entry) ->
                 sid > 0 && entry.uid == player.uid && entry.hasSameUsage(player) &&
@@ -49,6 +52,7 @@ internal object SessionlessPlayers {
                 Timber.d("Player without a session id ($player) resolved to sessions ${found.keys}")
                 sessions.putAll(found)
                 resolved.addAll(found.keys)
+                if (playerQuiet) quiet.addAll(found.keys)
                 return@next
             }
 
@@ -60,14 +64,20 @@ internal object SessionlessPlayers {
                 Timber.d("Player without a session id ($player) resolved to sessions $byPid by pid")
                 byPid.forEach { sessions[it] = player }
                 resolved.addAll(byPid)
+                if (playerQuiet) quiet.addAll(byPid)
             }
             // Session 0 is the output mix, shared by every app: it does not count as the uid's.
             else if (sessions.none { (sid, it) -> sid != 0 && it.uid == player.uid && it.isUsageRecordable() }) {
                 Timber.d("No session found for player without a session id ($player)")
                 sessions[keyFor(player.uid)] = player
+                if (playerQuiet) quiet.add(keyFor(player.uid))
             }
         }
 
-        return dump.copy(sessions = sessions, resolvedSessions = dump.resolvedSessions + resolved)
+        return dump.copy(
+            sessions = sessions,
+            resolvedSessions = dump.resolvedSessions + resolved,
+            quietSessions = dump.quietSessions + quiet
+        )
     }
 }

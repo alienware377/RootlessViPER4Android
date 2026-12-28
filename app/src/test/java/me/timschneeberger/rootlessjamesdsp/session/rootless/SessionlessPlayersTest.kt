@@ -299,4 +299,25 @@ class SessionlessPlayersTest {
             Timber.uproot(tree)
         }
     }
+
+    @Test
+    fun aSessionFoundForAPausedPlayerIsNotPlaying() {
+        val dump = AudioServiceDump(
+            hashMapOf(),
+            listOf(media(10228), media(10300)),
+            flingerSessions = mapOf(10300 to setOf(900)),
+            quietSessionlessUids = setOf(10228, 10300)
+        )
+        // Found in the policy dump, by pid, and kept under a placeholder
+        val byPolicy = SessionlessPlayers.resolve(dump, policy(4321 to media(10228)))
+        assertFalse(byPolicy.isPlaying(4321))
+        assertFalse(byPolicy.isPlaying(900))
+        val alone = SessionlessPlayers.resolve(dump.copy(flingerSessions = emptyMap()), null)
+        assertFalse(alone.isPlaying(SessionlessPlayers.keyFor(10228)))
+
+        // A playing one stays playing
+        val playing = SessionlessPlayers.resolve(dump.copy(quietSessionlessUids = emptySet()), policy(4321 to media(10228)))
+        assertTrue(playing.isPlaying(4321))
+        assertTrue(playing.isPlaying(900))
+    }
 }

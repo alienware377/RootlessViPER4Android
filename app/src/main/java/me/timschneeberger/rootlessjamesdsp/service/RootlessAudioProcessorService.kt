@@ -127,7 +127,7 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
     // Apps that are playing but block audio capture, so screen capture cannot process them
     private val captureBlockNotice = CaptureBlockNotice()
     @Volatile
-    private var notificationBlockedPackages: List<String> = emptyList()
+    private var notificationBlocked: List<CaptureBlockNotice.App> = emptyList()
 
     // Idle detection
     @Volatile
@@ -161,7 +161,7 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
     // shows the end state.
     private val statusNotificationPush = Runnable {
         if (!isServiceDisposing)
-            ServiceNotificationHelper.pushServiceNotification(this, notificationSessions, notificationBlockedPackages)
+            ServiceNotificationHelper.pushServiceNotification(this, notificationSessions, notificationBlocked)
     }
 
     // A new app or system language: the status text is posted again in it.
@@ -391,9 +391,12 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
         notificationManager.cancel(Notifications.ID_SERVICE_APPCOMPAT)
         notificationManager.cancel(Notifications.ID_SHIZUKU_CAPTURE_LOST)
 
-        // A new start: each app that blocks capture may be reported once again
+        // A new start: each app that blocks capture may be reported once again,
+        // and the notices of the last run may no longer be true (this run may
+        // use the Shizuku method, which reaches those apps)
         captureBlockNotice.reset()
-        notificationBlockedPackages = emptyList()
+        notificationBlocked = emptyList()
+        ServiceNotificationHelper.cancelCaptureBlockedNotifications(this)
 
         if (wantsShizuku) {
             shizukuStartHasWaiter = (flags and START_FLAG_REDELIVERY) == 0
@@ -483,6 +486,8 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
 
         preferences.unregisterOnSharedPreferenceChangeListener(preferencesListener)
         notificationManager.cancel(Notifications.ID_SERVICE_STATUS)
+        // Nothing is processed any more, so what they say is out of date
+        ServiceNotificationHelper.cancelCaptureBlockedNotifications(this)
 
         stopSelf()
         super.onDestroy()
@@ -649,23 +654,32 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
 
         val result = captureBlockNotice.update(
             screenCapture = !shizukuCapture && mediaProjection != null,
-            sessions = dump.sessions.values,
+            sessions = CaptureBlockNotice.playingSessions(dump),
             policies = sessionManager.sessionPolicyDatabase.entries(),
             skipped = ::isLeftOut,
             dismissed = { CaptureBlockedReceiver.dismissed(this, preferences) },
         )
 
         if (result.fresh.isNotEmpty()) {
-            val suggestShizuku = CaptureBlockNotice.suggestsShizuku(isRootless(), Build.VERSION.SDK_INT)
+            val hint = CaptureBlockNotice.shizukuHint(
+                isRootless(),
+                Build.VERSION.SDK_INT,
+                settingOn = preferences.get<Boolean>(R.string.key_capture_shizuku)
+            )
+            // Not excluded: the app is captured anyway, gives silence and stays muted
+            val muted = !excludeRestrictedSessions
             result.fresh.forEach {
-                Timber.i("${it.packageName} is playing but blocks audio capture; it cannot be processed with screen capture")
-                ServiceNotificationHelper.pushCaptureBlockedNotification(this, it.packageName, suggestShizuku)
+                Timber.i("${it.packageName} is playing but blocks audio capture; it cannot be processed with screen capture (muted=$muted)")
+                ServiceNotificationHelper.pushCaptureBlockedNotification(this, it.packageName, hint, muted)
             }
         }
 
-        val playing = result.playing.map { it.packageName }
-        if (playing != notificationBlockedPackages) {
-            notificationBlockedPackages = playing
+        showBlocked(result.playing)
+    }
+
+    private fun showBlocked(apps: List<CaptureBlockNotice.App>) {
+        if (apps != notificationBlocked) {
+            notificationBlocked = apps
             scheduleStatusNotification()
         }
     }
@@ -693,6 +707,16 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
                 // Shizuku capture reaches those apps anyway, nothing to rebuild
                 if (!shizukuCapture)
                     requestAudioRecordRecreation()
+            }
+            getString(R.string.key_capture_blocked_dismissed) -> {
+                // A notice turned off for good: the status text stops naming
+                // the app right away, not only at the next poll, which may be
+                // a long time off without continuous polling. A cleared list
+                // asks for a poll, which names the apps again.
+                val turnedOff = CaptureBlockedReceiver.dismissed(this, preferences)
+                showBlocked(notificationBlocked.filter { it.packageName !in turnedOff })
+                if (turnedOff.isEmpty() && !isServiceDisposing)
+                    sessionManager.pollOnce(false)
             }
             getString(R.string.key_blocklist_allowlist_mode) -> {
                 allowlistMode = preferences.get<Boolean>(R.string.key_blocklist_allowlist_mode)
