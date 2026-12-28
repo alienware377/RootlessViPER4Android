@@ -211,7 +211,7 @@ Törlés</string>
     <string name="limit_session_control_conflict_title">Más hangeffektus-alkalmazások letiltása</string>
     <string name="limit_session_control_conflict">Az Android beépített dinamikus feldolgozási effektusát használó hangeffektus-alkalmazások zavarják ezt az alkalmazást.</string>
     <string name="limit_unsupported_apps_title">Nem támogatott médiaalkalmazások</string>
-    <string name="limit_unsupported_apps">A belső hangrögzítést blokkoló alkalmazások feldolgozatlanok maradnak (pl. Spotify, Google Chrome).</string>
+    <string name="limit_unsupported_apps">A belső hangrögzítést blokkoló alkalmazások (pl. Spotify, Google Chrome) képernyőrögzítéssel nem dolgozhatók fel. A feldolgozásukhoz kapcsold be a Beállításokban a Capture with Shizuku opciót (Android 13 vagy újabb).</string>
     <string name="limit_hw_accel_title">HW-gyorsított hanglejátszási problémák</string>
     <string name="limit_hw_accel">HW-gyorsított hanglejátszás (gyors sávok) néha duplikált hangot okozhat, vagy bizonyos körülmények között megölheti a JamesDSP-t. Adja hozzá az érintett zenelejátszót a kizárt alkalmazások listájához, nehogy a JamesDSP átirányítsa azt.</string>
     <string name="limit_detect_delay_title">Az audio munkamenet észlelésének késleltetése</string>

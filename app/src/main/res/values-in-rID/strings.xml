@@ -237,7 +237,7 @@
     <string name="limit_session_control_conflict_title">Matikan audio effect lainnya</string>
     <string name="limit_session_control_conflict">Aplikasi audio effect menggunakan Pemrosesan Effect Dinamis bawaan Android bentrok dengan aplikasi ini.</string>
     <string name="limit_unsupported_apps_title">Aplikasi media tidak didukung</string>
-    <string name="limit_unsupported_apps">Aplikasi memblokir penangkapan audio internal tidak diproses (cth: Spotify, Google Chrome).</string>
+    <string name="limit_unsupported_apps">Aplikasi yang memblokir penangkapan audio internal (cth: Spotify, Google Chrome) tidak diproses melalui perekaman layar. Untuk memprosesnya, aktifkan Capture with Shizuku (Android 13 atau lebih baru) di Pengaturan &gt; Pemrosesan audio.</string>
     <string name="limit_hw_accel_title">Masalah pemutar audio yang HW-accelerated</string>
     <string name="limit_hw_accel">Audio playback dengan HW-accelerated (fast tracks) terkadang menyebabkan duplikasi suara atau menonaktifkan JamesDSP dalam beberapa kejadian. Tambahkan pemutar musik yang menjadi penyebab ke dalam daftar pengecualian untuk mencegahnya.</string>
     <string name="limit_detect_delay_title">Deteksi sesi audio delay</string>

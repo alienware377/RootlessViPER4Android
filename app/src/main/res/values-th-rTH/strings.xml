@@ -238,7 +238,7 @@
     <string name="limit_session_control_conflict_title">ปิดใช้งานแอปเอฟเฟ็กต์เสียงอื่นๆ</string>
     <string name="limit_session_control_conflict">แอพเอฟเฟกต์เสียงที่ใช้เอฟเฟกต์ Dynamic Processing ในตัวของ Android รบกวนแอพนี้ </string>
     <string name="limit_unsupported_apps_title">แอปสื่อที่ไม่รองรับ</string>
-    <string name="limit_unsupported_apps">แอปที่ปิดกั้นการบันทึกเสียงภายในเครื่องยังคงไม่ประมวลผล (เช่น Spotify, Google Chrome)</string>
+    <string name="limit_unsupported_apps">แอปที่ปิดกั้นการบันทึกเสียงภายในเครื่อง (เช่น Spotify, Google Chrome) จะไม่ได้รับการประมวลผลผ่านการบันทึกหน้าจอ หากต้องการประมวลผล ให้เปิด Capture with Shizuku (Android 13 ขึ้นไป) ใน \'การตั้งค่า &gt; การประมวลผลเสียง\'</string>
     <string name="limit_hw_accel_title">ปัญหาการเล่นเสียงที่เร่งด้วย HW</string>
     <string name="limit_hw_accel">การเล่นเสียงที่เร่งด้วย HW (เพลงเร็ว) บางครั้งอาจทำให้เสียงซ้ำหรือทำให้ JamesDSP หยุดทำงานในบางกรณี  โปรดเพิ่มเครื่องเล่นเพลงที่ได้รับผลกระทบไปยังรายการแอปที่ยกเว้นเพื่อป้องกันไม่ให้ JamesDSP เปลี่ยนเส้นทางใหม่</string>
     <string name="limit_detect_delay_title">ความล่าช้าในการตรวจหาเซสชันเสียง</string>

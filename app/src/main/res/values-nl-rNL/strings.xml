@@ -237,7 +237,7 @@
     <string name="limit_session_control_conflict_title">Andere audio-effect apps uitschakelen</string>
     <string name="limit_session_control_conflict">Audio-effect apps, die Android\'s ingebouwde Dynamische Verwerkingseffect gebruiken, verstoren deze app.</string>
     <string name="limit_unsupported_apps_title">Niet-ondersteunde media apps</string>
-    <string name="limit_unsupported_apps">Apps die interne audio-opname blokkeren blijven onverwerkt (bijv. Spotify, Google Chrome).</string>
+    <string name="limit_unsupported_apps">Apps die interne audio-opname blokkeren (bijv. Spotify, Google Chrome) worden niet verwerkt via schermopname. Zet Capture with Shizuku (Android 13 of nieuwer) aan in Instellingen &gt; Audio-verwerking om ze te verwerken.</string>
     <string name="limit_hw_accel_title">Problemen met HW-versnelde afspelende audio</string>
     <string name="limit_hw_accel">HW-versnelde afspelende audio (snelle tracks) kan in sommige omstandigheden dubbele audio veroorzaken of JamesDSP beëindigen. Voeg de betrokken muziekspeler toe aan de lijst met uitgesloten apps om te voorkomen dat JamesDSP deze omleidt.</string>
     <string name="limit_detect_delay_title">Audio-sessie detectie vertraging</string>

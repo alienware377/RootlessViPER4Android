@@ -1,46 +1,30 @@
-Use JamesDSP as a system-wide audio processing engine without any root access.
+Unofficial community project. Not made by, or affiliated with, the ViPER's Audio team or the original ViPER4Android. ViPER4Android is a trademark of its respective owners.
 
-This app has several limitations that may be deal-breaking to some people; please read this whole document before using the app. Shizuku (Android 11+) or ADB access via a computer is required for the initial setup.
+RootlessViPER4Android (RV4A) is a free, open-source, system-wide equalizer and audio effects app for Android 10 and newer. It is a fork of RootlessJamesDSP by Tim Schneeberger, runs on the open-source JamesDSP engine by James Fung, and adds its own re-implementations of the classic ViPER4Android effects. It works without root.
 
-JamesDSP supports the following audio effects:
-* Limiter control
-* Output gain control
-* Auto dynamic range compressor
-* Dynamic bass boost
-* Interpolating FIR equalizer
-* Arbitrary response equalizer (Graphic EQ)
-* ViPER-DDC
-* Convolver
-* Live-programmable DSP (scripting engine for audio effects)
-* Analog modelling
-* Soundstage wideness
-* Crossfeed
-* Virtual room effect (reverb)
+<b>ViPER-style effects</b>
+Playback gain control (AGC), FET compressor, ViPER-DDC headphone correction (449 DDC profiles included), spectrum extension, FIR equalizer, convolver, field surround, differential surround, headphone surround+, reverberation, dynamic system (19 device presets plus a custom mode), tube simulator (6N1J), ViPER bass, ViPER clarity, auditory system protection (Cure+) and speaker optimization.
 
-Additionally, this app integrates directly with AutoEQ. Using AutoEQ integration, you can search and import frequency responses that aim to correct your headphone to a neutral sound. Go to 'Arbitrary response equalizer > Magnitude response > AutoEQ profiles' to get started.
+<b>JamesDSP tools</b>
+Output limiter, auto-loudness compander, bass boost, dual-band bass exciter, stereo widener, crossfeed, virtual room reverb, graphic EQ with AutoEQ import, and the Liveprog (EEL2) scripting engine with up to four scripts at once.
 
---- Limitations
-* Apps blocking internal audio capture remain unprocessed (e.g., Spotify, Google Chrome)
-* Apps using some types of HW-accelerated playback may cause issues and need to be manually excluded (e.g., some Unity games)
-* Cannot coexist with (some) other audio effect apps (e.g., Wavelet and other apps that make use of the `DynamicsProcessing` Android API)
+<b>More</b>
+* Parametric equalizer: drag bands on the curve, with undo
+* Echo / delay with mono, stereo and ping-pong modes
+* Reorder the effect chain, and reorder, hide and group the effect cards
+* Presets, and with Per-device profiles a preset for each output (speaker, wired, Bluetooth, USB, HDMI)
+* Backups of your effect settings, presets, library files, app settings and excluded apps
+* Per-app exclude list
+* No ads, no analytics, no tracking. All audio is processed on your device
+* Checks GitHub for a new version when opened (at most every six hours). This can be turned off in Settings, Miscellaneous
 
+<b>How it works and limitations</b>
+* Without root, Android only lets the app process audio it is allowed to capture. A one-time setup is needed, with Shizuku (Android 11 and newer) or a computer (adb). The app guides you through it
+* Apps that block audio capture (for example Spotify or Google Chrome) are not processed with the standard screen capture method. Capture with Shizuku (Android 13 and newer, experimental) processes them too
+* Calls and some protected media may not be processed
+* Android shows a notification while processing is running
 
-- Apps confirmed working:
-* YouTube
-* YouTube Music
-* Amazon Music
-* Deezer
-* Poweramp
-* Substreamer
-* Twitch
-* ...
+Rooted phones have a separate app, RootfulViPER4Android, with a Magisk module. Both are on the GitHub releases page.
 
-- Unsupported apps include:
-* Spotify (Note: Spotify ReVanced patch is required to support Spotify)
-* Google Chrome
-* SoundCloud
-* ...
-
---- Translation
-Please help us translate this app here: https://crowdin.com/project/rootlessjamesdsp
-To request a new language that isn't enabled on Crowdin yet, please open an issue here on GitHub and I will turn it on.
+Source code, full feature list and help: https://github.com/alienware377/RootlessViPER4Android
+License: GPL-3.0

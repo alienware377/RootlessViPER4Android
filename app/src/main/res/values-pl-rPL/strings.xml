@@ -238,7 +238,7 @@ Graphic eq</string>
     <string name="limit_session_control_conflict_title">Wyłącz inne aplikacje efektu audio</string>
     <string name="limit_session_control_conflict">Aplikacje z efektem dźwiękowym używające wbudowanego efektu Dynamicznego Przetwarzania Androida zakłócają funkcjonowanie aplikacji.</string>
     <string name="limit_unsupported_apps_title">Nieobsługiwane aplikacje multimediów</string>
-    <string name="limit_unsupported_apps">Aplikacje blokujące wewnętrzne przechwytywanie dźwięku pozostają nieprzetworzone (np. Spotify, Google Chrome).</string>
+    <string name="limit_unsupported_apps">Aplikacje blokujące wewnętrzne przechwytywanie dźwięku (np. Spotify, Google Chrome) nie są przetwarzane przy przechwytywaniu ekranu. Aby były przetwarzane, włącz Capture with Shizuku (Android 13 lub nowszy) w sekcji Ustawienia &gt; Przetwarzanie audio.</string>
     <string name="limit_hw_accel_title">Problemy z odtwarzaniem dźwięku przyspieszonego HW</string>
     <string name="limit_hw_accel">HW-accelerated audio odtwarzanie (szybkie utwory) może czasami powodować duplikat dźwięku lub zabijanie JamesDSP w niektórych okolicznościach. Dodaj dotknięty odtwarzaczem muzyki do listy wykluczonych aplikacji, aby zapobiec przekierowaniu go przez JamesDSP.</string>
     <string name="limit_detect_delay_title">Opóźnienie wykrywania sesji audio</string>

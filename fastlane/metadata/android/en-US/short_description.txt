@@ -1,1 +1,1 @@
-System-wide JamesDSP audio processing engine for non-rooted Android devices.
+System-wide equalizer and ViPER-style audio effects, based on JamesDSP, no root

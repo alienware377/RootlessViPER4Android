@@ -234,7 +234,7 @@
     <string name="limit_session_control_conflict_title">Zakažte další aplikace zvukových efektů</string>
     <string name="limit_session_control_conflict">Aplikace pro zvukové efekty, které používají vestavěný dynamický efekt Androidu, narušují tuto aplikaci.</string>
     <string name="limit_unsupported_apps_title">Nepodporované aplikace médií</string>
-    <string name="limit_unsupported_apps">Aplikace blokující interní záznam zvuku zůstávají nezpracované (např. Spotify, Google Chrome).</string>
+    <string name="limit_unsupported_apps">Aplikace blokující interní záznam zvuku (např. Spotify, Google Chrome) se pomocí záznamu obrazovky nezpracují. Pro jejich zpracování zapněte Capture with Shizuku (Android 13 a novější) v Nastavení &gt; Zpracování audia.</string>
     <string name="limit_hw_accel_title">Problémy při přehrávání HW akcelerovaného zvuku</string>
     <string name="limit_hw_accel">HW akcelerovné přehrávání zvuku může za určitých okolností způsobit duplicitní zvuk nebo shodit JamesDSP. Přidejte prosím problémový hudební přehrávač do seznamu vyloučených aplikací, aby se zabránilo jeho zpracování.</string>
     <string name="limit_detect_delay_title">Zpoždění detekce zvukové relace</string>

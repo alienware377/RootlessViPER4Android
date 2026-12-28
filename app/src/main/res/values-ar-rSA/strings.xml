@@ -237,7 +237,7 @@
     <string name="limit_session_control_conflict_title">تعطيل تطبيقات تأثير الصوت الأخرى</string>
     <string name="limit_session_control_conflict">تطبيقات التأثير الصوتي باستخدام تأثير المعالجة الديناميكية المدمج في اندرويد يتداخل مع هذا التطبيق.</string>
     <string name="limit_unsupported_apps_title">تطبيقات الوسائط غير المدعومة</string>
-    <string name="limit_unsupported_apps">التطبيقات التي تمنع التقاط الصوت الداخلي تبقى غير معالجة (على سبيل المثال Spotify، Google Chrome).</string>
+    <string name="limit_unsupported_apps">التطبيقات التي تمنع التقاط الصوت الداخلي (مثل Spotify وGoogle Chrome) لا تتم معالجتها عبر التقاط الشاشة. لمعالجتها، فعّل Capture with Shizuku (Android 13 أو أحدث) في الإعدادات &gt; معالجة الصوت.</string>
     <string name="limit_hw_accel_title">مشكلات التشغيل الصوتي المعالج بالعتاد</string>
     <string name="limit_hw_accel">قد يؤدي تشغيل الصوت العتادي HW (المسارات السريعة) في بعض الأحيان إلى تكرار الصوت أو قتل JamesDSP في بعض الظروف. الرجاء إضافة مشغل الموسيقى المتأثر إلى قائمة التطبيقات المستبعدة لمنع James DSP من تغيير توجيهه.</string>
     <string name="limit_detect_delay_title">تأخير اكتشاف جلسة الصوت</string>

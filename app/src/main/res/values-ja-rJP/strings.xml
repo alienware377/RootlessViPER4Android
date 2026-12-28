@@ -240,7 +240,7 @@
     <string name="limit_session_control_conflict_title">他のオーディオエフェクトアプリの無効化</string>
     <string name="limit_session_control_conflict">Android内蔵のDynamic Processingエフェクトを使用したオーディオエフェクトアプリは、このアプリに干渉します。</string>
     <string name="limit_unsupported_apps_title">対応していないメディアアプリ</string>
-    <string name="limit_unsupported_apps">内部音声録音をブロックしているアプリは処理されません。 (Spotify、Google Chromeなど)</string>
+    <string name="limit_unsupported_apps">内部音声録音をブロックしているアプリ (Spotify、Google Chromeなど) は画面キャプチャでは処理されません。処理するには、設定 &gt; オーディオ処理 で Capture with Shizuku (Android 13以降) をオンにしてください。</string>
     <string name="limit_hw_accel_title">HWアクセラレーションによるオーディオ再生の問題</string>
     <string name="limit_hw_accel">HWアクセラレーションによるオーディオ再生(ファストトラック) は、状況によってはオーディオの重複を引き起こしたり、JamesDSPを強制終了させることがあります。JamesDSPによる再ルーティングを防ぐため、影響を受ける音楽プレーヤーを除外アプリリストに追加してください。</string>
     <string name="limit_detect_delay_title">オーディオセッション検出の遅延</string>

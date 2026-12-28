@@ -226,7 +226,7 @@
     <string name="limit_session_control_conflict_title">Diğer ses efekti uygulamalarını devre dışı bırakın</string>
     <string name="limit_session_control_conflict">Android\'in yerleşik Dinamik İşleme efektini kullanan ses efekti uygulamaları, bu uygulamaya müdahale eder.</string>
     <string name="limit_unsupported_apps_title">Desteklenmeyen medya uygulamaları</string>
-    <string name="limit_unsupported_apps">Dahili ses yakalamayı engelleyen uygulamalar işlenmeden kaldırılır (ör. Spotify, Google Chrome).</string>
+    <string name="limit_unsupported_apps">Dahili ses yakalamayı engelleyen uygulamalar (ör. Spotify, Google Chrome) ekran yakalama ile işlenmez. Bunları işlemek için Ayarlar &gt; Ses işleme bölümünden Capture with Shizuku\'yu (Android 13 ve üzeri) açın.</string>
     <string name="limit_hw_accel_title">HW ile hızlandırılmış ses çalma sorunları</string>
     <string name="limit_hw_accel">Donanımla hızlandırılmış ses oynatma (hızlı parçalar) bazen yinelenen sese neden olabilir veya bazı durumlarda JamesDSP\'yi kapatabilir. JamesDSP\'nin yeniden yönlendirmesini önlemek için lütfen etkilenen müzik çaları hariç tutulan uygulamalar listesine ekleyin.</string>
     <string name="limit_detect_delay_title">Ses alanı algılama gecikmesi</string>

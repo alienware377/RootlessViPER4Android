@@ -1,0 +1,6 @@
+* A preset for each output (turn on Per-device profiles)
+* Backups now include app settings and excluded apps
+* Tap any dial to type an exact value
+* Per-app language support
+* Toggle broadcast for Tasker and Key Mapper
+* Players without an audio session (such as Chrome) are now seen and can be processed with Capture with Shizuku

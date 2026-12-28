@@ -234,7 +234,7 @@
     <string name="limit_session_control_conflict_title">Desative outros aplicativos de efeitos de áudio</string>
     <string name="limit_session_control_conflict">Os aplicativos de efeitos de áudio que usam o efeito de processamento dinâmico integrado do Android interferem neste aplicativo.</string>
     <string name="limit_unsupported_apps_title">Aplicativos de mídia não compatíveis</string>
-    <string name="limit_unsupported_apps">Os aplicativos que bloqueiam a captura interna de áudio permanecem sem processamento (por exemplo, Spotify, Google Chrome).</string>
+    <string name="limit_unsupported_apps">Os aplicativos que bloqueiam a captura interna de áudio (por exemplo, Spotify, Google Chrome) não são processados pela captura de tela. Para processá-los, ative Capture with Shizuku (Android 13 ou mais recente) em Configurações &gt; Processamento do áudio.</string>
     <string name="limit_hw_accel_title">Problemas de reprodução de áudio acelerados</string>
     <string name="limit_hw_accel">A reprodução de áudio acelerada por HW (faixas rápidas) às vezes pode causar áudio duplicado ou matar o JamesDSP em algumas circunstâncias. Adicione o reprodutor de música afetado à lista de aplicativos excluídos para evitar que JamesDSP o reencaminhe.</string>
     <string name="limit_detect_delay_title">Atraso na detecção da sessão de áudio</string>

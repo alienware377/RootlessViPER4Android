@@ -272,7 +272,7 @@ Good to know:
 
 ## Limitations
 Rootless audio capture on Android has inherent restrictions (inherited from upstream RootlessJamesDSP):
-* Apps that block internal audio capture (some streaming apps, e.g. Spotify) are not processed, unless you switch on the experimental global mode, which supports fewer effects
+* Apps that block internal audio capture (some streaming apps, e.g. Spotify, or Google Chrome) are not processed with the standard screen capture method. Turn on the experimental Capture with Shizuku (Android 13 and newer, Settings > Audio processing) to process them, or use the experimental global mode, which supports fewer effects
 * Calls and protected media may bypass processing
 * A persistent capture notification is required by Android
 
