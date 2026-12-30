@@ -11,6 +11,7 @@
     <string name="notification_channel_session_loss_alert">会话丢失警告</string>
     <string name="notification_channel_permission_prompt">权限请求</string>
     <string name="notification_channel_app_compat_alert">不兼容应用警告</string>
+    <string name="notification_channel_capture_blocked">阻止音频捕获的应用</string>
     <string name="notification_group_backup">备份与恢复</string>
     <string name="notification_channel_backup_progress">进行中</string>
     <string name="notification_channel_backup_complete">完成</string>
@@ -23,6 +24,13 @@
     <string name="notification_processing_title">音频处理进行中</string>
     <string name="notification_processing_disabled_title">音频流未在处理或被禁用</string>
     <string name="notification_processing_legacy">点击打开 RootlessViPER4Android</string>
+    <string name="capture_blocked_title">%1$s 无法处理</string>
+    <string name="capture_blocked_text">%1$s 不允许其他应用捕获其音频，因此屏幕捕获无法处理它。</string>
+    <string name="capture_blocked_text_muted">%1$s 不允许其他应用捕获其音频，因此屏幕捕获无法处理它，且在处理运行期间它保持静音。</string>
+    <string name="capture_blocked_hint_shizuku_off">要处理它，请在“设置”&gt;“音频处理”中开启“使用 Shizuku 捕获”。</string>
+    <string name="capture_blocked_hint_shizuku_start">“使用 Shizuku 捕获”已开启，但本次未使用。请检查 Shizuku 是否就绪，然后关闭并重新开启处理。</string>
+    <string name="capture_blocked_hint_exclude">若要直接收听而不进行处理，请在“设置”&gt;“故障排除”中开启“排除不兼容的应用”。</string>
+    <string name="action_capture_blocked_dismiss">不再为此应用显示</string>
     <!-- Recording the processed audio -->
     <string name="action_record_processed">录制处理后的音频</string>
     <string name="action_stop_recording">停止录制</string>
@@ -660,7 +668,7 @@
     <string name="onboarding_adb_manual_step1">进入 Android 隐藏的开发者选项设置并启用 USB 调试。您需要通过多次点击系统设置中的内部版本号来解锁这些设置。</string>
     <string name="onboarding_adb_manual_step2">在电脑浏览器中打开 https://app.webadb.com（在 Chrome 中效果最佳），然后使用 USB 将设备连接到电脑。</string>
     <string name="onboarding_adb_manual_step3">在 WebADB 中添加并连接 USB 设备。</string>
-    <string name="onboarding_adb_manual_step4">导航到“Interactive Shell”并在 shell 中执行此命令：“pm grant %s android.permission.DUMP”</string>
+    <string name="onboarding_adb_manual_step4">导航到“Interactive Shell”并在 shell 中执行此命令：\'pm grant %s android.permission.DUMP\'</string>
     <string name="onboarding_adb_manual_step5">在此应用程序中点击“下一步”以继续。</string>
     <string name="onboarding_adb_manual_step5b_required">请执行以下命令以授予音频投射永久权限：\'appops set %s PROJECT_MEDIA allow\'</string>
     <string name="onboarding_adb_manual_step5c">（可选）除了上一步之外，您还可以通过执行以下命令来启用自动启动：\'appops set %s SYSTEM_ALERT_WINDOW allow\'</string>
@@ -682,7 +690,7 @@
     <string name="limit_session_control_conflict_title">禁用其它音频效果应用</string>
     <string name="limit_session_control_conflict">使用 Android 内置动态处理效果的音频效果应用程序会干扰此应用程序。</string>
     <string name="limit_unsupported_apps_title">不支持的媒体应用程序</string>
-    <string name="limit_unsupported_apps">阻止内部音频捕获的应用程序仍未处理（例如 Spotify、谷歌浏览器）。</string>
+    <string name="limit_unsupported_apps">阻止内部音频捕获的应用（例如 Spotify、Google Chrome）不会通过屏幕捕获进行处理。要处理它们，请在“设置”&gt;“音频处理”中开启“使用 Shizuku 捕获”（Android 13 及更高版本）。</string>
     <string name="limit_hw_accel_title">硬件加速音频播放问题</string>
     <string name="limit_hw_accel">硬件加速音频播放（快轨）有时可能会导致重复音频或在某些情况下杀死 RootlessViPER4Android。 请将受影响的音乐播放器添加到排除的应用程序列表中，以防止 RootlessViPER4Android 重新路由它。</string>
     <string name="limit_detect_delay_title">音频会话检测延迟</string>
@@ -696,6 +704,10 @@
     <string name="session_exclude_restricted">排除不支持的应用程序</string>
     <string name="session_exclude_restricted_off">阻止音频捕获的应用程序保持静音（默认 Android 行为）</string>
     <string name="session_exclude_restricted_on">阻止音频捕获的应用程序被排除并保持不被处理（推荐）</string>
+    <string name="capture_blocked_reset">重新显示捕获阻止通知</string>
+    <string name="capture_blocked_reset_summary">恢复你为阻止音频捕获的应用选择“不再显示”而关闭的通知</string>
+    <string name="capture_blocked_reset_summary_none">没有已关闭的通知</string>
+    <string name="capture_blocked_reset_done">捕获阻止通知将重新显示</string>
     <string name="output_header">处理后的音频输出</string>
     <string name="output_legacy_unknown_type">将处理后的音频作为未知类型播放</string>
     <string name="output_legacy_unknown_type_off">处理后的音频作为媒体播放，因此 Android Auto 和类似功能可以将其发送到汽车或其它设备（推荐）</string>

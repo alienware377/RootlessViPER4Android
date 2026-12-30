@@ -9,6 +9,9 @@
     <plurals name="custom_parameters">
         <item quantity="other">%d 个自定义参数</item>
     </plurals>
+    <plurals name="notification_capture_blocked">
+        <item quantity="other">%1$s 阻止了音频捕获</item>
+    </plurals>
     <plurals name="unsupported_apps">
         <item quantity="other">%d 个不支持的应用已被自动排除，点击查看详情。</item>
     </plurals>
